@@ -22,6 +22,7 @@ struct Console: View {
     @State private var chooser = false
     @State private var padEdit = false
     @State private var share = false
+    @State private var plugins = false
     @AppStorage("leftHandLayout") private var leftHand = false
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
@@ -54,6 +55,7 @@ struct Console: View {
             if studio.busy { ProgressView("Preparing audio…").padding(12).background(.regularMaterial, in: Capsule()).allowsHitTesting(false) }
         }
         .disabled(!studio.ready || studio.busy)
+        .sheet(isPresented: $plugins, onDismiss: { studio.savePluginStates(); studio.flush() }) { PluginDesk(studio:studio) }
         .sheet(isPresented: $library) { sampleLibrary.presentationDetents([.medium, .large]) }
         .sheet(isPresented: $padEdit) {
             NavigationStack { PadSettings(studio: studio).navigationTitle(padName(studio.pad)).toolbar { Button("Done") { padEdit = false } } }
@@ -90,6 +92,7 @@ struct Console: View {
             Menu {
                 Button("Import audio", systemImage: "folder") { chooser = true }
                 Button("Sample library", systemImage: "waveform") { library = true }
+                Button("Plug-ins", systemImage: "puzzlepiece.extension") { plugins = true }
                 Toggle("Left-handed iPad layout", isOn: $leftHand)
             } label: { Image(systemName: "ellipsis.circle").frame(width: 36, height: 42) }.accessibilityLabel("Studio menu")
         }
@@ -135,7 +138,7 @@ struct Console: View {
                     HStack(spacing: 7) {
                         ForEach(0..<4, id: \.self) { col in
                             let n = studio.bank*16 + row*4 + col
-                            DrumPad(number: n, title: studio.padTitle(n), filled: studio.session.pads[n].sample != nil, muted: studio.session.pads[n].mute,
+                            DrumPad(number: n, title: studio.padTitle(n), filled: studio.session.pads[n].sample != nil || studio.session.pads[n].instrumentNote != nil, muted: studio.session.pads[n].mute,
                                     selected: studio.pad == n, down: { studio.hit(n) }, up: { studio.release(n) })
                         }
                     }
@@ -154,7 +157,7 @@ struct Console: View {
             switch p {
             case .chop: if showSource { sampleStrip }; ChopEditor(studio: studio)
             case .steps: StepEditor(studio: studio)
-            case .fx: EffectsView(studio: studio)
+            case .fx: Button("Plug-ins · instruments and effects",systemImage:"puzzlepiece.extension") { plugins = true }.buttonStyle(.bordered); EffectsView(studio: studio)
             case .pads: EmptyView()
             }
         }

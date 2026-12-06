@@ -26,6 +26,7 @@ struct Sample: Codable, Identifiable {
 }
 
 struct Pad: Codable {
+    var instrumentNote: Int?
     var sample: UUID?
     var slice = 0
     var level = 0.85
@@ -59,6 +60,12 @@ struct Session: Codable {
     var tempo = 100.0
     var swing = 0.0
     var rack = Rack()
+    var instrument: PluginState?
+    var insert: PluginState?
+    func plugin(_ slot: Slot) -> PluginState? { slot == .instrument ? instrument : insert }
+    mutating func setPlugin(_ state: PluginState?, in slot: Slot) {
+        if slot == .instrument { instrument = state } else { insert = state }
+    }
 
     func validated() throws -> Self {
         let ids = Set(samples.map(\.id))

@@ -170,11 +170,14 @@ struct PadSettings: View {
         Form {
             Section(studio.padTitle(studio.pad)) {
                 ValueSlider(label:"Level",readout:"\(Int(p.level*100))%",value:bind(\.level),range:0...1)
-                ValueSlider(label:"Pan",readout:p.pan == 0 ? "Centre" : String(format:"%+.0f",p.pan*100),value:bind(\.pan),range: -1...1)
+                if p.instrumentNote == nil { ValueSlider(label:"Pan",readout:p.pan == 0 ? "Centre" : String(format:"%+.0f",p.pan*100),value:bind(\.pan),range: -1...1) }
                 Stepper("Tune  \(p.semitones) st",value:bind(\.semitones),in: -24...24)
-                Toggle("Reverse",isOn:bind(\.reverse)); Toggle("Hold to play",isOn:bind(\.gate)); Toggle("Mute",isOn:bind(\.mute))
+                Toggle("Mute",isOn:bind(\.mute))
+                if p.instrumentNote == nil {
+                Toggle("Reverse",isOn:bind(\.reverse)); Toggle("Hold to play",isOn:bind(\.gate))
                 Picker("Choke group",selection:bind(\.choke)) {
                     Text("Off").tag(0); ForEach(1...4,id:\.self) { Text("Group \($0)").tag($0) }
+                }
                 }
             }
         }

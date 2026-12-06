@@ -10,9 +10,10 @@ A native iPhone and iPad sampler and beat maker. **Choproom** is the waveform ed
 4. Choose **Edit pad** for level, pan, semitone tuning, reverse, hold-to-play, mute and choke groups.
 5. Open **Steps** to program the selected pad on a 16-step grid. Switch among four one-bar patterns, set 40–240 BPM, and add swing. The record-circle button overdubs live pad hits onto the nearest sixteenth. The mic button records audio.
 6. Use **FX** to set resonant low-pass filtering, compression, saturation, bitcrushing, tempo delay and room reverb on the master bus.
-7. **Export WAV** shares one bar of stereo 44.1 kHz, 16-bit audio with the effects printed. **Resample** puts the same bar back in the library to chop again. Both use the live audio engine and end on the loop boundary.
+7. Open **Studio menu → Plug-ins** or **FX → Plug-ins**. Choose one installed AUv3 instrument and one stereo master insert. Loading the first instrument maps 16 chromatic notes to the last empty bank. Use the slot’s mapping control to choose another bank. The pads play notes on touch and release them on lift. Recorded step notes last one sixteenth including swing. **Open** shows the plug-in’s editor, or its published parameters and presets when a custom editor is unavailable.
+8. **Export WAV** shares one bar of stereo 44.1 kHz, 16-bit audio with the effects printed. **Resample** puts the same bar back in the library to chop again. Both use the live audio engine and end on the loop boundary.
 
-The current session and its audio files save locally. Playback uses up to 32 voices. A session holds up to 32 mono or stereo files, with a limit of two minutes per file and five minutes of decoded stereo audio in total. On iPad, the studio menu can move the pads to the other side of the editor.
+The signal path is sample pads + instrument → built-in master FX → external insert. Both export and resampling instantiate the saved plug-ins and render the full chain. The host supports stereo main-bus units at 44.1 kHz. Missing plug-ins are identified on restore and must be restored or removed before bouncing. The current session, plug-in state and audio files save locally. Playback uses up to 32 voices. A session holds up to 32 mono or stereo files, with a limit of two minutes per file and five minutes of decoded stereo audio in total. On iPad, the studio menu can move the pads to the other side of the editor.
 
 ## Build and test
 
@@ -33,4 +34,4 @@ GitHub Actions runs the engine checks and the app integration tests on both simu
 | --- | --- | --- |
 | [Akai MPC](https://support.akaipro.com/en/support/solutions/articles/69000859300-mpc-series-convert-your-chopped-samples-into-a-drum-program) | 4×4 banks, waveform chops, auto-slice, pad conversion, choke groups and swing | Note repeat, 16 Levels, longer patterns and song arrangement |
 | [Koala Sampler](https://koalasampler.com/) | Mic capture, beat overdubbing, master effects, resampling and WAV sharing | Momentary performance effects and time-stretch |
-| [BeatMaker 3](https://intua.net/beatmaker3) | Per-pad tune, reverse, level and pan | MIDI notes and CC learn for controllers, per-pad effect sends and AUv3 hosting |
+| [BeatMaker 3](https://intua.net/beatmaker3) | Per-pad tune, reverse, level and pan, AUv3 instrument and insert hosting | MIDI controller input and CC learn, multi-instrument tracks and per-pad effect sends |

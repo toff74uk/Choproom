@@ -48,6 +48,19 @@ int main(void) {
         int n=N-offset<239?N-offset:239; cr_render(b,l,r,n);
         assert(!memcmp(l,left+offset,n*sizeof(float)) && !memcmp(r,right+offset,n*sizeof(float)));
     }
+    CREngine *m=cr_create(); assert(m);
+    p=(CRPad){.clip=-1,.midiNotePlusOne=61,.level=1,.semitones=2};
+    cr_pad(m,48,p); cr_hit(m,48,.5f); cr_render(m,left,right,256);
+    assert(cr_midi_count(m)==1);
+    const CRMidiEvent *events=cr_midi_events(m);
+    assert(events[0].status==0x90 && events[0].note==62 && events[0].velocity==64);
+    cr_release(m,48); cr_render(m,left,right,128);
+    assert(cr_midi_count(m)==1 && events[0].status==0x80);
+    cr_row(m,0,48,2); cr_clock(m,120,.4,0); cr_transport(m,true);
+    cr_render(m,left,right,12000);
+    assert(cr_midi_count(m)==2 && events[0].offset==7718 && events[1].offset==11025);
+    assert(events[0].status==0x90 && events[1].status==0x80);
+    cr_destroy(m);
     cr_destroy(a); cr_destroy(b); cr_destroy(fx); cr_destroy(e);
     puts("Audio tests passed: stereo, slice limits, gate, reverse, tuning, swing, FX, render parity.");
     return 0;

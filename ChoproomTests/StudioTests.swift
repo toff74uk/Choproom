@@ -1,5 +1,6 @@
 import XCTest
 import AVFoundation
+import AudioToolbox
 @testable import LightStudio
 
 @MainActor final class StudioTests: XCTestCase {
@@ -44,6 +45,47 @@ import AVFoundation
         await restored.load(root.appendingPathComponent("missing.wav"))
         XCTAssertEqual(restored.session.samples.count, 3)
         XCTAssertNotNil(restored.message)
+        restored.suspend()
+    }
+
+    func testInstrumentNotesAndMasterInsertArePrinted() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let studio = Studio(folder:root)
+        await studio.open()
+        func apple(_ type: OSType,_ subtype: OSType,_ name: String) -> PluginChoice {
+            let d = AudioComponentDescription(componentType:type,componentSubType:subtype,componentManufacturer:kAudioUnitManufacturer_Apple,componentFlags:0,componentFlagsMask:0)
+            return PluginChoice(id:PluginID(d),name:name,manufacturer:"Apple")
+        }
+        await studio.choosePlugin(apple(kAudioUnitType_MusicDevice,kAudioUnitSubType_Sampler,"Sampler"),slot:.instrument)
+        let synth = try XCTUnwrap(studio.sound.chain.instrument)
+        let kit = try XCTUnwrap(studio.session.samples.first)
+        var files = [root.appendingPathComponent(kit.file)] as CFArray
+        XCTAssertEqual(AudioUnitSetProperty(synth.av.audioUnit,kAUSamplerProperty_LoadAudioFiles,kAudioUnitScope_Global,0,&files,UInt32(MemoryLayout<CFArray>.size)),noErr)
+        XCTAssertEqual(studio.bank,3)
+        XCTAssertEqual(studio.padTitle(48),"C4")
+        studio.pad = 48; studio.clock(tempo:120,pattern:1); studio.toggleStep(0)
+        await studio.bounce(resample:true)
+        let dry = try XCTUnwrap(studio.sample)
+        XCTAssertEqual(dry.name,"Pattern B bounce")
+        XCTAssertGreaterThan(dry.peaks.max() ?? 0,0.001)
+        await studio.choosePlugin(apple(kAudioUnitType_Effect,kAudioUnitSubType_LowPassFilter,"Low-pass"),slot:.effect)
+        let insert = try XCTUnwrap(studio.sound.chain.effect)
+        let cutoff = try XCTUnwrap(insert.av.auAudioUnit.parameterTree?.parameter(withAddress:AUParameterAddress(kLowPassParam_CutoffFrequency)))
+        cutoff.value = 60
+        await studio.bounce(resample:true)
+        let wet = try XCTUnwrap(studio.sample)
+        XCTAssertNotEqual(wet.id,dry.id)
+        let a = try SampleIO.read(root.appendingPathComponent(dry.file),budget:sampleRate*10)
+        let b = try SampleIO.read(root.appendingPathComponent(wet.file),budget:sampleRate*10)
+        XCTAssertEqual(a.frames,b.frames)
+        let difference = zip(a.data,b.data).reduce(0.0) { $0 + Double(abs($1.0-$1.1)) }
+        XCTAssertGreaterThan(difference,0.1)
+        studio.suspend()
+        let restored = Studio(folder:root)
+        await restored.open()
+        XCTAssertNotNil(restored.sound.chain.instrument); XCTAssertNotNil(restored.sound.chain.effect)
+        XCTAssertEqual(restored.session.pads[48].instrumentNote,60)
         restored.suspend()
     }
 }

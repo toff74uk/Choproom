@@ -6,7 +6,7 @@
 enum { CR_RATE = 44100, CR_PADS = 64, CR_CLIPS = 32, CR_PATTERNS = 4 };
 typedef struct CREngine CREngine;
 typedef struct {
-    int32_t clip, start, end, semitones, choke;
+    int32_t clip, start, end, semitones, choke, midiNotePlusOne;
     float level, pan;
     bool reverse, gate, muted;
 } CRPad;
@@ -31,5 +31,11 @@ bool cr_release(CREngine *e, int pad);
 bool cr_audition(CREngine *e, CRPad region);
 int cr_step(const CREngine *e);
 int cr_nearest_step(const CREngine *e);
+typedef struct { int32_t offset; uint8_t status, note, velocity; } CRMidiEvent;
+void cr_render_sources(CREngine *e, float *left, float *right, int frames);
+void cr_process_master(CREngine *e, float *left, float *right, int frames);
+int cr_midi_count(const CREngine *e);
+const CRMidiEvent *cr_midi_events(const CREngine *e);
+double cr_tempo(const CREngine *e);
 void cr_render(CREngine *e, float *left, float *right, int frames);
 #endif

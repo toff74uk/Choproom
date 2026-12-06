@@ -22,6 +22,9 @@ struct CREngine {
     Command queue[QUEUE]; atomic_uint head, tail;
     atomic_int visibleStep, nearest;
     CRMix mix;
+    CRMidiEvent events[1024];
+    int eventCount, offset, held[CR_PADS];
+    bool sequenced[CR_PADS];
     double bpm, swing, position; int pattern, step; bool playing;
     float filterG, filterK, filterA, s1[2], s2[2], detector, driveGain, driveNorm;
     float echo[2][ECHO], comb[2][4][COMB], diffuser[2][2][DIFF];
@@ -85,8 +88,33 @@ bool cr_audition(CREngine *e,CRPad p) { return send(e,(Command){.kind=AUDITION,.
 int cr_step(const CREngine *e) { return atomic_load_explicit(&e->visibleStep,memory_order_relaxed); }
 int cr_nearest_step(const CREngine *e) { return atomic_load_explicit(&e->nearest,memory_order_relaxed); }
 
+int cr_midi_count(const CREngine *e) { return e->eventCount; }
+const CRMidiEvent *cr_midi_events(const CREngine *e) { return e->events; }
+double cr_tempo(const CREngine *e) { return e->bpm; }
+static void emit(CREngine *e,int status,int note,int velocity) {
+    if (e->eventCount < 1023) {
+        e->events[e->eventCount++]=(CRMidiEvent){e->offset,(uint8_t)status,(uint8_t)note,(uint8_t)velocity};
+    } else if (e->eventCount == 1023) {
+        e->events[e->eventCount++]=(CRMidiEvent){e->offset,0xb0,123,0};
+        memset(e->held,0,sizeof(e->held));
+    }
+}
+static void note_off(CREngine *e,int pad) {
+    int key=e->held[pad]; e->held[pad]=0; e->sequenced[pad]=false;
+    if (!key) return;
+    for (int i=0;i<CR_PADS;i++) if (e->held[i]==key) return;
+    emit(e,0x80,key-1,0);
+}
 static void trigger(CREngine *e,int number,CRPad p,float velocity) {
-    if (p.muted || p.clip < 0 || p.clip >= CR_CLIPS) return;
+    if (p.muted) return;
+    if (number>=0 && p.midiNotePlusOne>0 && p.midiNotePlusOne<=128) {
+        note_off(e,number);
+        int key=(int)clampf(p.midiNotePlusOne+p.semitones,1,128);
+        e->held[number]=key;
+        emit(e,0x90,key-1,(int)clampf(roundf(velocity*p.level*127),1,127));
+        return;
+    }
+    if (p.clip < 0 || p.clip >= CR_CLIPS) return;
     Clip c = e->clips[p.clip];
     if (!c.data || p.end > c.frames || p.start < 0 || p.end <= p.start) return;
     for (int i=0;i<VOICES;i++) {
@@ -106,7 +134,11 @@ static double step_length(const CREngine *e) {
 }
 static void step_on(CREngine *e) {
     atomic_store_explicit(&e->visibleStep,e->step,memory_order_relaxed);
-    for (int i=0;i<CR_PADS;i++) if (e->rows[e->pattern][i] & (1u<<e->step)) trigger(e,i,e->pads[i],1);
+    for (int i=0;i<CR_PADS;i++) if (e->sequenced[i]) note_off(e,i);
+    for (int i=0;i<CR_PADS;i++) if (e->rows[e->pattern][i] & (1u<<e->step)) {
+        trigger(e,i,e->pads[i],1);
+        e->sequenced[i]=e->held[i]!=0;
+    }
 }
 static void consume(CREngine *e) {
     unsigned tail=atomic_load_explicit(&e->tail,memory_order_relaxed);
@@ -114,7 +146,9 @@ static void consume(CREngine *e) {
     while (tail!=head) {
         Command c=e->queue[tail]; tail=(tail+1)%QUEUE;
         switch(c.kind) {
-            case SET_PAD: e->pads[c.index]=c.pad; break;
+            case SET_PAD:
+                if (e->pads[c.index].midiNotePlusOne!=c.pad.midiNotePlusOne || c.pad.muted) note_off(e,c.index);
+                e->pads[c.index]=c.pad; break;
             case ROW: e->rows[c.bank][c.index]=(uint16_t)c.a; break;
             case MIX: apply_mix(e,c.mix); break;
             case CLOCK: {
@@ -126,6 +160,7 @@ static void consume(CREngine *e) {
                 e->playing=c.a!=0; e->step=0; e->position=0;
                 if (e->playing) step_on(e);
                 else {
+                    for (int i=0;i<CR_PADS;i++) note_off(e,i);
                     for (int i=0;i<VOICES;i++) e->voices[i].releasing=true;
                     atomic_store(&e->visibleStep,-1);
                 }
@@ -133,6 +168,7 @@ static void consume(CREngine *e) {
             case HIT: trigger(e,c.index,e->pads[c.index],c.a); break;
             case AUDITION: trigger(e,-1,c.pad,1); break;
             case RELEASE:
+                if (!e->sequenced[c.index]) note_off(e,c.index);
                 for (int i=0;i<VOICES;i++)
                     if (e->voices[i].number==c.index && e->voices[i].pad.gate) e->voices[i].releasing=true;
                 break;
@@ -156,12 +192,11 @@ static float room(CREngine *e,int ch,float input) {
     }
     return sum;
 }
-void cr_render(CREngine *e,float *left,float *right,int frames) {
+void cr_render_sources(CREngine *e,float *left,float *right,int frames) {
+    e->eventCount=0; e->offset=0;
     consume(e);
-    int echoFrames=(int)(CR_RATE*30./e->bpm); // Eighth-note echo
-    float levels=powf(2,15-11*e->mix.crush);
-    float threshold=powf(10,(-6-24*e->mix.compression)/20.f);
     for (int f=0;f<frames;f++) {
+        e->offset=f;
         if (e->playing && e->position>=step_length(e)) {
             e->position-=step_length(e); e->step=(e->step+1)%16; step_on(e);
         }
@@ -181,6 +216,17 @@ void cr_render(CREngine *e,float *left,float *right,int frames) {
             if (v->releasing) v->envelope*=.96f;
             if (v->cursor<v->pad.start || v->cursor>=v->pad.end || v->envelope<.0001f) v->active=false;
         }
+        left[f]=pair[0]; right[f]=pair[1];
+        if (e->playing) e->position++;
+    }
+    if (e->playing) atomic_store_explicit(&e->nearest,(e->step+(e->position>=step_length(e)/2))%16,memory_order_relaxed);
+}
+void cr_process_master(CREngine *e,float *left,float *right,int frames) {
+    int echoFrames=(int)(CR_RATE*30./e->bpm); // Eighth-note echo
+    float levels=powf(2,15-11*e->mix.crush);
+    float threshold=powf(10,(-6-24*e->mix.compression)/20.f);
+    for (int f=0;f<frames;f++) {
+        float pair[2]={left[f],right[f]};
         float peak=fmaxf(fabsf(pair[0]),fabsf(pair[1]));
         e->detector+=(peak-e->detector)*(peak>e->detector?.005f:.00035f);
         float gain=1;
@@ -201,7 +247,9 @@ void cr_render(CREngine *e,float *left,float *right,int frames) {
             (ch?right:left)[f]=clampf(x,-1,1);
         }
         e->echoPos=(e->echoPos+1)%ECHO;
-        if (e->playing) e->position++;
     }
-    if (e->playing) atomic_store_explicit(&e->nearest,(e->step+(e->position>=step_length(e)/2))%16,memory_order_relaxed);
+}
+void cr_render(CREngine *e,float *left,float *right,int frames) {
+    cr_render_sources(e,left,right,frames);
+    cr_process_master(e,left,right,frames);
 }

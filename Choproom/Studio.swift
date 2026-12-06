@@ -16,7 +16,6 @@ import SwiftUI
     @Published var exportURL: URL?
     let sound = SoundEngine()
     private let folder: URL
-    private let mixdownQueue = DispatchQueue(label: "LightStudio.mixdown", qos: .userInitiated)
     private var saveWork: Task<Void, Never>?
     private var dirty = false
     private var recorder: AVAudioRecorder?
@@ -66,7 +65,15 @@ import SwiftUI
             }
             selectedSample = session.samples.first?.id
             SoundEngine.configure(sound.core, project: session, pattern: pattern)
+            var missing: [String] = []
+            for slot in Slot.allCases {
+                if let state = session.plugin(slot) {
+                    do { try sound.replace(try await HostedUnit.open(state,in:slot),in:slot) }
+                    catch { missing.append(state.name) }
+                }
+            }
             ready = true; flush()
+            if !missing.isEmpty { message = "Couldn’t restore " + missing.joined(separator:", ") + ". Its saved settings are in Plug-ins." }
             // Prewarm for immediate first-pad response. Capture stays off until Record Mic is pressed.
             try sound.start()
         } catch { message = error.localizedDescription }
@@ -115,6 +122,7 @@ import SwiftUI
     func selectBank(_ b: Int) { pad = b * 16 + pad % 16 }
     func padTitle(_ n: Int) -> String {
         let p = session.pads[n]
+        if let note = p.instrumentNote { return Self.noteName(note + p.semitones) }
         guard let s = session.samples.first(where: { $0.id == p.sample }) else { return "Empty" }
         return s.count == 1 ? s.name : s.title(p.slice)
     }
@@ -123,7 +131,8 @@ import SwiftUI
     }
     func hit(_ n: Int, velocity: Float = 1) {
         pad = n
-        guard session.pads[n].sample != nil, startAudio() else { return }
+        if session.pads[n].instrumentNote != nil && sound.chain.instrument == nil { message = "Load an instrument in Plug-ins to play this pad."; return }
+        guard (session.pads[n].sample != nil || session.pads[n].instrumentNote != nil), startAudio() else { return }
         cr_hit(sound.core, Int32(n), velocity)
         if playing && overdub {
             let bit = UInt16(1) << Int(cr_nearest_step(sound.core))
@@ -161,7 +170,7 @@ import SwiftUI
         guard let s = sample else { return }
         let targets = all ? Array(0..<s.count).map { (bank*16+$0, $0) } : [(pad, slice)]
         for (n, part) in targets {
-            session.pads[n].sample = s.id; session.pads[n].slice = part; syncPad(n)
+            session.pads[n].instrumentNote = nil; session.pads[n].sample = s.id; session.pads[n].slice = part; syncPad(n)
         }
         changed()
     }
@@ -187,7 +196,8 @@ import SwiftUI
     func suspend() {
         if recording { finishMic() }
         if playing { playing = false; cr_transport(sound.core, false) }
-        overdub = false; sound.suspend(); flush()
+        cr_transport(sound.core,false)
+        overdub = false; sound.suspend(); savePluginStates(); flush()
     }
 
     func toggleMic() async {
@@ -228,8 +238,12 @@ import SwiftUI
     }
 
     func bounce(resample: Bool) async {
-        guard !busy, ready else { return }
-        guard session.patterns[pattern].enumerated().contains(where: { $0.element != 0 && session.pads[$0.offset].sample != nil && !session.pads[$0.offset].mute }) else {
+        guard !busy, ready, !recording else { return }
+        for slot in Slot.allCases where session.plugin(slot) != nil && sound.chain.unit(slot) == nil {
+            message = "Restore or remove the unavailable plug-in before bouncing."; return
+        }
+        guard savePluginStates() else { return }
+        guard session.patterns[pattern].enumerated().contains(where: { $0.element != 0 && (session.pads[$0.offset].sample != nil || session.pads[$0.offset].instrumentNote != nil) && !session.pads[$0.offset].mute }) else {
             message = "Add a hit to this pattern before bouncing it."; return
         }
         busy = true; defer { busy = false }
@@ -239,13 +253,51 @@ import SwiftUI
         let snapshot = session, p = pattern, engine = sound
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-                mixdownQueue.async { c.resume(with: Result { try engine.bounce(project: snapshot, pattern: p, to: url) }) }
-            }
+            try await engine.bounce(project:snapshot,pattern:p,to:url)
             if resample {
                 let s = try await addFile(url, name: name + " bounce"); selectSample(s.id); changed(); flush()
                 try? FileManager.default.removeItem(at: dir)
             } else { exportURL = url }
         } catch { try? FileManager.default.removeItem(at: dir); message = error.localizedDescription }
+    }
+
+    static func noteName(_ number: Int) -> String {
+        let n = max(0,min(127,number))
+        return ["C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B"][n%12] + String(n/12-1)
+    }
+    func mapKeys(to bank: Int) {
+        for i in 0..<16 {
+            let n = bank*16+i
+            session.pads[n] = Pad(instrumentNote:60+i)
+            syncPad(n)
+        }
+        selectBank(bank); changed()
+    }
+    func choosePlugin(_ choice: PluginChoice?, slot: Slot) async {
+        guard ready, !busy, !recording else { return }
+        busy = true; defer { busy = false }
+        do {
+            let state = choice.map { PluginState(id:$0.id,name:$0.name) }
+            var unit: HostedUnit?
+            if let state { unit = try await HostedUnit.open(state,in:slot) }
+            if playing { transport() }
+            cr_transport(sound.core,false)
+            try sound.replace(unit,in:slot)
+            session.setPlugin(state,in:slot)
+            if slot == .instrument, unit != nil, !session.pads.contains(where: { $0.instrumentNote != nil }) {
+                if let empty = (0..<4).reversed().first(where: { b in
+                    session.pads[(b*16)..<(b*16+16)].allSatisfy { $0.sample == nil }
+                }) { mapKeys(to:empty) }
+            }
+            changed(); flush()
+        } catch { message = error.localizedDescription }
+    }
+    @discardableResult func savePluginStates() -> Bool {
+        do {
+            for slot in Slot.allCases {
+                if let unit = sound.chain.unit(slot) { session.setPlugin(try unit.snapshot(),in:slot); changed() }
+            }
+            return true
+        } catch { message = "Couldn’t save plug-in settings. " + error.localizedDescription; return false }
     }
 }
