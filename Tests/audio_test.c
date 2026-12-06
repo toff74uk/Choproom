@@ -60,6 +60,12 @@ int main(void) {
     cr_render(m,left,right,12000);
     assert(cr_midi_count(m)==2 && events[0].offset==7718 && events[1].offset==11025);
     assert(events[0].status==0x90 && events[1].status==0x80);
+    CRHostClock *clock=cr_host_clock_create(); assert(clock);
+    cr_host_publish(clock,m); CRTime clockTime=cr_host_time(clock);
+    assert(clockTime.playing && clockTime.bpm==120 && clockTime.samplePosition==0);
+    cr_render(m,left,right,100); cr_host_publish(clock,m); clockTime=cr_host_time(clock);
+    assert(clockTime.samplePosition==12000 && fabs(clockTime.beat-12000./22050)<1e-9);
+    cr_host_clock_destroy(clock);
     cr_destroy(m);
     cr_destroy(a); cr_destroy(b); cr_destroy(fx); cr_destroy(e);
     puts("Audio tests passed: stereo, slice limits, gate, reverse, tuning, swing, FX, render parity.");

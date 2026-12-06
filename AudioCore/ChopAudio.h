@@ -36,6 +36,12 @@ void cr_render_sources(CREngine *e, float *left, float *right, int frames);
 void cr_process_master(CREngine *e, float *left, float *right, int frames);
 int cr_midi_count(const CREngine *e);
 const CRMidiEvent *cr_midi_events(const CREngine *e);
-double cr_tempo(const CREngine *e);
+// AU callbacks may query tempo from a different thread than the audio renderer.
+typedef struct CRHostClock CRHostClock;
+typedef struct { double bpm, beat, samplePosition; bool playing; } CRTime;
+CRHostClock *cr_host_clock_create(void);
+void cr_host_clock_destroy(CRHostClock *clock);
+void cr_host_publish(CRHostClock *clock, const CREngine *e);
+CRTime cr_host_time(const CRHostClock *clock);
 void cr_render(CREngine *e, float *left, float *right, int frames);
 #endif

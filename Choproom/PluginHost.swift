@@ -30,13 +30,33 @@ struct PluginChoice: Identifiable {
         return choices.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 }
+private final class MusicalClock {
+    let handle = cr_host_clock_create()!
+    deinit { cr_host_clock_destroy(handle) }
+}
 final class HostedUnit {
     let av: AVAudioUnit, slot: Slot, label: String
     let render: AURenderBlock
     let midi: AUScheduleMIDIEventBlock?
+    private let clock: MusicalClock
+    func syncClock(_ core: OpaquePointer) { cr_host_publish(clock.handle,core) }
     private init(_ av: AVAudioUnit, state: PluginState, slot: Slot) throws {
         self.av = av; self.slot = slot; label = state.name
         let au = av.auAudioUnit
+        let timeline = MusicalClock(); clock = timeline
+        au.musicalContextBlock = { tempo, numerator, denominator, beat, toNext, bar in
+            let t = cr_host_time(timeline.handle)
+            tempo?.pointee = t.bpm; numerator?.pointee = 4; denominator?.pointee = 4
+            beat?.pointee = t.beat; bar?.pointee = 0
+            toNext?.pointee = Int(((ceil(t.beat)-t.beat)*60*Double(sampleRate)/t.bpm).rounded())
+            return true
+        }
+        au.transportStateBlock = { flags, position, start, end in
+            let t = cr_host_time(timeline.handle)
+            flags?.pointee = t.playing ? [.moving,.cycling] : []
+            position?.pointee = t.samplePosition; start?.pointee = 0; end?.pointee = 4
+            return true
+        }
         if let data = state.document {
             let propertyList = try PropertyListSerialization.propertyList(from:data, options:[], format:nil)
             guard let values = propertyList as? [String:Any] else { throw StudioError("Couldn’t read the saved settings for " + state.name) }
@@ -114,6 +134,7 @@ final class PluginChain {
             window.sampleTime = time.mSampleTime
             cr_render_sources(core,l,r,Int32(n))
             if let instrument {
+                instrument.syncClock(core)
                 if let midi = instrument.midi, let events = cr_midi_events(core) {
                     for i in 0..<Int(cr_midi_count(core)) {
                         let e = events[i]
@@ -131,6 +152,7 @@ final class PluginChain {
             }
             cr_process_master(core,l,r,Int32(n))
             if let effect {
+                effect.syncClock(core)
                 insertIn.frameLength = count; insertOut.frameLength = count
                 insertIn.floatChannelData![0].update(from:l,count:n); insertIn.floatChannelData![1].update(from:r,count:n)
                 var flags = AudioUnitRenderActionFlags()

@@ -25,7 +25,7 @@ struct CREngine {
     CRMidiEvent events[1024];
     int eventCount, offset, held[CR_PADS];
     bool sequenced[CR_PADS];
-    double bpm, swing, position; int pattern, step; bool playing;
+    int blockStart; double bpm, swing, position; int pattern, step; bool playing;
     float filterG, filterK, filterA, s1[2], s2[2], detector, driveGain, driveNorm;
     float echo[2][ECHO], comb[2][4][COMB], diffuser[2][2][DIFF];
     int echoPos, combPos[2][4], diffPos[2][2];
@@ -90,7 +90,23 @@ int cr_nearest_step(const CREngine *e) { return atomic_load_explicit(&e->nearest
 
 int cr_midi_count(const CREngine *e) { return e->eventCount; }
 const CRMidiEvent *cr_midi_events(const CREngine *e) { return e->events; }
-double cr_tempo(const CREngine *e) { return e->bpm; }
+struct CRHostClock { _Atomic(uint64_t) value; };
+CRHostClock *cr_host_clock_create(void) {
+    CRHostClock *clock=malloc(sizeof(*clock));
+    if (clock) atomic_init(&clock->value, (uint64_t)100000 << 32);
+    return clock;
+}
+void cr_host_clock_destroy(CRHostClock *clock) { free(clock); }
+void cr_host_publish(CRHostClock *clock,const CREngine *e) {
+    uint64_t tempo=(uint64_t)llround(e->bpm*1000);
+    uint64_t value=(tempo<<32)|(uint32_t)e->blockStart|((uint64_t)e->playing<<63);
+    atomic_store_explicit(&clock->value,value,memory_order_relaxed);
+}
+CRTime cr_host_time(const CRHostClock *clock) {
+    uint64_t value=atomic_load_explicit(&clock->value,memory_order_relaxed);
+    double bpm=((value>>32)&0x7fffffff)/1000., frames=(uint32_t)value;
+    return (CRTime){bpm, frames*bpm/(60.*CR_RATE), frames, (value>>63)!=0};
+}
 static void emit(CREngine *e,int status,int note,int velocity) {
     if (e->eventCount < 1023) {
         e->events[e->eventCount++]=(CRMidiEvent){e->offset,(uint8_t)status,(uint8_t)note,(uint8_t)velocity};
@@ -195,6 +211,9 @@ static float room(CREngine *e,int ch,float input) {
 void cr_render_sources(CREngine *e,float *left,float *right,int frames) {
     e->eventCount=0; e->offset=0;
     consume(e);
+    double stepFrames=CR_RATE*15./e->bpm;
+    double barFrame=(e->step+(e->step%2?e->swing:0))*stepFrames+e->position;
+    e->blockStart=e->playing?(int)fmod(barFrame,stepFrames*16.):0;
     for (int f=0;f<frames;f++) {
         e->offset=f;
         if (e->playing && e->position>=step_length(e)) {
