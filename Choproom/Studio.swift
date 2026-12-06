@@ -101,7 +101,7 @@ import SwiftUI
         return added
     }
     func load(_ url: URL, name: String? = nil) async {
-        guard ready, !busy else { return }
+        guard ready, !busy, !recording else { return }
         busy = true; defer { busy = false }
         do {
             let s = try await addFile(url, name: name ?? url.deletingPathExtension().lastPathComponent)
@@ -195,7 +195,7 @@ import SwiftUI
     }
     func suspend() {
         if recording { finishMic() }
-        if playing { playing = false; cr_transport(sound.core, false) }
+        playing = false
         cr_transport(sound.core,false)
         overdub = false; sound.suspend(); savePluginStates(); flush()
     }

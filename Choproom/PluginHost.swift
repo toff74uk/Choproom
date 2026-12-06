@@ -19,12 +19,15 @@ struct PluginChoice: Identifiable {
     let id: PluginID, name: String, manufacturer: String
     static func list(_ slot: Slot) -> [Self] {
         let types = slot == .instrument ? [kAudioUnitType_MusicDevice] : [kAudioUnitType_Effect,kAudioUnitType_MusicEffect]
-        return types.flatMap { type in
+        var choices: [PluginChoice] = []
+        for type in types {
             let match = AudioComponentDescription(componentType:type,componentSubType:0,componentManufacturer:0,componentFlags:0,componentFlagsMask:0)
-            return AVAudioUnitComponentManager.shared().components(matching:match).map {
-                Self(id:PluginID($0.audioComponentDescription),name:$0.name,manufacturer:$0.manufacturerName)
+            let found: [AVAudioUnitComponent] = AVAudioUnitComponentManager.shared().components(matching:match)
+            for item in found {
+                choices.append(PluginChoice(id:PluginID(item.audioComponentDescription),name:item.name,manufacturer:item.manufacturerName))
             }
-        }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        }
+        return choices.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 }
 final class HostedUnit {

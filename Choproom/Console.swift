@@ -90,7 +90,7 @@ struct Console: View {
                 Image(systemName: studio.playing ? "stop.fill" : "play.fill").foregroundStyle(Paint.mint)
             }.buttonStyle(ConsoleKey()).accessibilityLabel(studio.playing ? "Stop pattern" : "Play pattern")
             Menu {
-                Button("Import audio", systemImage: "folder") { chooser = true }
+                Button("Import audio", systemImage: "folder") { chooser = true }.disabled(studio.recording)
                 Button("Sample library", systemImage: "waveform") { library = true }
                 Button("Plug-ins", systemImage: "puzzlepiece.extension") { plugins = true }
                 Toggle("Left-handed iPad layout", isOn: $leftHand)
@@ -116,7 +116,7 @@ struct Console: View {
                 }
             }.buttonStyle(.plain)
             Spacer()
-            Button { chooser = true } label: { Image(systemName: "folder.badge.plus").frame(width: 38, height: 42) }.accessibilityLabel("Import audio")
+            Button { chooser = true } label: { Image(systemName: "folder.badge.plus").frame(width: 38, height: 42) }.accessibilityLabel("Import audio").disabled(studio.recording)
             Button {
                 Task { await studio.toggleMic(); page = .chop; inspector = .chop }
             } label: {
