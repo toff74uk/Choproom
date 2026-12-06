@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#111115">
+<title>Choproom — Sample workstation</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='10' fill='%23fc589c'/%3E%3Cpath d='M10 29l5-15m3 23 8-27m0 23 7-21m-1 16 4-12' stroke='%2316191c' stroke-width='4'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><div class="head-inner"><div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>CHOPROOM</div>
+<nav aria-label="Workspace"><button id="studio" class="nav active"><span data-icon="studio"></span>Studio</button><button id="library" class="nav"><span data-icon="stack"></span>Kit library</button></nav>
+<div class="head-actions"><button id="saveKit" class="button"><span data-icon="save"></span>Save kit</button><button id="loadSample" class="button primary"><span data-icon="upload"></span>Load sample</button></div></div></header>
+<main><section class="kit-head"><div><div class="eyebrow"><i class="pinkdot"></i>CURRENT KIT</div><h1 id="kitName">Midnight Dust</h1><div class="kit-info"><span id="kitType">Factory kit</span><i></i><span id="sampleCount">16 samples</span></div></div>
+<div class="main-controls"><div class="output"><span class="smallcap">MASTER OUT</span><div class="meter-wrap"><div class="lr">L<br>R</div><div><div class="meter"><b></b></div><div class="meter"><b></b></div></div></div></div><button id="stopAll" class="button"><span data-icon="stop"></span>Stop all</button></div></section>
+<div class="workstation">
+<section class="panel pad-panel"><div class="panel-head"><h2><span data-icon="pads"></span>Pad bank</h2><div class="banks" aria-label="Pad bank"><span class="smallcap">BANK</span><div id="banks"></div></div></div>
+<div class="pad-area"><div class="pad-grid" id="pads"></div></div>
+<div class="pad-legend"><span style="--c:var(--rose)">Drums</span><span style="--c:var(--amber)">Percussion</span><span style="--c:var(--mint)">Melodic</span><span style="--c:var(--violet)">Loops</span></div>
+<div class="pad-foot"><div class="play-mode"><span class="smallcap">TRIGGER</span><div class="segments"><button id="oneShot">One-shot</button><button id="gate">Gate</button></div></div><button id="keyboard" class="bare"><span data-icon="keyboard"></span><span>Keys</span><i class="light"></i></button></div>
+</section>
+<div class="right">
+<section class="panel editor"><div class="panel-head"><h2><span data-icon="wave"></span>Sample editor</h2><span id="editorTag" class="tag">PAD A13</span></div>
+<div class="editor-body"><div class="file-line"><span class="file-icon" data-icon="audio"></span><div><h3 id="fileName">dusty_break.wav</h3><span class="meta" id="fileMeta"></span></div><button class="icon-btn" id="swapSample" aria-label="Replace sample" title="Replace sample"><span data-icon="folder"></span></button></div>
+<div class="scope" id="scope"><canvas id="wave" aria-label="Sample waveform. Drag the edges to trim the sample."></canvas><div id="trimStart" class="handle start"><b></b></div><div id="trimEnd" class="handle end"><b></b></div><div class="playhead" id="playhead"></div></div>
+<div class="timeline" id="timeline"></div><div class="edit-tools"><button id="audition" class="icon-btn audition" title="Audition selection" aria-label="Audition selection"><span data-icon="play"></span></button><div class="time-input"><label for="startTime">START</label><input type="number" id="startTime" step="0.001" min="0" aria-label="Selection start in seconds"></div><div class="time-input"><label for="endTime">END</label><input type="number" id="endTime" step="0.001" min="0" aria-label="Selection end in seconds"></div><button id="chop" class="button chop"><span data-icon="cut"></span>Chop</button></div></div>
+</section>
+<section class="panel fx-panel"><div class="panel-head"><h2><span data-icon="sliders"></span>Effects rack</h2><button class="bare addfx" id="addFx"><span data-icon="plus"></span>Add effect</button></div><div id="rack"></div></section>
+</div></div>
+<footer><span class="system"><i></i><span id="status">Sampler ready</span></span><span class="engine">CHOPROOM <b>/</b> SP–16</span></footer></main>
+<input id="sampleInput" hidden type="file" accept="audio/*,.wav,.aif,.aiff,.mp3,.m4a,.flac,.ogg"><input id="kitInput" hidden type="file" accept=".chopkit,application/json,.json">
+<dialog id="modal" aria-labelledby="modalTitle"><div class="modal-head"><h2 id="modalTitle"></h2><button class="icon-btn" id="closeModal" aria-label="Close dialog"><span data-icon="close"></span></button></div><div id="modalContent"></div></dialog>
+<div class="toast" role="status" id="toast"></div>
+<script type="module" src="app.js"></script></body></html>
