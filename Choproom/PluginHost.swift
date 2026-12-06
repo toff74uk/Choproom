@@ -104,13 +104,18 @@ final class HostedUnit {
         return result == .success ? noErr : (error == noErr ? kAudioUnitErr_CannotDoInCurrentContext : error)
     }
     func resetAudio() {
+        av.auAudioUnit.reset()
         if slot == .instrument {
             MusicDeviceMIDIEvent(midiUnit,0xb0,123,0,0)
             MusicDeviceMIDIEvent(midiUnit,0xb0,120,0,0)
+            // Consume panic messages before scheduling the first note of a new take.
+            _ = render(256)
         }
-        av.auAudioUnit.reset()
     }
     static func open(_ state: PluginState, in slot: Slot) async throws -> HostedUnit {
+        if state.id.type == kAudioUnitType_MusicDevice && state.id.subtype == kAudioUnitSubType_Sampler && state.id.manufacturer == kAudioUnitManufacturer_Apple {
+            return try HostedUnit(AVAudioUnitSampler(),state:state,slot:slot)
+        }
         let unit: AVAudioUnit = try await withCheckedThrowingContinuation { continuation in
             AVAudioUnit.instantiate(with:state.id.description,options:[]) { result, error in
                 if let result { continuation.resume(returning:result) }

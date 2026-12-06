@@ -59,12 +59,23 @@ import AudioToolbox
         }
         await studio.choosePlugin(apple(kAudioUnitType_MusicDevice,kAudioUnitSubType_Sampler,"Sampler"),slot:.instrument)
         let synth = try XCTUnwrap(studio.sound.chain.instrument)
-        let kit = try XCTUnwrap(studio.session.samples.first)
-        var files = [root.appendingPathComponent(kit.file)] as CFArray
-        XCTAssertEqual(AudioUnitSetProperty(synth.av.audioUnit,kAUSamplerProperty_LoadAudioFiles,kAudioUnitScope_Global,0,&files,UInt32(MemoryLayout<CFArray>.size)),noErr)
+        studio.sound.suspend()
+        let sampler = try XCTUnwrap(synth.av as? AVAudioUnitSampler)
+        let bank = try XCTUnwrap(Bundle(for:Self.self).url(forResource:"StudioTone",withExtension:"sf2"))
+        try sampler.loadSoundBankInstrument(at:bank,program:0,bankMSB:UInt8(kAUSampler_DefaultMelodicBankMSB),bankLSB:UInt8(kAUSampler_DefaultBankLSB))
+        sampler.startNote(60,withVelocity:110,onChannel:0)
+        var referencePeak: Float = 0
+        for _ in 0..<8 {
+            XCTAssertEqual(synth.render(512),noErr)
+            let samples = UnsafeBufferPointer(start:synth.outBus.floatChannelData![0],count:512)
+            referencePeak = max(referencePeak,samples.map(abs).max() ?? 0)
+        }
+        sampler.stopNote(60,onChannel:0)
+        XCTAssertGreaterThan(referencePeak,0.001,"The loaded reference patch must sound before testing its sequencer route.")
         XCTAssertEqual(studio.bank,3)
         XCTAssertEqual(studio.padTitle(48),"C4")
         studio.pad = 48; studio.clock(tempo:120,pattern:1); studio.toggleStep(0)
+        XCTAssertEqual(studio.session.patterns[1][48],1)
         await studio.bounce(resample:true)
         XCTAssertNil(studio.message, studio.message ?? "")
         let dry = try XCTUnwrap(studio.sample)
@@ -74,6 +85,7 @@ import AudioToolbox
         let insert = try XCTUnwrap(studio.sound.chain.effect)
         let cutoff = try XCTUnwrap(insert.av.auAudioUnit.parameterTree?.parameter(withAddress:AUParameterAddress(kLowPassParam_CutoffFrequency)))
         cutoff.value = 60
+        XCTAssertEqual(studio.session.patterns[1][48],1)
         await studio.bounce(resample:true)
         XCTAssertNil(studio.message, studio.message ?? "")
         let wet = try XCTUnwrap(studio.sample)

@@ -124,10 +124,17 @@ lastKnownFileType = sourcecode.swift;
 path = StudioTests.swift;
 sourceTree = "<group>";
 };
+16CB852A525DC4AAFB09F2F8 = {
+isa = PBXFileReference;
+lastKnownFileType = file;
+path = StudioTone.sf2;
+sourceTree = "<group>";
+};
 BFC937463906E5DB7A02A37C = {
 isa = PBXGroup;
 children = (
 13B71408DEA0792F293C1014,
+16CB852A525DC4AAFB09F2F8,
 );
 path = ChoproomTests;
 sourceTree = "<group>";
@@ -451,6 +458,18 @@ files = (
 );
 runOnlyForDeploymentPostprocessing = 0;
 };
+01AFC70D47D3034DE74D7587 = {
+isa = PBXBuildFile;
+fileRef = 16CB852A525DC4AAFB09F2F8;
+};
+C584AE92222380FB29B6223F = {
+isa = PBXResourcesBuildPhase;
+buildActionMask = 2147483647;
+files = (
+01AFC70D47D3034DE74D7587,
+);
+runOnlyForDeploymentPostprocessing = 0;
+};
 64BCB755386F844C96A2A5B0 = {
 isa = PBXNativeTarget;
 name = LightStudioTests;
@@ -461,6 +480,7 @@ buildConfigurationList = BECB265224D91761C05FDA33;
 buildPhases = (
 7CB9C5DBBDFFE89694C24C30,
 99C7943D90D870A50ADE9160,
+C584AE92222380FB29B6223F,
 );
 buildRules = (
 );
