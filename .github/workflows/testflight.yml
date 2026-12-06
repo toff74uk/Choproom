@@ -1,0 +1,89 @@
+name: Light Studio TestFlight
+on:
+  push:
+    branches: [release/testflight]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: light-studio-testflight
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/release/testflight'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      BUNDLE_ID: uk.toff74.lightstudio
+      BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select the newest installed stable Xcode
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+          choices = []
+          for path in pathlib.Path("/Applications").glob("Xcode_*.app"):
+              match = re.fullmatch(r"Xcode_(\d+(?:\.\d+)*)\.app", path.name)
+              if match:
+                  choices.append((tuple(map(int, match[1].split("."))), path))
+          if choices:
+              with open(os.environ["GITHUB_ENV"], "a") as f:
+                  print(f"DEVELOPER_DIR={max(choices)[1]}/Contents/Developer", file=f)
+          PY
+      - name: Archive and verify the iPhone app
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          archive="$RUNNER_TEMP/LightStudio.xcarchive"
+          xcodebuild archive -project LightStudio.xcodeproj -scheme LightStudio -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$archive" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" CODE_SIGN_STYLE=Automatic \
+            CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES
+          app="$archive/Products/Applications/LightStudio.app"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "$BUNDLE_ID"
+          test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$BUILD_NUMBER"
+          test "$(plutil -extract ITSAppUsesNonExemptEncryption raw "$app/Info.plist")" = false
+          codesign --verify --strict "$app"
+          codesign -d --entitlements :- "$app" > "$RUNNER_TEMP/archive-entitlements.plist"
+          test "$(plutil -extract inter-app-audio raw "$RUNNER_TEMP/archive-entitlements.plist")" = true
+          echo "Verified device archive for $BUNDLE_ID, build $BUILD_NUMBER."
+      - name: Upload for internal TestFlight testing
+        shell: bash
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keydir="$(mktemp -d "$RUNNER_TEMP/lightstudio-asc.XXXXXX")"
+          trap 'rm -rf "$keydir"' EXIT
+          export KEY_PATH="$keydir/key.p8"
+          python3 - <<'PY'
+          import os, pathlib, plistlib
+          names = ("APPLE_TEAM_ID", "ASC_KEY_ID", "ASC_ISSUER_ID", "ASC_KEY_P8")
+          missing = [k for k in names if not os.environ.get(k)]
+          if missing:
+              raise SystemExit("Missing Choproom Actions secrets: " + ", ".join(missing))
+          pathlib.Path(os.environ["KEY_PATH"]).write_text(os.environ["ASC_KEY_P8"].strip() + "\n")
+          path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "LightStudio-export.plist"
+          path.write_bytes(plistlib.dumps(dict(method="app-store-connect", destination="upload",
+              signingStyle="automatic", teamID=os.environ["APPLE_TEAM_ID"], testFlightInternalTestingOnly=True,
+              manageAppVersionAndBuildNumber=False, uploadSymbols=True)))
+          PY
+          unset ASC_KEY_P8
+          ruby ci/testflight_status.rb app
+          xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/LightStudio.xcarchive" \
+            -exportPath "$RUNNER_TEMP/LightStudio-export" -exportOptionsPlist "$RUNNER_TEMP/LightStudio-export.plist" \
+            -allowProvisioningUpdates -authenticationKeyPath "$KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+          echo "Apple accepted the upload of build $BUILD_NUMBER."
+          ruby ci/testflight_status.rb build
