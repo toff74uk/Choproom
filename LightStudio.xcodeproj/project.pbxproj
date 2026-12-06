@@ -1,0 +1,477 @@
+// !$*UTF8*$!
+{
+archiveVersion = 1;
+classes = {
+
+};
+objectVersion = 56;
+objects = {
+61B0EDB2C5E40761393A8C21 = {
+isa = PBXFileReference;
+lastKnownFileType = sourcecode.swift;
+path = Console.swift;
+sourceTree = "<group>";
+};
+06459FA342D71DB275D88183 = {
+isa = PBXFileReference;
+lastKnownFileType = sourcecode.swift;
+path = DrumPad.swift;
+sourceTree = "<group>";
+};
+FA6E3A5C1DDD220CDA071A1E = {
+isa = PBXFileReference;
+lastKnownFileType = sourcecode.swift;
+path = Editors.swift;
+sourceTree = "<group>";
+};
+0F190E3D8AF137911404CEE6 = {
+isa = PBXFileReference;
+lastKnownFileType = sourcecode.swift;
+path = LightStudioApp.swift;
+sourceTree = "<group>";
+};
+8FBEF8FE78C3955F1D2BAF18 = {
+isa = PBXFileReference;
+lastKnownFileType = sourcecode.swift;
+path = SampleIO.swift;
+sourceTree = "<group>";
+};
+94583473ED68E2065C55C880 = {
+isa = PBXFileReference;
+lastKnownFileType = sourcecode.swift;
+path = Session.swift;
+sourceTree = "<group>";
+};
+9A38A08FD31F4A251282D9C1 = {
+isa = PBXFileReference;
+lastKnownFileType = sourcecode.swift;
+path = SoundEngine.swift;
+sourceTree = "<group>";
+};
+A4DA2F77F377620BB0BC5E4C = {
+isa = PBXFileReference;
+lastKnownFileType = sourcecode.swift;
+path = Studio.swift;
+sourceTree = "<group>";
+};
+28AAD1477D5182D66D4B03B3 = {
+isa = PBXFileReference;
+lastKnownFileType = folder.assetcatalog;
+path = Assets.xcassets;
+sourceTree = "<group>";
+};
+D845754C6B29AB1A25EDD318 = {
+isa = PBXFileReference;
+lastKnownFileType = audio.wav;
+path = DustCircuit.wav;
+sourceTree = "<group>";
+};
+69F8D45498D7E20DA99BB780 = {
+isa = PBXGroup;
+children = (
+61B0EDB2C5E40761393A8C21,
+06459FA342D71DB275D88183,
+FA6E3A5C1DDD220CDA071A1E,
+0F190E3D8AF137911404CEE6,
+8FBEF8FE78C3955F1D2BAF18,
+94583473ED68E2065C55C880,
+9A38A08FD31F4A251282D9C1,
+A4DA2F77F377620BB0BC5E4C,
+28AAD1477D5182D66D4B03B3,
+D845754C6B29AB1A25EDD318,
+);
+path = Choproom;
+sourceTree = "<group>";
+};
+AA50C6CC0BE5CAF6C480A1A1 = {
+isa = PBXFileReference;
+lastKnownFileType = sourcecode.c.c;
+path = ChopAudio.c;
+sourceTree = "<group>";
+};
+54F3D3324A78097BA1C8FE63 = {
+isa = PBXFileReference;
+lastKnownFileType = sourcecode.c.h;
+path = ChopAudio.h;
+sourceTree = "<group>";
+};
+0DFEBEBA28FCC5035CD3455D = {
+isa = PBXGroup;
+children = (
+AA50C6CC0BE5CAF6C480A1A1,
+54F3D3324A78097BA1C8FE63,
+);
+path = AudioCore;
+sourceTree = "<group>";
+};
+13B71408DEA0792F293C1014 = {
+isa = PBXFileReference;
+lastKnownFileType = sourcecode.swift;
+path = StudioTests.swift;
+sourceTree = "<group>";
+};
+BFC937463906E5DB7A02A37C = {
+isa = PBXGroup;
+children = (
+13B71408DEA0792F293C1014,
+);
+path = ChoproomTests;
+sourceTree = "<group>";
+};
+5A2B611775BB0607649C71F5 = {
+isa = PBXFileReference;
+explicitFileType = wrapper.application;
+includeInIndex = 0;
+path = LightStudio.app;
+sourceTree = BUILT_PRODUCTS_DIR;
+};
+8A691DCB75083DF7C836D0B4 = {
+isa = PBXFileReference;
+explicitFileType = wrapper.cfbundle;
+includeInIndex = 0;
+path = LightStudioTests.xctest;
+sourceTree = BUILT_PRODUCTS_DIR;
+};
+FE0A091FDBFB3E9C31B7A1BD = {
+isa = PBXGroup;
+children = (
+5A2B611775BB0607649C71F5,
+8A691DCB75083DF7C836D0B4,
+);
+sourceTree = "<group>";
+name = Products;
+};
+B28B7AF69320201D1CF206EB = {
+isa = PBXGroup;
+children = (
+69F8D45498D7E20DA99BB780,
+0DFEBEBA28FCC5035CD3455D,
+BFC937463906E5DB7A02A37C,
+FE0A091FDBFB3E9C31B7A1BD,
+);
+sourceTree = "<group>";
+};
+89E1FD6268CC0F221A2BE178 = {
+isa = XCBuildConfiguration;
+buildSettings = {
+IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+SDKROOT = iphoneos;
+CLANG_ENABLE_MODULES = YES;
+CLANG_ENABLE_OBJC_ARC = YES;
+GCC_C_LANGUAGE_STANDARD = c11;
+SWIFT_VERSION = 5.0;
+TARGETED_DEVICE_FAMILY = "1,2";
+CODE_SIGN_STYLE = Automatic;
+SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+DEBUG_INFORMATION_FORMAT = dwarf;
+SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+ENABLE_TESTABILITY = YES;
+GCC_PREPROCESSOR_DEFINITIONS = (
+"$(inherited)",
+"DEBUG=1",
+);
+};
+name = Debug;
+};
+E6DE6C99132752C914FEF632 = {
+isa = XCBuildConfiguration;
+buildSettings = {
+IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+SDKROOT = iphoneos;
+CLANG_ENABLE_MODULES = YES;
+CLANG_ENABLE_OBJC_ARC = YES;
+GCC_C_LANGUAGE_STANDARD = c11;
+SWIFT_VERSION = 5.0;
+TARGETED_DEVICE_FAMILY = "1,2";
+CODE_SIGN_STYLE = Automatic;
+SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+SWIFT_OPTIMIZATION_LEVEL = "-O";
+ENABLE_TESTABILITY = NO;
+GCC_PREPROCESSOR_DEFINITIONS = (
+"$(inherited)",
+);
+};
+name = Release;
+};
+862894B703A6DEDF96A9DD6C = {
+isa = XCConfigurationList;
+buildConfigurations = (
+89E1FD6268CC0F221A2BE178,
+E6DE6C99132752C914FEF632,
+);
+defaultConfigurationIsVisible = 0;
+defaultConfigurationName = Release;
+};
+E9B2E96ABC5F6856F2BE79CF = {
+isa = XCBuildConfiguration;
+buildSettings = {
+PRODUCT_BUNDLE_IDENTIFIER = uk.toff74.lightstudio;
+PRODUCT_NAME = LightStudio;
+MARKETING_VERSION = 0.1.0;
+CURRENT_PROJECT_VERSION = 1;
+GENERATE_INFOPLIST_FILE = YES;
+INFOPLIST_KEY_CFBundleDisplayName = "Light Studio";
+INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
+INFOPLIST_KEY_NSMicrophoneUsageDescription = "Record audio into your Light Studio sample library.";
+INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+SWIFT_OBJC_BRIDGING_HEADER = AudioCore/ChopAudio.h;
+ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+LD_RUNPATH_SEARCH_PATHS = (
+"$(inherited)",
+"@executable_path/Frameworks",
+);
+};
+name = Debug;
+};
+5A8C91857F674E16E2724F47 = {
+isa = XCBuildConfiguration;
+buildSettings = {
+PRODUCT_BUNDLE_IDENTIFIER = uk.toff74.lightstudio;
+PRODUCT_NAME = LightStudio;
+MARKETING_VERSION = 0.1.0;
+CURRENT_PROJECT_VERSION = 1;
+GENERATE_INFOPLIST_FILE = YES;
+INFOPLIST_KEY_CFBundleDisplayName = "Light Studio";
+INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
+INFOPLIST_KEY_NSMicrophoneUsageDescription = "Record audio into your Light Studio sample library.";
+INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+SWIFT_OBJC_BRIDGING_HEADER = AudioCore/ChopAudio.h;
+ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+LD_RUNPATH_SEARCH_PATHS = (
+"$(inherited)",
+"@executable_path/Frameworks",
+);
+};
+name = Release;
+};
+F37922C48DA5978D02C9E50E = {
+isa = XCConfigurationList;
+buildConfigurations = (
+E9B2E96ABC5F6856F2BE79CF,
+5A8C91857F674E16E2724F47,
+);
+defaultConfigurationIsVisible = 0;
+defaultConfigurationName = Release;
+};
+FCB48D8F88BCDB0ED9FADFD7 = {
+isa = XCBuildConfiguration;
+buildSettings = {
+PRODUCT_BUNDLE_IDENTIFIER = uk.toff74.lightstudio.tests;
+PRODUCT_NAME = LightStudioTests;
+GENERATE_INFOPLIST_FILE = YES;
+BUNDLE_LOADER = "$(TEST_HOST)";
+TEST_HOST = "$(BUILT_PRODUCTS_DIR)/LightStudio.app/LightStudio";
+SWIFT_OBJC_BRIDGING_HEADER = AudioCore/ChopAudio.h;
+LD_RUNPATH_SEARCH_PATHS = (
+"$(inherited)",
+"@executable_path/Frameworks",
+"@loader_path/Frameworks",
+);
+};
+name = Debug;
+};
+942EEBBACD6C88CAE7F29B29 = {
+isa = XCBuildConfiguration;
+buildSettings = {
+PRODUCT_BUNDLE_IDENTIFIER = uk.toff74.lightstudio.tests;
+PRODUCT_NAME = LightStudioTests;
+GENERATE_INFOPLIST_FILE = YES;
+BUNDLE_LOADER = "$(TEST_HOST)";
+TEST_HOST = "$(BUILT_PRODUCTS_DIR)/LightStudio.app/LightStudio";
+SWIFT_OBJC_BRIDGING_HEADER = AudioCore/ChopAudio.h;
+LD_RUNPATH_SEARCH_PATHS = (
+"$(inherited)",
+"@executable_path/Frameworks",
+"@loader_path/Frameworks",
+);
+};
+name = Release;
+};
+BECB265224D91761C05FDA33 = {
+isa = XCConfigurationList;
+buildConfigurations = (
+FCB48D8F88BCDB0ED9FADFD7,
+942EEBBACD6C88CAE7F29B29,
+);
+defaultConfigurationIsVisible = 0;
+defaultConfigurationName = Release;
+};
+0DCAF71DA784AE8C4CBB316E = {
+isa = PBXBuildFile;
+fileRef = 61B0EDB2C5E40761393A8C21;
+};
+3292F147EC8419D94719CF07 = {
+isa = PBXBuildFile;
+fileRef = 06459FA342D71DB275D88183;
+};
+C3ACB1B2C56D78BC810F56C8 = {
+isa = PBXBuildFile;
+fileRef = FA6E3A5C1DDD220CDA071A1E;
+};
+6DA0FDE515F3E65E9453C358 = {
+isa = PBXBuildFile;
+fileRef = 0F190E3D8AF137911404CEE6;
+};
+ECC5F5F30C5CBC45E03D438F = {
+isa = PBXBuildFile;
+fileRef = 8FBEF8FE78C3955F1D2BAF18;
+};
+6A483D94B26B20FA07B3CE2C = {
+isa = PBXBuildFile;
+fileRef = 94583473ED68E2065C55C880;
+};
+E79B9FCF2338396A315C8C6B = {
+isa = PBXBuildFile;
+fileRef = 9A38A08FD31F4A251282D9C1;
+};
+41CB86F7A688AFD30ACD9F7B = {
+isa = PBXBuildFile;
+fileRef = A4DA2F77F377620BB0BC5E4C;
+};
+2504816BA3CA0DC93EDC947F = {
+isa = PBXBuildFile;
+fileRef = AA50C6CC0BE5CAF6C480A1A1;
+};
+2D764CD838DB39F040AA7EC4 = {
+isa = PBXSourcesBuildPhase;
+buildActionMask = 2147483647;
+files = (
+0DCAF71DA784AE8C4CBB316E,
+3292F147EC8419D94719CF07,
+C3ACB1B2C56D78BC810F56C8,
+6DA0FDE515F3E65E9453C358,
+ECC5F5F30C5CBC45E03D438F,
+6A483D94B26B20FA07B3CE2C,
+E79B9FCF2338396A315C8C6B,
+41CB86F7A688AFD30ACD9F7B,
+2504816BA3CA0DC93EDC947F,
+);
+runOnlyForDeploymentPostprocessing = 0;
+};
+28B098E38C7BDFF7CE0F5627 = {
+isa = PBXBuildFile;
+fileRef = 28AAD1477D5182D66D4B03B3;
+};
+237095F60943F7FD9A016F79 = {
+isa = PBXBuildFile;
+fileRef = D845754C6B29AB1A25EDD318;
+};
+06F5DC629BD46AAFD46564D1 = {
+isa = PBXResourcesBuildPhase;
+buildActionMask = 2147483647;
+files = (
+28B098E38C7BDFF7CE0F5627,
+237095F60943F7FD9A016F79,
+);
+runOnlyForDeploymentPostprocessing = 0;
+};
+12384B5908BE5FE5B3301CEE = {
+isa = PBXFrameworksBuildPhase;
+buildActionMask = 2147483647;
+files = (
+);
+runOnlyForDeploymentPostprocessing = 0;
+};
+C13732C8E715C9BEE4FA51C9 = {
+isa = PBXNativeTarget;
+name = LightStudio;
+productName = LightStudio;
+productReference = 5A2B611775BB0607649C71F5;
+productType = "com.apple.product-type.application";
+buildConfigurationList = F37922C48DA5978D02C9E50E;
+buildPhases = (
+2D764CD838DB39F040AA7EC4,
+12384B5908BE5FE5B3301CEE,
+06F5DC629BD46AAFD46564D1,
+);
+buildRules = (
+);
+dependencies = (
+);
+};
+D799BAE6088A90139B415FCC = {
+isa = PBXContainerItemProxy;
+containerPortal = E5300ACC1EACA7602AC342D7;
+proxyType = 1;
+remoteGlobalIDString = C13732C8E715C9BEE4FA51C9;
+remoteInfo = LightStudio;
+};
+E9FAD0C6CD43534327C0AF90 = {
+isa = PBXTargetDependency;
+target = C13732C8E715C9BEE4FA51C9;
+targetProxy = D799BAE6088A90139B415FCC;
+};
+B0B3A9D85686A0D52CCE2E1F = {
+isa = PBXBuildFile;
+fileRef = 13B71408DEA0792F293C1014;
+};
+7CB9C5DBBDFFE89694C24C30 = {
+isa = PBXSourcesBuildPhase;
+buildActionMask = 2147483647;
+files = (
+B0B3A9D85686A0D52CCE2E1F,
+);
+runOnlyForDeploymentPostprocessing = 0;
+};
+99C7943D90D870A50ADE9160 = {
+isa = PBXFrameworksBuildPhase;
+buildActionMask = 2147483647;
+files = (
+);
+runOnlyForDeploymentPostprocessing = 0;
+};
+64BCB755386F844C96A2A5B0 = {
+isa = PBXNativeTarget;
+name = LightStudioTests;
+productName = LightStudioTests;
+productReference = 8A691DCB75083DF7C836D0B4;
+productType = "com.apple.product-type.bundle.unit-test";
+buildConfigurationList = BECB265224D91761C05FDA33;
+buildPhases = (
+7CB9C5DBBDFFE89694C24C30,
+99C7943D90D870A50ADE9160,
+);
+buildRules = (
+);
+dependencies = (
+E9FAD0C6CD43534327C0AF90,
+);
+};
+E5300ACC1EACA7602AC342D7 = {
+isa = PBXProject;
+attributes = {
+LastUpgradeCheck = 1600;
+BuildIndependentTargetsInParallel = YES;
+TargetAttributes = {
+64BCB755386F844C96A2A5B0 = {
+TestTargetID = C13732C8E715C9BEE4FA51C9;
+};
+};
+};
+buildConfigurationList = 862894B703A6DEDF96A9DD6C;
+compatibilityVersion = "Xcode 14.0";
+developmentRegion = en;
+hasScannedForEncodings = 0;
+knownRegions = (
+en,
+Base,
+);
+mainGroup = B28B7AF69320201D1CF206EB;
+productRefGroup = FE0A091FDBFB3E9C31B7A1BD;
+projectDirPath = "";
+projectRoot = "";
+targets = (
+C13732C8E715C9BEE4FA51C9,
+64BCB755386F844C96A2A5B0,
+);
+};
+};
+rootObject = E5300ACC1EACA7602AC342D7;
+}

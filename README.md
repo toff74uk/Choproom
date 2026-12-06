@@ -1,1 +1,36 @@
-# Choproom
+# Light Studio
+
+A native iPhone and iPad sampler and beat maker. **Choproom** is the waveform editor. Open the app and tap the bottom-left pad for a kick, or press Play to hear the original Dust Circuit kit.
+
+## Make a beat
+
+1. Play bank A or import a sample from Files using the folder button. Tap the mic to record, then tap Stop to keep the take.
+2. In Choproom, choose equal regions or transient detection. Tap a region to select it, audition it, drag a boundary, or split the selected region. The start and end sliders provide finer control.
+3. Choose a destination pad, or map all chops to the current bank. Four 4×4 banks provide 64 assignments. Several pads can share a sample with different tuning and playback settings.
+4. Choose **Edit pad** for level, pan, semitone tuning, reverse, hold-to-play, mute and choke groups.
+5. Open **Steps** to program the selected pad on a 16-step grid. Switch among four one-bar patterns, set 40–240 BPM, and add swing. The record-circle button overdubs live pad hits onto the nearest sixteenth. The mic button records audio.
+6. Use **FX** to set resonant low-pass filtering, compression, saturation, bitcrushing, tempo delay and room reverb on the master bus.
+7. **Export WAV** shares one bar of stereo 44.1 kHz, 16-bit audio with the effects printed. **Resample** puts the same bar back in the library to chop again. Both use the live audio engine and end on the loop boundary.
+
+The current session and its audio files save locally. Playback uses up to 32 voices. A session holds up to 32 mono or stereo files, with a limit of two minutes per file and five minutes of decoded stereo audio in total. On iPad, the studio menu can move the pads to the other side of the editor.
+
+## Build and test
+
+Open `LightStudio.xcodeproj` in Xcode 16 or later, select **LightStudio**, then choose an iPhone or iPad simulator and run. Minimum deployment target is iOS/iPadOS 17. For a personal device, select your Apple development team in Signing & Capabilities. Use Product → Test to check import, pad mapping, resampling, export and session restore.
+
+The SwiftUI interface uses AVFoundation for device I/O, capture and decoding. A C11 stereo engine provides sample playback, the sequencer and effects. Run its checks on macOS or Linux:
+
+```sh
+cc -std=c11 -Wall -Wextra -Werror -O2 Tests/audio_test.c AudioCore/ChopAudio.c -lm -o /tmp/light-studio-test
+/tmp/light-studio-test
+```
+
+GitHub Actions runs the engine checks and the app integration tests on both simulator families.
+
+## Feature direction
+
+| Reference | In this build | Next candidates |
+| --- | --- | --- |
+| [Akai MPC](https://support.akaipro.com/en/support/solutions/articles/69000859300-mpc-series-convert-your-chopped-samples-into-a-drum-program) | 4×4 banks, waveform chops, auto-slice, pad conversion, choke groups and swing | Note repeat, 16 Levels, longer patterns and song arrangement |
+| [Koala Sampler](https://koalasampler.com/) | Mic capture, beat overdubbing, master effects, resampling and WAV sharing | Momentary performance effects and time-stretch |
+| [BeatMaker 3](https://intua.net/beatmaker3) | Per-pad tune, reverse, level and pan | MIDI notes and CC learn for controllers, per-pad effect sends and AUv3 hosting |

@@ -1,0 +1,77 @@
+import AVFoundation
+
+// The audio callback only touches the C render engine. UI changes enter its single-producer queue.
+final class SoundEngine {
+    let core: OpaquePointer
+    private let graph = AVAudioEngine()
+    private let source: AVAudioSourceNode
+
+    init() {
+        let handle = cr_create()!
+        core = handle
+        source = AVAudioSourceNode(format: SampleIO.format) { _, _, frames, list in
+            let buffers = UnsafeMutableAudioBufferListPointer(list)
+            guard buffers.count == 2, let left = buffers[0].mData, let right = buffers[1].mData else { return kAudio_ParamError }
+            cr_render(handle, left.assumingMemoryBound(to: Float.self), right.assumingMemoryBound(to: Float.self), Int32(frames))
+            return noErr
+        }
+        graph.attach(source)
+        graph.connect(source, to: graph.mainMixerNode, format: SampleIO.format)
+    }
+    deinit { graph.stop(); graph.detach(source); cr_destroy(core) }
+
+    func start() throws {
+        guard !graph.isRunning else { return }
+        let audio = AVAudioSession.sharedInstance()
+        if audio.category != .playAndRecord { try audio.setCategory(.playback, mode: .default) }
+        try? audio.setPreferredIOBufferDuration(0.0058)
+        try audio.setActive(true)
+        graph.prepare()
+        try graph.start()
+    }
+    func suspend() { graph.stop() }
+
+    func install(_ sound: Decoded, slot: Int) throws {
+        guard sound.data.withUnsafeBufferPointer({ cr_load(core, Int32(slot), $0.baseAddress, Int32(sound.frames)) }) else {
+            throw StudioError("There is no room for this sample.")
+        }
+    }
+    static func native(_ pad: Pad, in project: Session) -> CRPad {
+        var p = CRPad()
+        p.clip = -1
+        guard let i = project.samples.firstIndex(where: { $0.id == pad.sample }),
+              (0..<project.samples[i].count).contains(pad.slice) else { return p }
+        let cuts = project.samples[i].cuts
+        p.clip = Int32(i); p.start = Int32(cuts[pad.slice]); p.end = Int32(cuts[pad.slice + 1])
+        p.semitones = Int32(pad.semitones); p.choke = Int32(pad.choke)
+        p.level = Float(pad.level); p.pan = Float(pad.pan)
+        p.reverse = pad.reverse; p.gate = pad.gate; p.muted = pad.mute
+        return p
+    }
+    static func configure(_ target: OpaquePointer, project: Session, pattern: Int) {
+        for n in project.pads.indices {
+            cr_pad(target, Int32(n), native(project.pads[n], in: project))
+            for b in project.patterns.indices { cr_row(target, Int32(b), Int32(n), project.patterns[b][n]) }
+        }
+        cr_mix(target, project.rack.native)
+        cr_clock(target, project.tempo, project.swing, Int32(pattern))
+    }
+    func bounce(project: Session, pattern: Int, to url: URL) throws {
+        guard let offline = cr_create(), let buffer = AVAudioPCMBuffer(pcmFormat: SampleIO.format, frameCapacity: 1024) else {
+            throw StudioError("The WAV renderer could not start.")
+        }
+        defer { cr_destroy(offline) }
+        cr_share_clips(offline, core)
+        Self.configure(offline, project: project, pattern: pattern)
+        cr_transport(offline, true)
+        let file = try SampleIO.output(url)
+        let length = Int((Double(sampleRate) * 240 / project.tempo).rounded())
+        var written = 0
+        while written < length {
+            let n = min(1024, length - written)
+            buffer.frameLength = AVAudioFrameCount(n)
+            cr_render(offline, buffer.floatChannelData![0], buffer.floatChannelData![1], Int32(n))
+            try file.write(from: buffer); written += n
+        }
+    }
+}

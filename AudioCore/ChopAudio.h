@@ -1,0 +1,35 @@
+#ifndef CHOP_AUDIO_H
+#define CHOP_AUDIO_H
+#include <stdint.h>
+#include <stdbool.h>
+
+enum { CR_RATE = 44100, CR_PADS = 64, CR_CLIPS = 32, CR_PATTERNS = 4 };
+typedef struct CREngine CREngine;
+typedef struct {
+    int32_t clip, start, end, semitones, choke;
+    float level, pan;
+    bool reverse, gate, muted;
+} CRPad;
+typedef struct {
+    float cutoff, resonance, drive, crush, compression, delay, reverb;
+} CRMix;
+
+CREngine *cr_create(void);
+void cr_destroy(CREngine *e);
+// Copies interleaved stereo data. Slots are immutable once published.
+bool cr_load(CREngine *e, int slot, const float *samples, int frames);
+// The owner must outlive the borrower. Only immutable clip data is shared.
+void cr_share_clips(CREngine *borrower, const CREngine *owner);
+// Controls have one producer; cr_render has one consumer per engine.
+bool cr_pad(CREngine *e, int pad, CRPad settings);
+bool cr_row(CREngine *e, int pattern, int pad, uint16_t steps);
+bool cr_mix(CREngine *e, CRMix settings);
+bool cr_clock(CREngine *e, double bpm, double swing, int pattern);
+bool cr_transport(CREngine *e, bool playing);
+bool cr_hit(CREngine *e, int pad, float velocity);
+bool cr_release(CREngine *e, int pad);
+bool cr_audition(CREngine *e, CRPad region);
+int cr_step(const CREngine *e);
+int cr_nearest_step(const CREngine *e);
+void cr_render(CREngine *e, float *left, float *right, int frames);
+#endif

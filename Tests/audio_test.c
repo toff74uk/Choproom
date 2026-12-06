@@ -1,0 +1,54 @@
+#include "../AudioCore/ChopAudio.h"
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+enum { N = 88200 };
+static float src[N*2], left[N], right[N];
+static double energy(const float *data, int from, int to) {
+    double sum=0; for (int i=from;i<to;i++) { assert(isfinite(data[i])); sum+=data[i]*data[i]; } return sum;
+}
+int main(void) {
+    CREngine *e=cr_create(); assert(e);
+    for(int i=0;i<N;i++) { src[i*2]=.52f; src[i*2+1]=.24f; }
+    assert(cr_load(e,0,src,N)); assert(!cr_load(e,0,src,N));
+    CRPad p={.clip=0,.end=4000,.level=1};
+    assert(cr_pad(e,0,p)); cr_hit(e,0,1); cr_render(e,left,right,5000);
+    assert(fabsf(left[64]-.52f)<.0001f && fabsf(right[64]-.24f)<.0001f);
+    assert(energy(left,4000,5000)==0);
+    p.pan=1; p.gate=true; cr_pad(e,0,p); cr_hit(e,0,1); cr_render(e,left,right,64);
+    assert(energy(left,0,64)==0 && energy(right,0,64)>0);
+    cr_release(e,0); cr_render(e,left,right,1000); assert(energy(right,900,1000)==0);
+    // Distinct end values expose reversed playback and transposition.
+    for(int i=0;i<4000;i++) src[i*2]=src[i*2+1]=(float)i/4000;
+    assert(cr_load(e,1,src,4000)); p=(CRPad){.clip=1,.start=100,.end=3000,.reverse=true,.level=1,.semitones=12};
+    cr_pad(e,3,p); cr_hit(e,3,1); cr_render(e,left,right,2000);
+    assert(fabsf(left[128]-(2999-256)/4000.f)<.0001f); assert(energy(left,1450,2000)==0);
+    // At 120 BPM a straight sixteenth is 5512.5 frames. Swing 0.4 moves the offbeat to frame 7718.
+    p=(CRPad){.clip=0,.end=500,.level=1}; cr_pad(e,0,p); cr_row(e,0,0,0x0002);
+    cr_clock(e,120,.4,0); cr_transport(e,true); cr_render(e,left,right,10000);
+    assert(energy(left,0,7717)==0 && energy(left,7720,8130)>30);
+    assert(cr_step(e)==1); cr_transport(e,false); cr_render(e,left,right,128); assert(cr_step(e)==-1);
+    CREngine *fx=cr_create(); assert(fx); cr_share_clips(fx,e);
+    cr_pad(fx,0,p); cr_mix(fx,(CRMix){.cutoff=2000,.resonance=.3,.drive=.7,.crush=.5,.compression=.8,.delay=.6,.reverb=.5});
+    cr_hit(fx,0,1); cr_render(fx,left,right,N);
+    assert(energy(left,0,500)>0 && energy(left,1200,3000)>0 && energy(left,13230,13630)>0);
+    for(int i=0;i<N;i++) assert(isfinite(right[i]) && fabsf(right[i])<=1);
+    // Identical borrowed sources, pattern and FX must give block-size independent output.
+    CREngine *a=cr_create(),*b=cr_create(); assert(a && b);
+    cr_share_clips(a,e); cr_share_clips(b,e);
+    for(int i=0;i<2;i++) {
+        CREngine *s=i?b:a; cr_pad(s,0,p); cr_row(s,1,0,0x8a51);
+        cr_clock(s,127,.13,1); cr_mix(s,(CRMix){.cutoff=9000,.delay=.2}); cr_transport(s,true);
+    }
+    cr_render(a,left,right,N);
+    float l[239],r[239];
+    for(int offset=0;offset<N;offset+=239) {
+        int n=N-offset<239?N-offset:239; cr_render(b,l,r,n);
+        assert(!memcmp(l,left+offset,n*sizeof(float)) && !memcmp(r,right+offset,n*sizeof(float)));
+    }
+    cr_destroy(a); cr_destroy(b); cr_destroy(fx); cr_destroy(e);
+    puts("Audio tests passed: stereo, slice limits, gate, reverse, tuning, swing, FX, render parity.");
+    return 0;
+}
