@@ -242,11 +242,19 @@ import SwiftUI
         for slot in Slot.allCases where session.plugin(slot) != nil && sound.chain.unit(slot) == nil {
             message = "Restore or remove the unavailable plug-in before bouncing."; return
         }
+        let hasKeys = session.patterns[pattern].enumerated().contains {
+            $0.element != 0 && session.pads[$0.offset].instrumentNote != nil && !session.pads[$0.offset].mute
+        }
+        if hasKeys && sound.chain.instrument == nil { message = "Load an instrument or mute its pad lanes before bouncing this pattern."; return }
         guard savePluginStates() else { return }
         guard session.patterns[pattern].enumerated().contains(where: { $0.element != 0 && (session.pads[$0.offset].sample != nil || session.pads[$0.offset].instrumentNote != nil) && !session.pads[$0.offset].mute }) else {
             message = "Add a hit to this pattern before bouncing it."; return
         }
         busy = true; defer { busy = false }
+        if playing { transport() }
+        let resume = sound.running
+        sound.suspend()
+        defer { if resume { _ = startAudio() } }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let name = "Pattern " + bankLetters[pattern]
         let url = dir.appendingPathComponent("Light Studio - " + name + ".wav")

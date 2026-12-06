@@ -1,6 +1,6 @@
 import AVFoundation
 
-// The audio callback only touches the C render engine. UI changes enter its single-producer queue.
+// Sample playback and hosted units share one render path. UI events enter the C engine’s control queue.
 final class SoundEngine {
     let core: OpaquePointer
     let chain: PluginChain
@@ -30,6 +30,7 @@ final class SoundEngine {
         graph.prepare()
         try graph.start()
     }
+    var running: Bool { graph.isRunning }
     func suspend() { graph.stop() }
     func replace(_ unit: HostedUnit?, in slot: Slot) throws {
         let resume = graph.isRunning, old = chain.unit(slot)
@@ -68,10 +69,9 @@ final class SoundEngine {
         cr_clock(target, project.tempo, project.swing, Int32(pattern))
     }
     func bounce(project: Session, pattern: Int, to url: URL) async throws {
-        let renderer = PluginChain()
-        for slot in Slot.allCases {
-            if let state = project.plugin(slot) { renderer.set(try await HostedUnit.open(state,in:slot),in:slot) }
-        }
+        let renderer = chain
+        for slot in Slot.allCases { renderer.unit(slot)?.resetAudio() }
+        defer { for slot in Slot.allCases { renderer.unit(slot)?.resetAudio() } }
         guard let offline = cr_create(), let buffer = AVAudioPCMBuffer(pcmFormat: SampleIO.format, frameCapacity: 1024) else {
             throw StudioError("The WAV renderer could not start.")
         }

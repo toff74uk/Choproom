@@ -66,6 +66,7 @@ import AudioToolbox
         XCTAssertEqual(studio.padTitle(48),"C4")
         studio.pad = 48; studio.clock(tempo:120,pattern:1); studio.toggleStep(0)
         await studio.bounce(resample:true)
+        XCTAssertNil(studio.message, studio.message ?? "")
         let dry = try XCTUnwrap(studio.sample)
         XCTAssertEqual(dry.name,"Pattern B bounce")
         XCTAssertGreaterThan(dry.peaks.max() ?? 0,0.001)
@@ -74,6 +75,7 @@ import AudioToolbox
         let cutoff = try XCTUnwrap(insert.av.auAudioUnit.parameterTree?.parameter(withAddress:AUParameterAddress(kLowPassParam_CutoffFrequency)))
         cutoff.value = 60
         await studio.bounce(resample:true)
+        XCTAssertNil(studio.message, studio.message ?? "")
         let wet = try XCTUnwrap(studio.sample)
         XCTAssertNotEqual(wet.id,dry.id)
         let a = try SampleIO.read(root.appendingPathComponent(dry.file),budget:sampleRate*10)

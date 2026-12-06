@@ -36,8 +36,11 @@ private final class MusicalClock {
 }
 final class HostedUnit {
     let av: AVAudioUnit, slot: Slot, label: String
-    let render: AURenderBlock
-    let midi: AUScheduleMIDIEventBlock?
+    let renderGraph: AVAudioEngine
+    let renderBlock: AVAudioEngineManualRenderingBlock
+    let midiUnit: AudioUnit
+    let inBus: AVAudioPCMBuffer?
+    let outBus: AVAudioPCMBuffer
     private let clock: MusicalClock
     func syncClock(_ core: OpaquePointer) { cr_host_publish(clock.handle,core) }
     private init(_ av: AVAudioUnit, state: PluginState, slot: Slot) throws {
@@ -62,19 +65,51 @@ final class HostedUnit {
             guard let values = propertyList as? [String:Any] else { throw StudioError("Couldn’t read the saved settings for " + state.name) }
             au.fullStateForDocument = values
         }
-        if au.renderResourcesAllocated { au.deallocateRenderResources() }
         guard au.outputBusses.count > 0, slot != .effect || au.inputBusses.count > 0 else {
             throw StudioError(state.name + " needs an unsupported audio bus layout.")
         }
-        if slot == .effect { try au.inputBusses[0].setFormat(SampleIO.format) }
-        try au.outputBusses[0].setFormat(SampleIO.format)
-        au.maximumFramesToRender = 1024
-        try au.allocateRenderResources()
-        midi = au.scheduleMIDIEventBlock
-        guard slot != .instrument || midi != nil else { au.deallocateRenderResources(); throw StudioError(state.name + " does not accept MIDI notes.") }
-        render = au.renderBlock
+        let format = SampleIO.format
+        let graph = AVAudioEngine()
+        renderGraph = graph
+        midiUnit = av.audioUnit
+        outBus = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:1024)!
+        graph.attach(av)
+        if slot == .effect {
+            let bus = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:1024)!
+            inBus = bus
+            let source = AVAudioSourceNode(format:format) { _, _, count, list in
+                let targets = UnsafeMutableAudioBufferListPointer(list)
+                guard count <= bus.frameLength, targets.count == 2 else { return kAudioUnitErr_TooManyFramesToProcess }
+                for ch in 0..<2 {
+                    guard let p = targets[ch].mData else { return kAudio_ParamError }
+                    memcpy(p,bus.floatChannelData![ch],Int(count)*MemoryLayout<Float>.size)
+                }
+                return noErr
+            }
+            graph.attach(source); graph.connect(source,to:av,format:format)
+        } else {
+            inBus = nil
+            guard au.scheduleMIDIEventBlock != nil else { throw StudioError(state.name + " does not accept MIDI notes.") }
+        }
+        try graph.enableManualRenderingMode(.realtime,format:format,maximumFrameCount:1024)
+        graph.connect(av,to:graph.mainMixerNode,format:format)
+        try graph.start()
+        renderBlock = graph.manualRenderingBlock
     }
-    deinit { av.auAudioUnit.deallocateRenderResources() }
+    deinit { renderGraph.stop() }
+    func render(_ count: AUAudioFrameCount) -> OSStatus {
+        outBus.frameLength = count
+        var error: OSStatus = noErr
+        let result = renderBlock(count,outBus.mutableAudioBufferList,&error)
+        return result == .success ? noErr : (error == noErr ? kAudioUnitErr_CannotDoInCurrentContext : error)
+    }
+    func resetAudio() {
+        if slot == .instrument {
+            MusicDeviceMIDIEvent(midiUnit,0xb0,123,0,0)
+            MusicDeviceMIDIEvent(midiUnit,0xb0,120,0,0)
+        }
+        av.auAudioUnit.reset()
+    }
     static func open(_ state: PluginState, in slot: Slot) async throws -> HostedUnit {
         let unit: AVAudioUnit = try await withCheckedThrowingContinuation { continuation in
             AVAudioUnit.instantiate(with:state.id.description,options:[]) { result, error in
@@ -93,75 +128,44 @@ final class HostedUnit {
 }
 
 // One private stereo buffer per bus. Both the device callback and WAV renderer use this exact path.
-// Slot changes happen while the owning device graph is stopped. Bounces own fresh AU instances.
+// Slot changes and mixdowns run with the device graph stopped; each plug-in has one render consumer.
 final class PluginChain {
     var instrument: HostedUnit?, effect: HostedUnit?
-    private let instrumentBus = AVAudioPCMBuffer(pcmFormat:SampleIO.format,frameCapacity:1024)!
-    private let insertIn = AVAudioPCMBuffer(pcmFormat:SampleIO.format,frameCapacity:1024)!
-    private let insertOut = AVAudioPCMBuffer(pcmFormat:SampleIO.format,frameCapacity:1024)!
-    private var position: Int64 = 0
-    private let input: AURenderPullInputBlock
-    private let window = InputWindow()
-    private final class InputWindow { var sampleTime = 0.0 }
-    init() {
-        let bus = insertIn, window = self.window
-        input = { _, stamp, count, busNumber, dest in
-            guard busNumber == 0 else { return kAudioUnitErr_InvalidElement }
-            let start = Int((stamp.pointee.mSampleTime-window.sampleTime).rounded())
-            guard start >= 0, start + Int(count) <= Int(bus.frameLength) else { return kAudioUnitErr_TooManyFramesToProcess }
-            let buffers = UnsafeMutableAudioBufferListPointer(dest)
-            guard buffers.count == 2 else { return kAudioUnitErr_FormatNotSupported }
-            let bytes = Int(count)*MemoryLayout<Float>.size
-            for ch in 0..<2 {
-                let src = bus.floatChannelData![ch]+start
-                if let p = buffers[ch].mData { memcpy(p,src,bytes) } else { buffers[ch].mData = UnsafeMutableRawPointer(src) }
-                buffers[ch].mDataByteSize = UInt32(bytes)
-            }
-            return noErr
-        }
-    }
     func unit(_ slot: Slot) -> HostedUnit? { slot == .instrument ? instrument : effect }
     func set(_ unit: HostedUnit?, in slot: Slot) { if slot == .instrument { instrument = unit } else { effect = unit } }
 
     func process(_ core: OpaquePointer, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int) -> OSStatus {
-        if instrument == nil && effect == nil { cr_render(core,left,right,Int32(frames)); position += Int64(frames); return noErr }
+        if instrument == nil && effect == nil { cr_render(core,left,right,Int32(frames)); return noErr }
         var offset = 0
         while offset < frames {
             let n = min(1024,frames-offset), l = left+offset, r = right+offset
             let count = AUAudioFrameCount(n)
-            var time = AudioTimeStamp()
-            time.mSampleTime = Double(position); time.mFlags = .sampleTimeValid
-            window.sampleTime = time.mSampleTime
             cr_render_sources(core,l,r,Int32(n))
             if let instrument {
                 instrument.syncClock(core)
-                if let midi = instrument.midi, let events = cr_midi_events(core) {
+                if let events = cr_midi_events(core) {
                     for i in 0..<Int(cr_midi_count(core)) {
                         let e = events[i]
-                        var bytes = (e.status,e.note,e.velocity)
-                        withUnsafeBytes(of:&bytes) { midi(position+Int64(e.offset),0,3,$0.bindMemory(to:UInt8.self).baseAddress!) }
+                        let status = MusicDeviceMIDIEvent(instrument.midiUnit,UInt32(e.status),UInt32(e.note),UInt32(e.velocity),UInt32(e.offset))
+                        if status != noErr { return status }
                     }
                 }
-                instrumentBus.frameLength = count
-                var flags = AudioUnitRenderActionFlags()
-                let status = instrument.render(&flags,&time,count,0,instrumentBus.mutableAudioBufferList,nil)
+                let status = instrument.render(count)
                 guard status == noErr else { return status }
-                if !flags.contains(.unitRenderAction_OutputIsSilence) {
-                    for i in 0..<n { l[i] += instrumentBus.floatChannelData![0][i]; r[i] += instrumentBus.floatChannelData![1][i] }
-                }
+                let bus = instrument.outBus.floatChannelData!
+                for i in 0..<n { l[i] += bus[0][i]; r[i] += bus[1][i] }
             }
             cr_process_master(core,l,r,Int32(n))
             if let effect {
                 effect.syncClock(core)
-                insertIn.frameLength = count; insertOut.frameLength = count
-                insertIn.floatChannelData![0].update(from:l,count:n); insertIn.floatChannelData![1].update(from:r,count:n)
-                var flags = AudioUnitRenderActionFlags()
-                let status = effect.render(&flags,&time,count,0,insertOut.mutableAudioBufferList,input)
+                let input = effect.inBus!
+                input.frameLength = count
+                input.floatChannelData![0].update(from:l,count:n); input.floatChannelData![1].update(from:r,count:n)
+                let status = effect.render(count)
                 guard status == noErr else { return status }
-                if flags.contains(.unitRenderAction_OutputIsSilence) { memset(l,0,n*4); memset(r,0,n*4) }
-                else { l.update(from:insertOut.floatChannelData![0],count:n); r.update(from:insertOut.floatChannelData![1],count:n) }
+                l.update(from:effect.outBus.floatChannelData![0],count:n); r.update(from:effect.outBus.floatChannelData![1],count:n)
             }
-            position += Int64(n); offset += n
+            offset += n
         }
         return noErr
     }
