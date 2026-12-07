@@ -23,6 +23,7 @@ struct Console: View {
     @State private var padEdit = false
     @State private var share = false
     @State private var plugins = false
+    @State private var tempoEditor = false
     @AppStorage("leftHandLayout") private var leftHand = false
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
@@ -62,6 +63,9 @@ struct Console: View {
         }
         .disabled(!studio.ready || studio.busy)
         .sheet(isPresented: $plugins, onDismiss: { studio.savePluginStates(); studio.flush() }) { PluginDesk(studio:studio) }
+        .sheet(isPresented: $tempoEditor) {
+            TempoEditor(studio:studio).presentationDetents([.medium,.large])
+        }
         .sheet(isPresented: $library) { sampleLibrary.presentationDetents([.medium, .large]) }
         .sheet(isPresented: $padEdit) {
             NavigationStack { PadSettings(studio: studio).navigationTitle(padName(studio.pad)).toolbar { Button("Done") { padEdit = false } } }
@@ -85,13 +89,25 @@ struct Console: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "square.grid.2x2.fill").font(.title2).foregroundStyle(Paint.coral).accessibilityHidden(true)
-            Text("Light Studio").font(.system(.title2, design: .rounded, weight: .bold)).tracking(-1)
-            Spacer(minLength: 2)
+        HStack(spacing: 6) {
+            ViewThatFits(in:.horizontal) {
+                HStack(spacing:6) {
+                    Image(systemName:"square.grid.2x2.fill").foregroundStyle(Paint.coral)
+                    Text("Light Studio").font(.system(.title2,design:.rounded,weight:.bold)).tracking(-1)
+                }.fixedSize()
+                Image(systemName:"square.grid.2x2.fill").foregroundStyle(Paint.coral)
+            }.accessibilityLabel("Light Studio")
+            Spacer(minLength: 0)
             Button { studio.overdub.toggle(); if studio.overdub && !studio.playing { studio.transport() } } label: {
                 Image(systemName: studio.overdub ? "record.circle.fill" : "record.circle").foregroundStyle(studio.overdub ? Paint.coral : Color.secondary)
             }.buttonStyle(ConsoleKey()).accessibilityLabel(studio.overdub ? "Disarm overdub" : "Record pad hits into pattern")
+            Button { tempoEditor = true } label: {
+                VStack(spacing:0) {
+                    Text("\(Int(studio.session.tempo.rounded()))").font(.headline.monospacedDigit())
+                    Text("BPM").font(.caption2.bold())
+                }.frame(minWidth:48,minHeight:44).background(Paint.panel,in:RoundedRectangle(cornerRadius:9))
+            }.buttonStyle(.plain).fixedSize().accessibilityLabel("Set tempo")
+                .accessibilityValue("\(Int(studio.session.tempo.rounded())) beats per minute")
             Button { studio.transport() } label: {
                 Image(systemName: studio.playing ? "stop.fill" : "play.fill").foregroundStyle(Paint.mint)
             }.buttonStyle(ConsoleKey()).accessibilityLabel(studio.playing ? "Stop pattern" : "Play pattern")
@@ -217,6 +233,47 @@ struct Console: View {
         }
     }
 }
+private struct TempoEditor: View {
+    @ObservedObject var studio: Studio
+    @Environment(\.dismiss) private var dismiss
+    @State private var entry: String
+
+    init(studio: Studio) {
+        self.studio = studio
+        _entry = State(initialValue:String(Int(studio.session.tempo.rounded())))
+    }
+    private var bpm: Int? {
+        guard let value = Int(entry), (40...240).contains(value) else { return nil }
+        return value
+    }
+    private func apply() {
+        guard let bpm else { return }
+        studio.clock(tempo:Double(bpm))
+        dismiss()
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    HStack {
+                        Text("BPM")
+                        TextField("40–240",text:$entry).keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing).accessibilityLabel("Beats per minute")
+                            .onSubmit { apply() }
+                    }
+                    Stepper("Adjust by 1 BPM",value:Binding(
+                        get:{bpm ?? Int(studio.session.tempo.rounded())},
+                        set:{entry = String($0)}),in:40...240)
+                } footer: { Text("40–240 beats per minute") }
+            }.navigationTitle("Tempo").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement:.cancellationAction) { Button("Cancel") { dismiss() } }
+                    ToolbarItem(placement:.confirmationAction) { Button("Set") { apply() }.disabled(bpm == nil) }
+                }
+        }
+    }
+}
+
 struct ConsoleKey: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.frame(width: 42, height: 39)
