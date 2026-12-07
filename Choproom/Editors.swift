@@ -107,9 +107,12 @@ struct ChopEditor: View {
 struct StepEditor: View {
     @ObservedObject var studio: Studio
     @State private var clear = false
+    @State private var page = 0
     var body: some View {
         VStack(alignment:.leading,spacing:16) {
             HStack { Text("Pattern").font(.title2.bold()); Spacer(); BankSelector(selected:studio.pattern) { studio.clock(pattern:$0) } }
+            Stepper("Sequence length · \(studio.session.beats(studio.pattern)) beats",value:Binding(
+                get:{studio.session.beats(studio.pattern)},set:{studio.setBeats($0)}),in:1...32)
             Stepper(value:Binding(get:{Int(studio.session.tempo)},set:{studio.clock(tempo:Double($0))}),in:40...240) {
                 Text("\(Int(studio.session.tempo)) BPM").font(.title3.monospacedDigit())
             }
@@ -118,25 +121,44 @@ struct StepEditor: View {
                 Text("Pad lane").foregroundStyle(.secondary); Spacer()
                 Picker("Pad lane",selection:$studio.pad) { ForEach(0..<64,id:\.self) { i in Text(padName(i)+" · "+studio.padTitle(i)).tag(i) } }
             }
+            let lane = studio.session.patterns[studio.pattern][studio.pad]
+            let steps = studio.session.laneSteps(studio.pattern,studio.pad)
+            let lastPage = (steps-1)/16
+            let visiblePage = min(page,lastPage)
+            Picker("Pad loop",selection:Binding(get:{lane.beats ?? 0},set:{studio.setLaneBeats($0 == 0 ? nil : $0)})) {
+                Text("Follow sequence").tag(0)
+                ForEach(1...32,id:\.self) { Text("\($0) beats").tag($0) }
+            }.pickerStyle(.menu)
+            if lastPage > 0 {
+                HStack {
+                    Button { page = visiblePage-1 } label: { Image(systemName:"chevron.left") }
+                        .disabled(visiblePage == 0).accessibilityLabel("Previous beats")
+                    Spacer()
+                    Text("Beats \(visiblePage*4+1)–\(min(visiblePage*4+4,steps/4))").monospacedDigit()
+                    Spacer()
+                    Button { page = visiblePage+1 } label: { Image(systemName:"chevron.right") }
+                        .disabled(visiblePage == lastPage).accessibilityLabel("Next beats")
+                }
+            }
             TimelineView(.periodic(from:.now,by:0.05)) { _ in
                 let current = studio.playing ? studio.head : -1
                 LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:6),count:4),spacing:6) {
-                    ForEach(0..<16,id:\.self) { step in
-                        let active = studio.session.patterns[studio.pattern][studio.pad] & (UInt16(1) << step) != 0
+                    ForEach(visiblePage*16..<min(visiblePage*16+16,steps),id:\.self) { step in
+                        let active = lane.on(step)
                         Button { studio.toggleStep(step) } label: {
                             Text(String(format:"%02d",step+1)).font(.system(.body,design:.monospaced,weight:.bold))
                                 .foregroundStyle(active ? Paint.ground : .white)
                                 .frame(maxWidth:.infinity,minHeight:42)
                                 .background(active ? Paint.mint : Paint.raised,in:RoundedRectangle(cornerRadius:6))
-                                .overlay(RoundedRectangle(cornerRadius:6).stroke(current == step ? .white : .clear,lineWidth:2))
+                                .overlay(RoundedRectangle(cornerRadius:6).stroke(current >= 0 && current % steps == step ? .white : .clear,lineWidth:2))
                         }.buttonStyle(.plain).accessibilityLabel("Step \(step+1), \(active ? "on" : "off")")
                     }
                 }
             }
             HStack {
-                Button("Clear lane") { clear = true }.disabled(studio.session.patterns[studio.pattern][studio.pad] == 0)
+                Button("Clear lane") { clear = true }.disabled(lane.pages.allSatisfy { $0 == 0 })
                 Spacer()
-                Text("1 bar · 1/16").font(.caption.monospaced()).foregroundStyle(.secondary)
+                Text("1/16 steps").font(.caption.monospaced()).foregroundStyle(.secondary)
             }
             Divider()
             HStack {
@@ -145,7 +167,7 @@ struct StepEditor: View {
                 Button("Export WAV",systemImage:"square.and.arrow.up") { Task { await studio.bounce(resample:false) } }
             }.buttonStyle(.bordered)
         }.confirmationDialog("Clear this pad’s steps?",isPresented:$clear,titleVisibility:.visible) {
-            Button("Clear lane",role:.destructive) { studio.setRow(studio.pad,0) }; Button("Cancel",role:.cancel) {}
+            Button("Clear lane",role:.destructive) { studio.clearLane() }; Button("Cancel",role:.cancel) {}
         }
     }
 }

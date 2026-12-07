@@ -70,10 +70,11 @@ final class SoundEngine {
         return p
     }
     static func configure(_ target: OpaquePointer, project: Session, pattern: Int) {
+        for b in project.patterns.indices { cr_pattern_beats(target,Int32(b),Int32(project.beats(b))) }
         for n in project.pads.indices {
             cr_pad(target, Int32(n), native(project.pads[n], in: project))
             if let fx = project.pads[n].fx { cr_pad_fx(target, Int32(n), fx.native) }
-            for b in project.patterns.indices { cr_row(target, Int32(b), Int32(n), project.patterns[b][n]) }
+            for b in project.patterns.indices { project.patterns[b][n].sync(target,pattern:b,pad:n) }
         }
         cr_mix(target, project.rack.native)
         cr_clock(target, project.tempo, project.swing, Int32(pattern))
@@ -90,13 +91,13 @@ final class SoundEngine {
         Self.configure(offline, project: project, pattern: pattern)
         cr_transport(offline, true)
         let file = try SampleIO.output(url)
-        let length = Int((Double(sampleRate) * 240 / project.tempo).rounded())
+        let length = Int((Double(sampleRate) * 60 * Double(project.beats(pattern)) / project.tempo).rounded())
         var written = 0
         while written < length {
             let n = min(1024, length - written)
             buffer.frameLength = AVAudioFrameCount(n)
             let status = renderer.process(offline,left:buffer.floatChannelData![0],right:buffer.floatChannelData![1],frames:n)
-            guard status == noErr else { throw StudioError("A plug-in could not render this bar (audio error " + String(status) + ").") }
+            guard status == noErr else { throw StudioError("A plug-in could not render this pattern (audio error " + String(status) + ").") }
             try file.write(from: buffer); written += n
         }
     }

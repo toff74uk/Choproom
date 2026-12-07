@@ -56,11 +56,8 @@ import SwiftUI
                 }
                 session = stored
             } else {
-                guard let url = Bundle.main.url(forResource: "DustCircuit", withExtension: "wav") else { throw StudioError("The demo kit is missing.") }
-                let kit = try await addFile(url, name: "Dust Circuit", demo: true)
-                for n in 0..<16 { session.pads[n] = Pad(sample: kit.id, slice: n) }
-                session.patterns[0][0] = 0x1111; session.patterns[0][1] = 0x1010
-                session.patterns[0][2] = 0x4444; session.patterns[0][7] = 0x8888
+                try await installDiscoDemo(bank:0,pattern:0)
+                session.tempo = 124; session.swing = 0.08
                 dirty = true
             }
             selectedSample = session.samples.first?.id
@@ -88,6 +85,64 @@ import SwiftUI
             try sound.start()
         } catch { message = error.localizedDescription }
     }
+    private func installDiscoDemo(bank: Int, pattern b: Int) async throws {
+        let kit: Sample
+        if let existing = session.samples.first(where: { $0.discoKit == true && $0.cuts == Sample.equal(16,frames:$0.frames) }) {
+            kit = existing
+        } else {
+            guard let url = Bundle.main.url(forResource:"DiscoHouse",withExtension:"flac") else { throw StudioError("The disco-house kit is missing.") }
+            kit = try await addFile(url,name:"Disco House",demo:true)
+            session.samples[session.samples.count-1].discoKit = true
+        }
+        if session.patternLengths == nil { session.patternLengths = Array(repeating:4,count:4) }
+        session.patternLengths?[b] = 32
+        for i in 0..<16 { session.pads[bank*16+i] = Pad(sample:kit.id,slice:i) }
+        func rhythm(_ voice: Int,_ beats: Int,_ steps: [Int],_ volume: Double) {
+            let index = bank*16+voice
+            session.pads[index].level = volume
+            var lane = Lane(); lane.beats = beats
+            for step in steps { lane.set(step,on:true) }
+            session.patterns[b][index] = lane
+        }
+        rhythm(0,4,[0,4,8,12],0.80)
+        rhythm(1,8,[4,12,20,28,31],0.38)
+        rhythm(2,4,[0,3,7,8,11,15],0.34)
+        rhythm(3,4,[2,6,10,14],0.46)
+        rhythm(4,4,[4,12],0.53)
+        rhythm(5,8,[6,14,22,26,30],0.36)
+        rhythm(7,4,[1,3,5,7,9,11,13,15],0.31)
+        rhythm(8,8,[10,19,25,30],0.39)
+        rhythm(9,8,[0,6,10,16,22,27],0.57)
+        rhythm(10,8,[2,11,18,26,30],0.44)
+        rhythm(11,8,[14,29],0.45)
+        rhythm(12,32,[123,125,127],0.50)
+        rhythm(13,16,[32,48,56],0.33)
+        rhythm(14,32,[112],0.46)
+        rhythm(15,32,[0,64],0.46)
+        selectedSample = kit.id; slice = 0
+    }
+
+    func addDiscoDemo() async {
+        guard ready, !busy, !recording else { return }
+        guard let bank = (0..<4).first(where: { b in
+            (b*16..<b*16+16).allSatisfy { n in
+                let p = session.pads[n]
+                return p.sample == nil && p.instrumentNote == nil && p.insert == nil && p.fx == nil &&
+                    session.patterns.allSatisfy { $0[n].pages.allSatisfy { $0 == 0 } }
+            }
+        }), let b = session.patterns.indices.first(where: { b in
+            session.patterns[b].allSatisfy { $0.pages.allSatisfy { $0 == 0 } }
+        }) else { message = "The demo needs an empty pad bank and an empty pattern."; return }
+        busy = true; defer { busy = false }
+        do {
+            try await installDiscoDemo(bank:bank,pattern:b)
+            if playing { transport() }
+            pad = bank*16; pattern = b
+            SoundEngine.configure(sound.core,project:session,pattern:b)
+            changed(); flush()
+        } catch { message = error.localizedDescription }
+    }
+
     private func addFile(_ url: URL, name: String, demo: Bool = false) async throws -> Sample {
         guard session.samples.count < 32 else { throw StudioError("This session already has 32 samples.") }
         let id = UUID(), ext = url.pathExtension
@@ -145,8 +200,8 @@ import SwiftUI
         guard (session.pads[n].sample != nil || session.pads[n].instrumentNote != nil), startAudio() else { return }
         cr_hit(sound.core, Int32(n), velocity)
         if playing && overdub {
-            let bit = UInt16(1) << Int(cr_nearest_step(sound.core))
-            setRow(n, session.patterns[pattern][n] | bit)
+            let step = Int(cr_nearest_step(sound.core)) % session.laneSteps(pattern,n)
+            session.patterns[pattern][n].set(step,on:true); syncLane(n)
         }
     }
     func release(_ n: Int) { cr_release(sound.core, Int32(n)) }
@@ -250,10 +305,35 @@ import SwiftUI
         if let pattern { self.pattern = pattern }
         cr_clock(sound.core, session.tempo, session.swing, Int32(self.pattern)); changed()
     }
+    private func syncLane(_ n: Int) { session.patterns[pattern][n].sync(sound.core,pattern:pattern,pad:n); changed() }
     func setRow(_ n: Int, _ value: UInt16) {
-        session.patterns[pattern][n] = value; cr_row(sound.core, Int32(pattern), Int32(n), value); changed()
+        session.patterns[pattern][n].pages[0] = value; syncLane(n)
     }
-    func toggleStep(_ step: Int) { setRow(pad, session.patterns[pattern][pad] ^ (UInt16(1) << step)) }
+    func clearLane() {
+        session.patterns[pattern][pad].pages = Array(repeating:0,count:8); syncLane(pad)
+    }
+    func setBeats(_ beats: Int) {
+        guard (1...32).contains(beats) else { return }
+        if session.patternLengths == nil { session.patternLengths = Array(repeating:4,count:4) }
+        session.patternLengths?[pattern] = beats
+        cr_pattern_beats(sound.core,Int32(pattern),Int32(beats)); changed()
+    }
+    func setLaneBeats(_ beats: Int?) {
+        if let beats {
+            guard (1...32).contains(beats) else { return }
+            if beats > session.beats(pattern) { setBeats(beats) }
+        }
+        session.patterns[pattern][pad].beats = beats; syncLane(pad)
+    }
+    func toggleStep(_ step: Int) {
+        guard (0..<session.laneSteps(pattern,pad)).contains(step) else { return }
+        let on = session.patterns[pattern][pad].on(step)
+        session.patterns[pattern][pad].set(step,on:!on); syncLane(pad)
+    }
+    private func hasHits(_ n: Int) -> Bool {
+        let lane = session.patterns[pattern][n]
+        return (0..<session.laneSteps(pattern,n)).contains { lane.on($0) }
+    }
     func transport() {
         guard startAudio() else { return }
         playing.toggle(); cr_transport(sound.core, playing)
@@ -315,11 +395,11 @@ import SwiftUI
             }
         }
         let hasKeys = session.patterns[pattern].enumerated().contains {
-            $0.element != 0 && session.pads[$0.offset].instrumentNote != nil && session.audible($0.offset)
+            hasHits($0.offset) && session.pads[$0.offset].instrumentNote != nil && session.audible($0.offset)
         }
         if hasKeys && sound.chain.instrument == nil { message = "Load an instrument or mute its pad lanes before bouncing this pattern."; return }
         guard savePluginStates() else { return }
-        guard session.patterns[pattern].enumerated().contains(where: { $0.element != 0 && (session.pads[$0.offset].sample != nil || session.pads[$0.offset].instrumentNote != nil) && session.audible($0.offset) }) else {
+        guard session.patterns[pattern].enumerated().contains(where: { hasHits($0.offset) && (session.pads[$0.offset].sample != nil || session.pads[$0.offset].instrumentNote != nil) && session.audible($0.offset) }) else {
             message = "Add a hit to this pattern before bouncing it."; return
         }
         busy = true; defer { busy = false }

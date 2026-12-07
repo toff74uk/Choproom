@@ -97,6 +97,7 @@ struct Console: View {
             }.buttonStyle(ConsoleKey()).accessibilityLabel(studio.playing ? "Stop pattern" : "Play pattern")
             Menu {
                 Button("Import audio", systemImage: "folder") { chooser = true }.disabled(studio.recording)
+                Button("Add disco-house demo", systemImage: "music.note.list") { Task { await studio.addDiscoDemo() } }.disabled(studio.recording)
                 Button("Sample library", systemImage: "waveform") { library = true }
                 Button("Plug-ins", systemImage: "puzzlepiece.extension") { plugins = true }
                 Toggle("Swap pad and editor sides", isOn: $leftHand)

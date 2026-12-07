@@ -10,8 +10,9 @@ typedef struct {
     CRPad pad; double cursor, rate; float left, right, envelope;
     int number, age; bool active, releasing;
 } Voice;
-typedef enum { SET_PAD, PAD_FX, ROW, MIX, CLOCK, TRANSPORT, HIT, RELEASE, AUDITION } Kind;
+typedef enum { SET_PAD, PAD_FX, ROW, LANE, PATTERN_LENGTH, MIX, CLOCK, TRANSPORT, HIT, RELEASE, AUDITION } Kind;
 typedef struct {
+    uint16_t pages[8];
     Kind kind; int index, bank; double a, b; CRPad pad; CRMix mix;
 } Command;
 typedef struct {
@@ -23,7 +24,8 @@ typedef struct {
 struct CREngine {
     Clip clips[CR_CLIPS];
     CRPad pads[CR_PADS];
-    uint16_t rows[CR_PATTERNS][CR_PADS];
+    uint16_t rows[CR_PATTERNS][CR_PADS][8];
+    int patternBeats[CR_PATTERNS], laneBeats[CR_PATTERNS][CR_PADS];
     Voice voices[VOICES]; unsigned nextVoice;
     Command queue[QUEUE]; atomic_uint head, tail;
     atomic_int visibleStep, nearest;
@@ -52,6 +54,7 @@ CREngine *cr_create(void) {
     atomic_init(&e->head, 0); atomic_init(&e->tail, 0);
     atomic_init(&e->visibleStep, -1); atomic_init(&e->nearest, 0);
     for (int i = 0; i < CR_PADS; i++) e->pads[i].clip = -1;
+    for (int b=0;b<CR_PATTERNS;b++) e->patternBeats[b]=4;
     e->bpm = 100;
     apply_mix(&e->master, (CRMix){.cutoff = 18000});
     return e;
@@ -85,6 +88,16 @@ bool cr_pad(CREngine *e,int n,CRPad p) { return n>=0 && n<CR_PADS && send(e,(Com
 bool cr_pad_fx(CREngine *e,int n,CRMix fx) {
     return n>=0 && n<CR_PADS && send(e,(Command){.kind=PAD_FX,.index=n,.mix=fx});
 }
+bool cr_pattern_beats(CREngine *e,int b,int beats) {
+    return b>=0 && b<CR_PATTERNS && beats>=1 && beats<=32 &&
+        send(e,(Command){.kind=PATTERN_LENGTH,.bank=b,.a=beats});
+}
+bool cr_lane(CREngine *e,int b,int n,int beats,const uint16_t pages[8]) {
+    if (b<0 || b>=CR_PATTERNS || n<0 || n>=CR_PADS || beats<0 || beats>32 || !pages) return false;
+    Command c={.kind=LANE,.index=n,.bank=b,.a=beats};
+    memcpy(c.pages,pages,sizeof(c.pages));
+    return send(e,c);
+}
 bool cr_row(CREngine *e,int b,int n,uint16_t bits) { return b>=0 && b<CR_PATTERNS && n>=0 && n<CR_PADS && send(e,(Command){.kind=ROW,.index=n,.bank=b,.a=bits}); }
 bool cr_mix(CREngine *e,CRMix fx) { return send(e,(Command){.kind=MIX,.mix=fx}); }
 bool cr_clock(CREngine *e,double bpm,double swing,int p) {
@@ -102,19 +115,19 @@ const CRMidiEvent *cr_midi_events(const CREngine *e) { return e->events; }
 struct CRHostClock { _Atomic(uint64_t) value; };
 CRHostClock *cr_host_clock_create(void) {
     CRHostClock *clock=malloc(sizeof(*clock));
-    if (clock) atomic_init(&clock->value, (uint64_t)100000 << 32);
+    if (clock) atomic_init(&clock->value, ((uint64_t)100000 << 32)|((uint64_t)4 << 50));
     return clock;
 }
 void cr_host_clock_destroy(CRHostClock *clock) { free(clock); }
 void cr_host_publish(CRHostClock *clock,const CREngine *e) {
     uint64_t tempo=(uint64_t)llround(e->bpm*1000);
-    uint64_t value=(tempo<<32)|(uint32_t)e->blockStart|((uint64_t)e->playing<<63);
+    uint64_t value=(tempo<<32)|((uint64_t)e->patternBeats[e->pattern]<<50)|(uint32_t)e->blockStart|((uint64_t)e->playing<<63);
     atomic_store_explicit(&clock->value,value,memory_order_relaxed);
 }
 CRTime cr_host_time(const CRHostClock *clock) {
     uint64_t value=atomic_load_explicit(&clock->value,memory_order_relaxed);
-    double bpm=((value>>32)&0x7fffffff)/1000., frames=(uint32_t)value;
-    return (CRTime){bpm, frames*bpm/(60.*CR_RATE), frames, (value>>63)!=0};
+    double bpm=((value>>32)&0x3ffff)/1000., frames=(uint32_t)value;
+    return (CRTime){bpm, frames*bpm/(60.*CR_RATE), frames, (int)((value>>50)&63), (value>>63)!=0};
 }
 static void emit(CREngine *e,int pad,int status,int note,int velocity) {
     if (e->eventCount < 1023) {
@@ -165,7 +178,10 @@ static double step_length(const CREngine *e) {
 static void step_on(CREngine *e) {
     atomic_store_explicit(&e->visibleStep,e->step,memory_order_relaxed);
     for (int i=0;i<CR_PADS;i++) if (e->sequenced[i]) note_off(e,i);
-    for (int i=0;i<CR_PADS;i++) if (e->rows[e->pattern][i] & (1u<<e->step)) {
+    for (int i=0;i<CR_PADS;i++) {
+        int beats=e->laneBeats[e->pattern][i];
+        int local=beats ? e->step%(4*beats) : e->step;
+        if (!(e->rows[e->pattern][i][local/16] & (1u<<(local%16)))) continue;
         trigger(e,i,e->pads[i],1);
         e->sequenced[i]=e->held[i]!=0;
     }
@@ -196,11 +212,19 @@ static void consume(CREngine *e) {
                 }
                 break;
             }
-            case ROW: e->rows[c.bank][c.index]=(uint16_t)c.a; break;
+            case LANE:
+                memcpy(e->rows[c.bank][c.index],c.pages,sizeof(c.pages));
+                e->laneBeats[c.bank][c.index]=(int)c.a;
+                break;
+            case PATTERN_LENGTH:
+                e->patternBeats[c.bank]=(int)c.a;
+                if (c.bank==e->pattern) e->step %= 4*e->patternBeats[c.bank];
+                break;
+            case ROW: e->rows[c.bank][c.index][0]=(uint16_t)c.a; break;
             case MIX: apply_mix(&e->master,c.mix); break;
             case CLOCK: {
                 double phase=e->position/step_length(e);
-                e->bpm=clampf(c.a,40,240); e->swing=clampf(c.b,0,.5); e->pattern=c.index;
+                e->bpm=clampf(c.a,40,240); e->swing=clampf(c.b,0,.5); e->pattern=c.index; e->step %= 4*e->patternBeats[e->pattern];
                 e->position=phase*step_length(e); break;
             }
             case TRANSPORT:
@@ -249,11 +273,11 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
     consume(e);
     double stepFrames=CR_RATE*15./e->bpm;
     double barFrame=(e->step+(e->step%2?e->swing:0))*stepFrames+e->position;
-    e->blockStart=e->playing?(int)fmod(barFrame,stepFrames*16.):0;
+    e->blockStart=e->playing?(int)fmod(barFrame,stepFrames*4*e->patternBeats[e->pattern]):0;
     for (int f=0;f<frames;f++) {
         e->offset=f;
         if (e->playing && e->position>=step_length(e)) {
-            e->position-=step_length(e); e->step=(e->step+1)%16; step_on(e);
+            e->position-=step_length(e); e->step=(e->step+1)%(4*e->patternBeats[e->pattern]); step_on(e);
         }
         float pair[2]={0,0};
         for (int i=0;i<VOICES;i++) {
@@ -279,7 +303,7 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
         left[f]=pair[0]; right[f]=pair[1];
         if (e->playing) e->position++;
     }
-    if (e->playing) atomic_store_explicit(&e->nearest,(e->step+(e->position>=step_length(e)/2))%16,memory_order_relaxed);
+    if (e->playing) atomic_store_explicit(&e->nearest,(e->step+(e->position>=step_length(e)/2))%(4*e->patternBeats[e->pattern]),memory_order_relaxed);
 }
 static void process_rack(RackDSP *e,double bpm,float *left,float *right,int frames,bool master) {
     int echoFrames=(int)(CR_RATE*30./bpm); // Eighth-note echo
