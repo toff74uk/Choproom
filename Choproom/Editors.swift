@@ -292,7 +292,7 @@ private enum RackEffect: String, CaseIterable {
     }
     func active(_ rack: Rack) -> Bool {
         if let enabled = rack.enabledEffects { return enabled.contains(rawValue) }
-        if self == .graphic { return (0..<4).contains { rack.band($0) != 0 } }
+        if self == .graphic { return rack.highPassOn == true || rack.lowPassOn == true || (0..<4).contains { rack.band($0) != 0 } }
         return self == .cutoff ? rack.cutoff < 18_000 || rack.resonance > 0 : rack[keyPath:key] > 0
     }
 }
@@ -319,7 +319,7 @@ struct EffectsView: View {
     private func enable(_ effect: RackEffect, _ on: Bool) {
         var next = rack
         next.enabledEffects = RackEffect.allCases.filter { $0 == effect ? on : $0.active(rack) }.map(\.rawValue)
-        if effect == .graphic { next.bands = Array(repeating:0,count:4) } else if effect == .cutoff {
+        if effect == .graphic { next.bands = Array(repeating:0,count:4);next.highPassOn=false;next.lowPassOn=false } else if effect == .cutoff {
             next.cutoff = on ? 8000 : 18000; next.resonance = 0
         } else { next[keyPath:effect.key] = on ? 0.25 : 0 }
         setRack(next)
@@ -327,6 +327,10 @@ struct EffectsView: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(busID != nil ? "Bus FX" : (pad == nil ? "Mastering" : "Pad FX")).font(.title2.bold())
+            if busID==nil && pad==nil {
+                ValueSlider(label:"Master output",readout:AutoControl.volume.display(studio.session.outputLevel ?? 1),
+                            value:Binding(get:{studio.session.outputLevel ?? 1},set:studio.setOutputLevel),range:0...1)
+            }
             if busID==nil {Toggle("Write automation",isOn:$studio.writeAutomation)}
             if let pad, studio.session.pads[pad].instrumentNote != nil && studio.sound.chain.padInstruments[pad] == nil {
                 Button("Enable instrument channel") { Task { await studio.prepareInstrumentStrip(pad) } }
@@ -350,6 +354,7 @@ struct EffectsView: View {
                             RackPlot(effect:effect,rack:busID != nil ? rack : studio.displayRack(rack,target:pad ?? 64),bpm:studio.session.tempo)
                         }
                         if effect == .graphic {
+                            cutFilter("High-pass",frequency:\.highPassHz,enabled:\.highPassOn,initial:80)
                             ForEach(0..<4,id:\.self) { i in
                                 ValueSlider(label:["100 Hz","400 Hz","1.6 kHz","6.4 kHz"][i],
                                     readout:String(format:"%+.1f dB",rack.band(i)),
@@ -359,6 +364,7 @@ struct EffectsView: View {
                                         bands[i]=gain; next.bands=bands; setRack(next)
                                     }),range: -12...12)
                             }
+                            cutFilter("Low-pass",frequency:\.lowPassHz,enabled:\.lowPassOn,initial:12000)
                         } else if effect == .cutoff {
                             ValueSlider(label:"Cutoff",readout:String(format:"%.1f kHz",rack.cutoff/1000),
                                         value:Binding(get:{log10(rack.cutoff)},set:{change(\.cutoff,pow(10,$0))}),
@@ -374,6 +380,20 @@ struct EffectsView: View {
         }
         .sheet(isPresented:$plugins,onDismiss:{ studio.savePluginStates(); studio.flush() }) {
             PluginDesk(pad:pad,masterOnly:pad == nil,studio:studio)
+        }
+    }
+    private func cutFilter(_ title:String,frequency:WritableKeyPath<Rack,Double?>,
+                           enabled:WritableKeyPath<Rack,Bool?>,initial:Double) -> some View {
+        VStack {
+            Toggle(title,isOn:Binding(get:{rack[keyPath:enabled] == true},set:{on in
+                var next=rack;next[keyPath:enabled]=on;setRack(next)
+            }))
+            if rack[keyPath:enabled] == true {
+                let hz=rack[keyPath:frequency] ?? initial
+                ValueSlider(label:"Cutoff",readout:String(format:"%.0f Hz",hz),value:Binding(get:{log10(hz)},set:{v in
+                    var next=rack;next[keyPath:frequency]=pow(10,v);setRack(next)
+                }),range:log10(20.0)...log10(20000.0))
+            }
         }
     }
     private func amount(_ name: String,_ key: WritableKeyPath<Rack,Double>) -> some View {
@@ -820,5 +840,168 @@ private struct PerformanceAssignment:View {
                 }.disabled(c.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
             }
         }
+    }
+}
+
+private enum ConsoleStrip:Hashable,Identifiable {
+    case pad(Int), bus(UUID), master
+    var id:Self {self}
+}
+
+struct LandscapeMixer:View {
+    @ObservedObject var studio:Studio
+    @State private var secondHalf=false
+    @State private var buses=false
+    @State private var busPage=0
+    @State private var soloMode=false
+    @State private var effects:ConsoleStrip?
+    @State private var manage=false
+    private var groups:[MixerGroup] {studio.session.groups ?? []}
+    private var lastBusPage:Int {max(0,(groups.count-1)/8)}
+    private var page:Int {buses ? min(busPage,lastBusPage) : (secondHalf ? 1 : 0)}
+    private var first:Int {page*8+(buses ? 0 : studio.bank*16)}
+    var body:some View {
+        VStack(spacing:4) {
+            HStack(spacing:8) {
+                Menu {
+                    Button("Pad channels") {buses=false}
+                    Button("Bus channels") {buses=true}
+                    Button("Manage buses…") {manage=true}
+                    Toggle("Write automation",isOn:$studio.writeAutomation)
+                } label:{Label(buses ? "Buses":"Pads",systemImage:"slider.vertical.3")}
+                if !buses {BankSelector(selected:studio.bank) {studio.selectBank($0);secondHalf=false}}
+                Spacer()
+                Button {if buses {busPage=page-1} else {secondHalf=false}} label:{Image(systemName:"chevron.left")}
+                    .disabled(page==0).accessibilityLabel("Previous eight channels")
+                Text(buses && groups.isEmpty ? "0" : "\((buses ? first : page*8)+1)–\(buses ? min(first+8,groups.count) : page*8+8)")
+                    .font(.caption.monospacedDigit())
+                Button {if buses {busPage=page+1} else {secondHalf=true}} label:{Image(systemName:"chevron.right")}
+                    .disabled(page >= (buses ? lastBusPage : 1)).accessibilityLabel("Next eight channels")
+                Spacer()
+                Picker("Channel buttons",selection:$soloMode) {Text("Mute").tag(false);Text("Solo").tag(true)}
+                    .pickerStyle(.segmented).frame(width:112)
+            }
+            HStack(spacing:3) {
+                if buses && groups.isEmpty {
+                    Button("Create a bus",systemImage:"plus") {manage=true}.frame(maxWidth:.infinity)
+                } else {
+                    ForEach(0..<8,id:\.self) {i in
+                        if !buses {padChannel(first+i)}
+                        else if groups.indices.contains(first+i) {busChannel(groups[first+i])}
+                        else {Color.clear.frame(maxWidth:.infinity)}
+                    }
+                }
+                Divider()
+                channel(title:"Master",subtitle:"Output",color:Paint.gold,level:Binding(get:{studio.session.outputLevel ?? 1},set:studio.setOutputLevel),
+                        destination:.master,pan:nil,switchOn:nil,flip:{})
+            }
+        }
+        .sheet(item:$effects) {strip in
+            NavigationStack {
+                ScrollView {
+                    switch strip {
+                    case .pad(let n):EffectsView(studio:studio,pad:n)
+                    case .bus(let id):EffectsView(studio:studio,busID:id)
+                    case .master:EffectsView(studio:studio)
+                    }
+                }.padding(.horizontal).navigationTitle("Effects").navigationBarTitleDisplayMode(.inline)
+                .toolbar {Button("Done") {effects=nil}}
+            }
+        }
+        .sheet(isPresented:$manage) {
+            NavigationStack {ScrollView {GroupMixer(studio:studio).padding()}.navigationTitle("Mixer buses")
+                .toolbar {Button("Done") {manage=false}}}
+        }
+    }
+    private func padChannel(_ n:Int) -> some View {
+        let p=studio.session.pads[n],available=p.instrumentNote==nil || studio.sound.chain.padInstruments[n] != nil
+        return channel(title:padName(n),subtitle:studio.padTitle(n),color:Paint.banks[n/16],
+                       level:Binding(get:{studio.session.pads[n].level},set:{studio.mixPad(n,\.level,$0)}),
+                       destination:.pad(n),pan:Binding(get:{studio.session.pads[n].pan},set:{studio.mixPad(n,\.pan,$0)}),
+                       switchOn:soloMode ? p.solo==true : p.mute,flip:{
+                            if soloMode {studio.mixPad(n,\.solo,p.solo != true)} else {studio.mixPad(n,\.mute,!p.mute)}
+                       },available:available)
+    }
+    private func busChannel(_ group:MixerGroup) -> some View {
+        channel(title:group.name,subtitle:"Bus",color:Paint.mint,level:Binding(get:{studio.session.groups?.first {$0.id==group.id}?.volume ?? 0},
+            set:{v in if var g=studio.session.groups?.first(where:{$0.id==group.id}) {g.volume=v;studio.setGroup(g)}}),
+            destination:.bus(group.id),pan:nil,switchOn:soloMode ? group.solo : group.mute,flip:{
+                var g=group;if soloMode {g.solo.toggle()} else {g.mute.toggle()};studio.setGroup(g)
+            })
+    }
+    private func channel(title:String,subtitle:String,color:Color,level:Binding<Double>,destination:ConsoleStrip,
+                         pan:Binding<Double>?,switchOn:Bool?,flip:@escaping ()->Void,available:Bool=true) -> some View {
+        VStack(spacing:2) {
+            Button {effects=destination} label:{
+                VStack(spacing:0) {Text(title).bold();Text(subtitle).foregroundStyle(.secondary)}
+                    .font(.caption).lineLimit(1).frame(maxWidth:.infinity,minHeight:29)
+            }.accessibilityLabel("Effects for "+title)
+            if let pan {
+                StripPan(value:pan,label:title).disabled(!available)
+            } else {
+                Image(systemName:destination == .master ? "speaker.wave.2.fill":"arrow.turn.down.right")
+                    .foregroundStyle(color).frame(height:26)
+            }
+            if let on=switchOn {
+                Button(action:flip) {
+                    Text(soloMode ? "Solo":"Mute").font(.caption2.bold()).frame(maxWidth:.infinity,minHeight:24)
+                        .background(on ? (soloMode ? Paint.gold : Paint.coral) : Paint.raised,in:RoundedRectangle(cornerRadius:4))
+                        .foregroundStyle(on ? Paint.ground : .white)
+                }.disabled(!available).accessibilityLabel((soloMode ? "Solo ":"Mute ")+title).accessibilityValue(on ? "On":"Off")
+            } else {Color.clear.frame(height:24)}
+            if available {
+                VerticalMixFader(value:level,color:color,label:title).frame(maxHeight:.infinity)
+            } else {
+                Button("Enable") {if case .pad(let n)=destination {Task {await studio.prepareInstrumentStrip(n)}}}
+                    .font(.caption2).frame(maxHeight:.infinity)
+            }
+            Text(AutoControl.volume.display(level.wrappedValue)).font(.caption2.monospacedDigit()).lineLimit(1)
+        }.padding(3).frame(maxWidth:.infinity,maxHeight:.infinity).background(Paint.panel,in:RoundedRectangle(cornerRadius:7))
+        .buttonStyle(.plain)
+    }
+}
+
+private struct StripPan:View {
+    @Binding var value:Double
+    let label:String
+    @State private var start:Double?
+    var body:some View {
+        ZStack {
+            Circle().fill(Paint.raised)
+            Capsule().fill(Paint.mint).frame(width:2,height:9).offset(y:-6)
+                .rotationEffect(.degrees(value*125))
+        }.frame(width:24,height:24).frame(maxWidth:.infinity,minHeight:26).contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance:0).onChanged {g in
+            if start==nil {start=value};value=min(1,max(-1,(start ?? value)+g.translation.width/38))
+        }.onEnded {_ in start=nil})
+        .accessibilityElement().accessibilityLabel("Pan "+label).accessibilityValue(AutoControl.pan.display(value))
+        .accessibilityAdjustableAction {v in value=min(1,max(-1,value+(v == .increment ? 0.05 : -0.05)))}
+    }
+}
+
+private struct VerticalMixFader:View {
+    @Binding var value:Double
+    let color:Color,label:String
+    var body:some View {
+        GeometryReader {geo in
+            let w=geo.size.width,h=geo.size.height,travel=max(1,h-16)
+            let y=8+(1-min(1,max(0,value)))*travel
+            ZStack {
+                Canvas {ctx,size in
+                    var ticks=Path()
+                    for i in 0...10 {
+                        let dy=8+CGFloat(i)*travel/10
+                        let length=w*(i%5==0 ? 0.64 : 0.4)
+                        ticks.move(to:.init(x:(w-length)/2,y:dy));ticks.addLine(to:.init(x:(w+length)/2,y:dy))
+                    }
+                    ctx.stroke(ticks,with:.color(.white.opacity(0.22)),lineWidth:1)
+                    ctx.fill(Path(roundedRect:CGRect(x:w/2-2,y:8,width:4,height:travel),cornerRadius:2),with:.color(.black))
+                }
+                RoundedRectangle(cornerRadius:3).fill(Color(white:0.38)).overlay(Rectangle().fill(color).frame(height:2))
+                    .frame(width:min(30,w*0.8),height:15).position(x:w/2,y:y)
+            }.contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance:0).onChanged {g in value=min(1,max(0,1-(g.location.y-8)/travel))})
+        }.accessibilityElement().accessibilityLabel(label+" volume").accessibilityValue(AutoControl.volume.display(value))
+        .accessibilityAdjustableAction {d in value=min(1,max(0,value+(d == .increment ? 0.025 : -0.025)))}
     }
 }

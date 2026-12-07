@@ -13,7 +13,7 @@ typedef struct {
     int outputFrames, hop, phase;
     double pitch, grain, previousGrain;
 } Voice;
-typedef enum { GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, PATTERN_LENGTH, MIX, CLOCK, TRANSPORT, HIT, RELEASE, AUDITION } Kind;
+typedef enum { GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, PATTERN_LENGTH, OUTPUT_LEVEL, MIX, CLOCK, TRANSPORT, HIT, RELEASE, AUDITION } Kind;
 typedef struct {
     float points[128];
     uint16_t pages[8];
@@ -26,6 +26,19 @@ static Bell bell(int band,double gain) {
     return (Bell){(1+alpha*a)/norm,-2*cos(w)/norm,(1-alpha*a)/norm,
                   -2*cos(w)/norm,(1-alpha/a)/norm};
 }
+static double eq_setting(CRMix m,int i) {
+    if(i<4) return m.eq[i];
+    return i==4 ? m.highPass : m.lowPass;
+}
+static Bell eq_coefficients(int i,double value) {
+    if(i<4) return bell(i,value);
+    double hz=fmax(20,fmin(20000,value));
+    double w=2*3.141592653589793*hz/CR_RATE, cosine=cos(w);
+    double alpha=sin(w)/sqrt(2.0), norm=1+alpha;
+    bool high=i==4;
+    double b0=(1+(high ? cosine : -cosine))/(2*norm);
+    return (Bell){b0,(high ? -2 : 2)*b0,b0,-2*cosine/norm,(1-alpha)/norm};
+}
 double cr_response(CRMix m,bool graphic,double hz) {
     double w=2*3.141592653589793*hz/CR_RATE;
     if (!graphic) {
@@ -34,8 +47,8 @@ double cr_response(CRMix m,bool graphic,double hz) {
         return -20*log10(hypot(1-r*r,r/(.707+4*m.resonance)));
     }
     double db=0;
-    for(int i=0;i<4;i++) if(m.eq[i]) {
-        Bell b=bell(i,m.eq[i]);
+    for(int i=0;i<6;i++) if(eq_setting(m,i)) {
+        Bell b=eq_coefficients(i,eq_setting(m,i));
         double num=hypot(b.b0+b.b1*cos(w)+b.b2*cos(2*w),b.b1*sin(w)+b.b2*sin(2*w));
         double den=hypot(1+b.a1*cos(w)+b.a2*cos(2*w),b.a1*sin(w)+b.a2*sin(2*w));
         db+=20*log10(num/den);
@@ -55,8 +68,8 @@ float cr_transfer(CRMix m,int stage,float x) {
     return m.crush>0 ? roundf(x*levels)/levels : x;
 }
 typedef struct {
-    Bell bells[4];
-    double z[4][2][2];
+    Bell bells[6];
+    double z[6][2][2];
     CRMix mix;
     float filterG, filterK, filterA, s1[2], s2[2], detector, driveGain, driveNorm;
     float echo[2][ECHO], comb[2][4][COMB], diffuser[2][2][DIFF];
@@ -84,8 +97,9 @@ struct CREngine {
     uint64_t activeGroups;
     bool prepared;
     uint16_t automated[65], holding[65];
-    float heldValue[65][13];
-    float points[65][13][128];
+    float heldValue[65][15];
+    float points[65][15][128];
+    float outputLevel;
     CRMix baseMix[65];
     float baseLevel[64],basePan[64];
     RackDSP master, strips[CR_PADS];
@@ -96,9 +110,10 @@ struct CREngine {
 
 static float clampf(float x, float lo, float hi) { return fminf(hi, fmaxf(lo, x)); }
 static void apply_mix(RackDSP *e, CRMix fx) {
-    for(int i=0;i<4;i++) if(e->mix.eq[i]!=fx.eq[i]) {
-        e->bells[i]=bell(i,fx.eq[i]);
-        if(!fx.eq[i]) memset(e->z[i],0,sizeof(e->z[i]));
+    for(int i=0;i<6;i++) if(eq_setting(e->mix,i)!=eq_setting(fx,i)) {
+        double value=eq_setting(fx,i);
+        if(value) e->bells[i]=eq_coefficients(i,value);
+        if(!value) memset(e->z[i],0,sizeof(e->z[i]));
     }
     e->mix = fx;
     e->filterG = tanf(3.14159265f * clampf(fx.cutoff, 40, 18000) / CR_RATE);
@@ -115,6 +130,7 @@ CREngine *cr_create(void) {
     for (int i = 0; i < CR_PADS; i++) e->pads[i].clip = -1;
     for (int b=0;b<CR_PATTERNS;b++) e->patternBeats[b]=4;
     for(int n=0;n<=64;n++) e->baseMix[n].cutoff=18000;
+    e->outputLevel=1;
     e->bpm = 100;
     apply_mix(&e->master, (CRMix){.cutoff = 18000});
     return e;
@@ -186,11 +202,11 @@ bool cr_group(CREngine *e,int slot,bool enabled,bool audible,float gain,CRMix fx
                             .pad={.gate=reset},.mix=fx});
 }
 bool cr_perform(CREngine *e,int target,int param,float value) {
-    if(target<0 || target>64 || param<0 || param>=13 || (target==64 && param<2)) return false;
+    if(target<0 || target>64 || param<0 || param>=15 || (target==64 && param<2)) return false;
     return send(e,(Command){.kind=PERFORM,.index=target,.bank=param,.a=value});
 }
 bool cr_automation(CREngine *e,int target,int param,const float *points) {
-    if(target<0 || target>64 || param<0 || param>=13 || (target==64 && param<2) || !points) return false;
+    if(target<0 || target>64 || param<0 || param>=15 || (target==64 && param<2) || !points) return false;
     Command c={.kind=AUTO_LANE,.index=target,.bank=param};
     memcpy(c.points,points,sizeof(c.points)); return send(e,c);
 }
@@ -209,6 +225,13 @@ bool cr_lane(CREngine *e,int b,int n,int beats,const uint16_t pages[8]) {
     return send(e,c);
 }
 bool cr_row(CREngine *e,int b,int n,uint16_t bits) { return b>=0 && b<CR_PATTERNS && n>=0 && n<CR_PADS && send(e,(Command){.kind=ROW,.index=n,.bank=b,.a=bits}); }
+bool cr_output_level(CREngine *e,float level) {
+    return send(e,(Command){.kind=OUTPUT_LEVEL,.a=clampf(level,0,1)});
+}
+void cr_scale_output(const CREngine *e,float *left,float *right,int frames) {
+    if(e->outputLevel==1) return;
+    for(int i=0;i<frames;i++) {left[i]*=e->outputLevel;right[i]*=e->outputLevel;}
+}
 bool cr_mix(CREngine *e,CRMix fx) { return send(e,(Command){.kind=MIX,.mix=fx}); }
 bool cr_clock(CREngine *e,double bpm,double swing,int p) {
     return p>=0 && p<CR_PATTERNS && send(e,(Command){.kind=CLOCK,.index=p,.a=bpm,.b=swing});
@@ -299,7 +322,7 @@ static double step_length(const CREngine *e) {
 }
 static bool has_fx(CRMix m) {
     return m.cutoff<17999 || m.resonance || m.drive || m.crush || m.delay || m.reverb ||
-           m.compression || m.eq[0] || m.eq[1] || m.eq[2] || m.eq[3];
+           m.compression || m.eq[0] || m.eq[1] || m.eq[2] || m.eq[3] || m.highPass || m.lowPass;
 }
 static void set_rack(CREngine *e,int n,CRMix m) {
     if(n==64) {apply_mix(&e->master,m);return;}
@@ -328,7 +351,10 @@ static void recall(CREngine *e,int n) {
         case 0:e->pads[n].level=v;break; case 1:e->pads[n].pan=v;break;
         case 2:m.cutoff=v;break;case 3:m.resonance=v;break;case 4:m.compression=v;break;
         case 5:m.drive=v;break;case 6:m.crush=v;break;case 7:m.delay=v;break;
-        case 8:m.reverb=v;break;default:m.eq[p-9]=v;
+        case 8:m.reverb=v;break;
+        case 13:if(m.highPass || (e->holding[n] & (1u<<p))) m.highPass=v;break;
+        case 14:if(m.lowPass || (e->holding[n] & (1u<<p))) m.lowPass=v;break;
+        default:m.eq[p-9]=v;
         }
     }
     set_rack(e,n,m);
@@ -400,6 +426,7 @@ static void consume(CREngine *e) {
                 if (c.bank==e->pattern) e->step %= 4*e->patternBeats[c.bank];
                 break;
             case ROW: e->rows[c.bank][c.index][0]=(uint16_t)c.a; break;
+            case OUTPUT_LEVEL:e->outputLevel=(float)c.a;break;
             case MIX: e->baseMix[64]=c.mix; recall(e,64); break;
             case CLOCK: {
                 double phase=e->position/step_length(e);
@@ -581,7 +608,7 @@ static void process_rack(RackDSP *e,double bpm,float *left,float *right,int fram
             float band=e->filterG*hp+e->s1[ch], low=e->filterG*band+e->s2[ch];
             e->s1[ch]=e->filterG*hp+band; e->s2[ch]=e->filterG*band+low;
             if (e->mix.cutoff<17999 || e->mix.resonance>0) x=low;
-            for(int i=0;i<4;i++) if(e->mix.eq[i]) {
+            for(int i=0;i<6;i++) if(eq_setting(e->mix,i)) {
                 Bell b=e->bells[i]; double *z=e->z[i][ch], y=b.b0*x+z[0];
                 z[0]=b.b1*x-b.a1*y+z[1]; z[1]=b.b2*x-b.a2*y; x=(float)y;
             }
@@ -642,7 +669,7 @@ static void render_blocks(CREngine *e,float *left,float *right,int frames,bool m
             cr_sum_strip(e,pad,left+offset,right+offset,count);
         }
         cr_sum_groups(e,left+offset,right+offset,count);
-        if(master) cr_process_master(e,left+offset,right+offset,count);
+        if(master) {cr_process_master(e,left+offset,right+offset,count);cr_scale_output(e,left+offset,right+offset,count);}
         for (int i=0;i<e->eventCount && total<1024;i++) {
                 collected[total]=e->events[i]; collected[total++].offset+=offset;
             }

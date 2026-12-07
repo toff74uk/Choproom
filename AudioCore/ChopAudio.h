@@ -14,7 +14,7 @@ typedef struct {
 } CRPad;
 typedef struct {
     float cutoff, resonance, drive, crush, compression, delay, reverb;
-    float eq[4];
+    float eq[4],highPass,lowPass; // zero bypasses an EQ cut filter
 } CRMix;
 
 // Frequency magnitude in dB, or steady-state output amplitude for a transfer plot.
@@ -40,6 +40,8 @@ int cr_prepare_block(CREngine *e,int limit);
 bool cr_lane(CREngine *e, int pattern, int pad, int beats, const uint16_t pages[8]);
 bool cr_pattern_beats(CREngine *e, int pattern, int beats);
 bool cr_row(CREngine *e, int pattern, int pad, uint16_t steps);
+bool cr_output_level(CREngine *e,float level);
+void cr_scale_output(const CREngine *e,float *left,float *right,int frames);
 bool cr_mix(CREngine *e, CRMix settings);
 bool cr_clock(CREngine *e, double bpm, double swing, int pattern);
 bool cr_transport(CREngine *e, bool playing);

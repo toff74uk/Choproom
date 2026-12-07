@@ -21,9 +21,11 @@ Each mixer channel runs through its built-in FX, its AUv3 insert and its fader. 
 
 ## Mixer and effects
 
+Turn the device sideways in **Mixer** for eight vertical strips and a fixed Master fader. Use the arrows for pads 1–8 or 9–16 and A–D to switch banks. Drag a pan knob sideways, tap a channel name for FX, or switch the button row between Mute and Solo. Choose **Pads → Bus channels** to ride your bus faders. Master output sits after the master effects in playback and WAV export.
+
 Choose **Mixer → Create bus**, name it Drums or Instruments, and select pads across banks. You can also save an empty bus and add pads later. A grouped pad feeds its bus exclusively. The bus applies stock FX and its fader before sending the mix to Master. Ungrouped pads feed Master directly. Instrument pads gain an independent audio channel when assigned. Each pad shows its destination in the mixer.
 
-Choose **Add FX → Graphic EQ** in Mixer or Master to boost or cut four fixed bands by up to 12 dB. The EQ and filter draw their frequency response. Compressor, saturation and bitcrusher show their input/output curves. Delay shows the repeats at the current tempo. Reverb shows the peak envelope of its wet impulse response.
+Choose **Add FX → Graphic EQ** in Mixer or Master to boost or cut four fixed bands by up to 12 dB. Its separate high-pass and low-pass switches add 12 dB/octave filters with cutoffs from 20 Hz to 20 kHz. The EQ and filter draw their frequency response. Compressor, saturation and bitcrusher show their input/output curves. Delay shows the repeats at the current tempo. Reverb shows the peak envelope of its wet impulse response.
 
 Enable **Write automation**, play a pattern and move a pad volume, pan or stock FX control. Open **Steps → Automation** to select a pad or the master, choose a control, and add, adjust or remove a point at a sixteenth-note step. The pattern holds each value until its next point, including across the loop boundary. Export and resample include those moves.
 

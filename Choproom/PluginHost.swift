@@ -217,6 +217,7 @@ final class PluginChain {
                 let status = insertAudio(effect,core,l,r,n)
                 guard status == noErr else { return status }
             }
+            cr_scale_output(core,l,r,Int32(n))
             offset += n
         }
         return noErr
