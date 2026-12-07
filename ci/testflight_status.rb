@@ -31,7 +31,15 @@ end
 
 bundle = ENV.fetch('BUNDLE_ID')
 app = apple_get('apps', 'filter[bundleId]' => bundle, 'limit' => '1').first
-abort "No App Store Connect app record visible to this key for #{bundle}." unless app
+unless app
+  warn "No App Store Connect app record visible to this key for #{bundle}."
+  matches = apple_get('apps', 'filter[name]' => 'Light Studio', 'fields[apps]' => 'name,bundleId')
+  matches.select { |row| row.dig('attributes', 'name').to_s.casecmp?('Light Studio') }.each do |row|
+    warn "Light Studio app record uses bundle ID: #{row.dig('attributes', 'bundleId')}"
+  end
+  registered = apple_get('bundleIds', 'filter[identifier]' => bundle, 'fields[bundleIds]' => 'identifier')
+  abort "Developer identifier #{bundle} registered on this team: #{!registered.empty?}"
+end
 app_id = app.fetch('id')
 puts "TestFlight: https://appstoreconnect.apple.com/apps/#{app_id}/testflight/ios"
 exit if ARGV.fetch(0) == 'app'
