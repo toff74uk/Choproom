@@ -13,7 +13,7 @@ typedef struct {
     int outputFrames, hop, phase;
     double pitch, grain, previousGrain;
 } Voice;
-typedef enum { LIMITER, RESET_METER, GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, DETAILS, PATTERN_LENGTH, OUTPUT_LEVEL, MIX, CLOCK, TRANSPORT, HIT, RELEASE, AUDITION } Kind;
+typedef enum { LIMITER, RESET_METER, GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, DETAILS, PATTERN_LENGTH, OUTPUT_LEVEL, MIX, CLOCK, TRANSPORT, KEYBOARD, HIT, RELEASE, AUDITION } Kind;
 typedef struct {
     union { float points[128]; CRStepDetail details[128]; };
     uint16_t pages[8];
@@ -281,6 +281,10 @@ bool cr_clock(CREngine *e,double bpm,double swing,int p) {
     return p>=0 && p<CR_PATTERNS && send(e,(Command){.kind=CLOCK,.index=p,.a=bpm,.b=swing});
 }
 bool cr_transport(CREngine *e,bool on) { return send(e,(Command){.kind=TRANSPORT,.a=on}); }
+bool cr_keyboard(CREngine *e,int pad,int channel,int note,int velocity) {
+    return pad>=0 && pad<CR_PADS && channel>=0 && channel<16 && note>=0 && note<128 && velocity>=0 && velocity<128 &&
+        send(e,(Command){.kind=KEYBOARD,.index=pad,.bank=channel,.a=note,.b=velocity});
+}
 bool cr_hit(CREngine *e,int n,float v) { return n>=0 && n<CR_PADS && send(e,(Command){.kind=HIT,.index=n,.a=v}); }
 bool cr_release(CREngine *e,int n) { return n>=0 && n<CR_PADS && send(e,(Command){.kind=RELEASE,.index=n}); }
 bool cr_audition(CREngine *e,CRPad p) { return send(e,(Command){.kind=AUDITION,.pad=p}); }
@@ -530,6 +534,12 @@ static void consume(CREngine *e) {
                     recall_all(e); atomic_store(&e->visibleStep,-1);
                 }
                 break;
+            case KEYBOARD: {
+                CRPad p=e->pads[c.index];
+                if (!c.b || (audible(e,c.index) && (p.isolated || p.level>0)))
+                    emit(e,c.index,(c.b ? 0x90 : 0x80)|c.bank,(int)c.a,c.b ? (int)clampf(roundf(c.b*(p.isolated?1:p.level)),1,127):0);
+                break;
+            }
             case HIT: e->remainingGate[c.index]=0;trigger(e,c.index,e->pads[c.index],c.a); break;
             case AUDITION: trigger(e,-1,c.pad,1); break;
             case RELEASE:

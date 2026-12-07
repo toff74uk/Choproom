@@ -2,6 +2,12 @@
 #define CHOP_AUDIO_H
 #include <stdint.h>
 #include <stdbool.h>
+#ifdef __APPLE__
+#include <CoreMIDI/CoreMIDI.h>
+// Use the original variable-length Core MIDI storage, rather than a Swift tuple copy.
+static inline const MIDIEventPacket *cr_first_packet(const MIDIEventList *list) { return list->packet; }
+static inline uint32_t cr_packet_word(const MIDIEventPacket *packet, unsigned i) { return packet->words[i]; }
+#endif
 
 enum { CR_RATE = 44100, CR_PADS = 64, CR_CLIPS = 32, CR_PATTERNS = 4, CR_BLOCK = 1024 };
 typedef struct CREngine CREngine;
@@ -56,6 +62,7 @@ void cr_scale_output(CREngine *e,float *left,float *right,int frames);
 bool cr_mix(CREngine *e, CRMix settings);
 bool cr_clock(CREngine *e, double bpm, double swing, int pattern);
 bool cr_transport(CREngine *e, bool playing);
+bool cr_keyboard(CREngine *e, int pad, int channel, int note, int velocity);
 bool cr_hit(CREngine *e, int pad, float velocity);
 bool cr_release(CREngine *e, int pad);
 bool cr_audition(CREngine *e, CRPad region);

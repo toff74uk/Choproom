@@ -820,7 +820,7 @@ struct PerformanceSheet:View {
                                     VStack {Image(systemName:c.hold==nil ? "dial.medium":"button.horizontal");Text(c.name);Text("Edit").font(.caption)}
                                         .frame(maxWidth:.infinity,minHeight:100).background(Paint.panel,in:RoundedRectangle(cornerRadius:10))
                                 }.buttonStyle(.plain)
-                            } else { PerformanceTile(studio:studio,c:c) }
+                            } else { PerformanceTile(studio:studio,c:c).midiAssignment(studio,.performance(c.id)) }
                         }
                     }
                     if studio.sheetType != .custom {
@@ -834,13 +834,13 @@ struct PerformanceSheet:View {
                     Toggle("Write automation",isOn:$studio.writeAutomation)
                 }.padding()
             }.background(Paint.ground).navigationTitle("Perform").navigationBarTitleDisplayMode(.inline)
-            .toolbar {Button("Done") {studio.releasePerformance();dismiss()}}
+            .toolbar {ToolbarItem {MIDILearnButton(studio:studio)};ToolbarItem {Button("Done") {studio.releasePerformance();dismiss()}}}
             .confirmationDialog("Load an 8-beat groove at \(studio.sheetType.bpm) BPM into an empty pattern?",isPresented:$confirmGroove,titleVisibility:.visible) {
                 Button("Load groove") {Task {await studio.loadGroove(studio.sheetType)}}
             }
             .sheet(item:$assignment) {control in PerformanceAssignment(studio:studio,c:control)}
             .onAppear {if studio.session.performanceSheets?[studio.sheetType.rawValue]==nil {studio.selectSheet(studio.sheetType)}}
-            .onDisappear {studio.releasePerformance()}
+            .onDisappear {studio.releasePerformance();studio.midiLearning=false}
         }
     }
 }
@@ -981,6 +981,7 @@ struct StripMixer:View {
                 Button("Manage buses…") {manage=true}
                 Toggle("Write automation",isOn:$studio.writeAutomation)
             } label:{Label(buses ? "Buses":"Pads",systemImage:"slider.vertical.3")}
+            MIDILearnButton(studio:studio)
             if !buses {BankSelector(selected:studio.bank) {studio.selectBank($0);padAnchor=0}}
             Spacer(minLength:2)
             Button {jump(-1)} label:{Image(systemName:"chevron.left").frame(minWidth:25,minHeight:34)}
@@ -1026,6 +1027,9 @@ struct StripMixer:View {
                         destination:.master,pan:nil,mute:nil,solo:nil)
             }
         }
+        .onAppear {studio.midiPage=padAnchor/count*count}
+        .onChange(of:padAnchor) {studio.midiPage=$0/count*count}
+        .onDisappear {studio.midiLearning=false}
         .sheet(item:$effects) {strip in
             NavigationStack {
                 ScrollView {
@@ -1064,6 +1068,13 @@ struct StripMixer:View {
             }
         })
     }
+    private func midiTarget(_ strip:ConsoleStrip,_ parameter:MixParameter)->MIDITarget {
+        switch strip {
+        case .master:return .master
+        case let .pad(n):return .strip(n-first,parameter)
+        case let .bus(id):return .bus(id,parameter)
+        }
+    }
     private func channel(title:String,subtitle:String,color:Color,level:Binding<Double>,destination:ConsoleStrip,
                          pan:Binding<Double>?,mute:Binding<Bool>?,solo:Binding<Bool>?,available:Bool=true) -> some View {
         VStack(spacing:2) {
@@ -1072,19 +1083,19 @@ struct StripMixer:View {
                     .font(.caption).lineLimit(1).frame(maxWidth:.infinity,minHeight:29)
             }.accessibilityLabel("Effects for "+title)
             if let pan {
-                StripPan(value:pan,label:title).disabled(!available)
+                StripPan(value:pan,label:title).midiAssignment(studio,midiTarget(destination,.pan)).disabled(!available)
             } else {
                 Image(systemName:destination == .master ? "speaker.wave.2.fill":"arrow.turn.down.right")
                     .foregroundStyle(color).frame(height:26)
             }
             if let mute,let solo {
                 mixButton("Mute",on:mute.wrappedValue,color:Paint.coral) {mute.wrappedValue.toggle()}
-                    .accessibilityLabel("Mute "+title)
+                    .accessibilityLabel("Mute "+title).midiAssignment(studio,midiTarget(destination,.mute))
                 mixButton("Solo",on:solo.wrappedValue,color:Paint.gold) {solo.wrappedValue.toggle()}
-                    .accessibilityLabel("Solo "+title)
+                    .accessibilityLabel("Solo "+title).midiAssignment(studio,midiTarget(destination,.solo))
             } else {Color.clear.frame(height:landscape ? 54 : 82)}
             if available {
-                VerticalMixFader(value:level,color:color,label:title).frame(maxHeight:.infinity)
+                VerticalMixFader(value:level,color:color,label:title).frame(maxHeight:.infinity).midiAssignment(studio,midiTarget(destination,.volume))
             } else {
                 Button("Enable") {if case .pad(let n)=destination {Task {await studio.prepareInstrumentStrip(n)}}}
                     .font(.caption2).frame(maxHeight:.infinity)
