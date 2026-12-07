@@ -4,6 +4,8 @@ A native iPhone and iPad sampler and beat maker. **Choproom** is the waveform ed
 
 Existing sessions can add the demo from **Studio menu → Add disco-house demo**. It uses a free bank and pattern at the current session tempo.
 
+Tap **BPM** beside Play to type the session tempo or adjust it by one BPM, then tap **Set**.
+
 ## Make a beat
 
 1. Play bank A or import a sample from Files using the folder button. Tap the mic to record, then tap Stop to keep the take.
