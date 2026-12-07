@@ -99,7 +99,7 @@ import SwiftUI
         for i in 0..<16 { session.pads[bank*16+i] = Pad(sample:kit.id,slice:i) }
         func rhythm(_ voice: Int,_ beats: Int,_ steps: [Int],_ volume: Double) {
             let index = bank*16+voice
-            session.pads[index].level = volume
+            session.pads[index].level = volume * 0.70 // Headroom for layered kick, bass and FX transients.
             var lane = Lane(); lane.beats = beats
             for step in steps { lane.set(step,on:true) }
             session.patterns[b][index] = lane
