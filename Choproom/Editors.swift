@@ -31,8 +31,6 @@ struct WaveView: View {
 
 struct ChopEditor: View {
     @ObservedObject var studio: Studio
-    @State private var handle: Int?
-    @State private var tracking = false
     @State private var assignBank = false
     @State private var receipt = ""
     var body: some View {
@@ -42,20 +40,7 @@ struct ChopEditor: View {
                     Text("Choproom").font(.title2.bold()); Spacer()
                     Text(String(format:"%.2f s",Double(s.frames)/Double(sampleRate))).monospacedDigit().foregroundStyle(.secondary)
                 }
-                GeometryReader { geo in
-                    WaveView(sample:s, selected:studio.slice).contentShape(Rectangle())
-                        .gesture(DragGesture(minimumDistance:0).onChanged { gesture in
-                            let width = max(1,geo.size.width)
-                            let frame = Int(max(0,min(1,gesture.location.x/width))*CGFloat(s.frames))
-                            if !tracking {
-                                tracking = true
-                                let nearest = (1..<s.count).min { abs(s.cuts[$0]-frame) < abs(s.cuts[$1]-frame) }
-                                handle = nearest.flatMap { abs(CGFloat(s.cuts[$0]-frame)/CGFloat(s.frames)*width) < 10 ? $0 : nil }
-                                studio.slice = handle ?? max(0,min(s.count-1,(s.cuts.lastIndex(where: { $0 <= frame }) ?? 0)))
-                            }
-                            if let handle, abs(gesture.translation.width)>1 { studio.move(handle,to:frame) }
-                        }.onEnded { _ in tracking = false; handle = nil })
-                }.frame(height: 102).accessibilityLabel("Sample waveform")
+                WaveTrimmer(studio:studio,s:s).id(s.id)
                 HStack {
                     Menu("Auto-chop", systemImage: "waveform.path") {
                         ForEach([1,4,8,16],id:\.self) { n in
@@ -74,8 +59,8 @@ struct ChopEditor: View {
                     Button("Audition",systemImage:"speaker.wave.2.fill") { studio.audition() }.font(.subheadline)
                 }.frame(minHeight:36)
                 let part = studio.slice
-                if part > 0 { trim("Start", s:s, boundary:part) }
-                if part+1 < s.count { trim("End", s:s,boundary:part+1) }
+                trim("Start", s:s, boundary:part)
+                trim("End", s:s,boundary:part+1)
                 Divider()
                 HStack {
                     Text("Destination").foregroundStyle(.secondary); Spacer()
@@ -94,7 +79,7 @@ struct ChopEditor: View {
         }
     }
     @ViewBuilder private func trim(_ label: String, s: Sample, boundary: Int) -> some View {
-        let lo = s.cuts[boundary-1]+1, hi = s.cuts[boundary+1]-1
+        let bounds = s.bounds(for:boundary), lo = bounds.lowerBound, hi = bounds.upperBound
         if lo < hi {
             VStack(spacing:1) {
                 HStack { Text(label); Spacer(); Text(String(format:"%.3f s",Double(s.cuts[boundary])/Double(sampleRate))).monospacedDigit() }.font(.caption)
@@ -121,6 +106,7 @@ struct StepEditor: View {
                 Text("Pad lane").foregroundStyle(.secondary); Spacer()
                 Picker("Pad lane",selection:$studio.pad) { ForEach(0..<64,id:\.self) { i in Text(padName(i)+" · "+studio.padTitle(i)).tag(i) } }
             }
+            AutomationEditor(studio:studio)
             let lane = studio.session.patterns[studio.pattern][studio.pad]
             let steps = studio.session.laneSteps(studio.pattern,studio.pad)
             let lastPage = (steps-1)/16
@@ -238,6 +224,8 @@ struct PadMixer: View {
                 Spacer()
                 BankSelector(selected:studio.bank,select:studio.selectBank)
             }
+            GroupMixer(studio:studio)
+            Toggle("Write automation",isOn:$studio.writeAutomation)
             ForEach(0..<16,id:\.self) { position in
                 let n = studio.bank * 16 + position
                 let pad = studio.session.pads[n]
@@ -252,6 +240,8 @@ struct PadMixer: View {
                     if pad.instrumentNote != nil && studio.sound.chain.padInstruments[n] == nil {
                         Button("Enable instrument channel") { Task { await studio.prepareInstrumentStrip(n) } }
                     } else {
+                        ValueSlider(label:"Pan",readout:AutoControl.pan.display(pad.pan),
+                            value:Binding(get:{studio.session.pads[n].pan},set:{studio.mixPad(n,\.pan,$0)}),range: -1...1)
                         HStack {
                             Slider(value:Binding(get:{studio.session.pads[n].level},set:{studio.mixPad(n,\.level,$0)}),in:0...1)
                                 .accessibilityLabel("Volume " + padName(n))
@@ -281,9 +271,10 @@ struct PadMixer: View {
 
 private enum RackEffect: String, CaseIterable {
     case compression = "Compressor", drive = "Saturation", crush = "Bitcrusher"
-    case cutoff = "Low-pass filter", delay = "Tempo delay", reverb = "Room reverb"
+    case graphic = "Graphic EQ", cutoff = "Low-pass filter", delay = "Tempo delay", reverb = "Room reverb"
     var key: WritableKeyPath<Rack,Double> {
         switch self {
+        case .graphic: return \.cutoff // Graphic EQ uses its four band gains.
         case .compression: return \.compression
         case .drive: return \.drive
         case .crush: return \.crush
@@ -294,6 +285,7 @@ private enum RackEffect: String, CaseIterable {
     }
     func active(_ rack: Rack) -> Bool {
         if let enabled = rack.enabledEffects { return enabled.contains(rawValue) }
+        if self == .graphic { return (0..<4).contains { rack.band($0) != 0 } }
         return self == .cutoff ? rack.cutoff < 18_000 || rack.resonance > 0 : rack[keyPath:key] > 0
     }
 }
@@ -316,7 +308,7 @@ struct EffectsView: View {
     private func enable(_ effect: RackEffect, _ on: Bool) {
         var next = rack
         next.enabledEffects = RackEffect.allCases.filter { $0 == effect ? on : $0.active(rack) }.map(\.rawValue)
-        if effect == .cutoff {
+        if effect == .graphic { next.bands = Array(repeating:0,count:4) } else if effect == .cutoff {
             next.cutoff = on ? 8000 : 18000; next.resonance = 0
         } else { next[keyPath:effect.key] = on ? 0.25 : 0 }
         setRack(next)
@@ -324,6 +316,7 @@ struct EffectsView: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(pad == nil ? "Mastering" : "Pad FX").font(.title2.bold())
+            Toggle("Write automation",isOn:$studio.writeAutomation)
             if let pad, studio.session.pads[pad].instrumentNote != nil && studio.sound.chain.padInstruments[pad] == nil {
                 Button("Enable instrument channel") { Task { await studio.prepareInstrumentStrip(pad) } }
             } else {
@@ -342,7 +335,20 @@ struct EffectsView: View {
                                 Image(systemName:"minus.circle")
                             }.accessibilityLabel("Remove " + effect.rawValue)
                         }
-                        if effect == .cutoff {
+                        TimelineView(.periodic(from:.now,by:0.08)) { _ in
+                            RackPlot(effect:effect,rack:studio.displayRack(rack,target:pad ?? 64),bpm:studio.session.tempo)
+                        }
+                        if effect == .graphic {
+                            ForEach(0..<4,id:\.self) { i in
+                                ValueSlider(label:["100 Hz","400 Hz","1.6 kHz","6.4 kHz"][i],
+                                    readout:String(format:"%+.1f dB",rack.band(i)),
+                                    value:Binding(get:{rack.band(i)},set:{ gain in
+                                        var next=rack
+                                        var bands=(0..<4).map { next.band($0) }
+                                        bands[i]=gain; next.bands=bands; setRack(next)
+                                    }),range: -12...12)
+                            }
+                        } else if effect == .cutoff {
                             ValueSlider(label:"Cutoff",readout:String(format:"%.1f kHz",rack.cutoff/1000),
                                         value:Binding(get:{log10(rack.cutoff)},set:{change(\.cutoff,pow(10,$0))}),
                                         range:log10(40.0)...log10(18000.0))
@@ -362,5 +368,248 @@ struct EffectsView: View {
     private func amount(_ name: String,_ key: WritableKeyPath<Rack,Double>) -> some View {
         ValueSlider(label:name,readout:"\(Int((rack[keyPath:key]*100).rounded()))%",
                     value:Binding(get:{ rack[keyPath:key] },set:{ change(key,$0) }),range:0...1)
+    }
+}
+
+private struct RackPlot: View {
+    let effect: RackEffect
+    let rack: Rack
+    let bpm: Double
+    private static let room: [Float] = {
+        var bins = Array(repeating:Float(0),count:160)
+        cr_room_envelope(&bins,160)
+        return bins
+    }()
+    private var scale: String {
+        switch effect {
+        case .graphic: return "20 Hz–20 kHz · gain −24 to +24 dB"
+        case .cutoff: return "20 Hz–20 kHz · gain −48 to +18 dB"
+        case .compression: return "Input → · Output ↑ · −60 to 0 dB"
+        case .delay: return String(format:"Echo level · time 0–%.2f s",6*30/bpm)
+        case .reverb: return "Wet impulse peak · −80 to 0 dB · 1 second"
+        case .crush: return "Input → · Output ↑ · 16 quantisation levels in view"
+        default: return "Input → · Output ↑ · −1 to +1"
+        }
+    }
+    var body: some View {
+        VStack(spacing:3) {
+            Canvas { ctx,size in
+                let w=size.width,h=size.height,m=rack.native
+                var grid=Path(),line=Path()
+                for i in 0...4 {
+                    let x=w*CGFloat(i)/4, y=h*CGFloat(i)/4
+                    grid.move(to:.init(x:x,y:0));grid.addLine(to:.init(x:x,y:h))
+                    grid.move(to:.init(x:0,y:y));grid.addLine(to:.init(x:w,y:y))
+                }
+                ctx.stroke(grid,with:.color(.white.opacity(0.13)),lineWidth:1)
+                if effect == .delay {
+                    for i in 0...6 {
+                        let v=i==0 ? 1 : rack.delay*pow(0.38,Double(i-1))
+                        let x=w*CGFloat(i)/6
+                        line.move(to:.init(x:x,y:h));line.addLine(to:.init(x:x,y:h*(1-v)))
+                    }
+                } else {
+                    let count=max(2,Int(w))
+                    for i in 0...count {
+                        let t=Double(i)/Double(count)
+                        let v:Double
+                        switch effect {
+                        case .graphic,.cutoff:
+                            let db=cr_response(m,effect == .graphic,20*pow(1000,t))
+                            v=effect == .graphic ? (db+24)/48 : (db+48)/66
+                        case .compression:
+                            let input=Float(pow(10,(60*t-60)/20))
+                            v=(Double(20*log10(cr_transfer(m,0,input)))+60)/60
+                        case .drive,.crush:
+                            let extent=effect == .crush ? 8/pow(2,15-11*rack.crush) : 1
+                            v=(Double(cr_transfer(m,effect == .drive ? 1 : 2,Float((t*2-1)*extent)))/extent+1)/2
+                        case .reverb:
+                            let peak=Double(Self.room[min(159,Int(t*160))])*rack.reverb
+                            v=(20*log10(max(0.0001,peak))+80)/80
+                        case .delay: v=0
+                        }
+                        let point=CGPoint(x:w*t,y:h*(1-min(1,max(0,v))))
+                        if i==0 { line.move(to:point) } else { line.addLine(to:point) }
+                    }
+                }
+                ctx.stroke(line,with:.color(Paint.mint),lineWidth:2)
+            }.frame(height:82).padding(4).background(Paint.ground,in:RoundedRectangle(cornerRadius:6))
+            Text(scale).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+        }.accessibilityElement(children:.ignore).accessibilityLabel(effect.rawValue+" response. "+scale)
+    }
+}
+
+private struct WaveTrimmer: View {
+    @ObservedObject var studio: Studio
+    let s: Sample
+    @State private var span = 1.0
+    @State private var origin = 0.0
+    @State private var pinchSpan: Double?
+    @State private var anchor = 0.0
+    @State private var panStart: Double?
+    @State private var dragFrame: Int?
+    private func zoom(_ next: Double, around fraction:Double, anchor frame:Double) {
+        span = min(1,max(1/Double(s.frames),next))
+        origin = max(0,min(1-span,frame-fraction*span))
+    }
+    var body: some View {
+        VStack {
+            GeometryReader { geo in
+                let w=max(1,geo.size.width), h=geo.size.height
+                let start=Int(origin*Double(s.frames)), end=min(s.frames,max(start+1,Int((origin+span)*Double(s.frames))))
+                let slot=studio.session.samples.firstIndex { $0.id == s.id } ?? -1
+                let core=studio.sound.core, part=studio.slice
+                ZStack(alignment:.topLeading) {
+                    Canvas { ctx,size in
+                        let count=max(2,Int(size.width))
+                        var lo=Array(repeating:Float(0),count:count), hi=lo
+                        guard cr_waveform(core,Int32(slot),Int32(start),Int32(end),Int32(count),&lo,&hi) else { return }
+                        let x1=w*Double(s.cuts[part]-start)/Double(end-start)
+                        let x2=w*Double(s.cuts[part+1]-start)/Double(end-start)
+                        ctx.fill(Path(CGRect(x:x1,y:0,width:x2-x1,height:h)),with:.color(Paint.coral.opacity(0.15)))
+                        var wave=Path()
+                        for i in 0..<count {
+                            let x=CGFloat(i)
+                            wave.move(to:.init(x:x,y:h*(0.5-0.47*Double(hi[i]))))
+                            wave.addLine(to:.init(x:x,y:h*(0.5-0.47*Double(lo[i]))+0.8))
+                        }
+                        ctx.stroke(wave,with:.color(Paint.coral),lineWidth:1)
+                        for cut in s.cuts where cut>=start && cut<=end {
+                            let x=w*Double(cut-start)/Double(end-start)
+                            var line=Path();line.move(to:.init(x:x,y:0));line.addLine(to:.init(x:x,y:h))
+                            ctx.stroke(line,with:.color(.white.opacity(0.45)),lineWidth:1)
+                        }
+                    }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged { g in
+                        guard pinchSpan==nil else {return}
+                        if panStart==nil {panStart=origin}
+                        origin=max(0,min(1-span,(panStart ?? origin)-g.translation.width/w*span))
+                    }.onEnded { g in
+                        if abs(g.translation.width)<4 && pinchSpan==nil {
+                            let f=start+Int(g.location.x/w*Double(end-start))
+                            studio.slice=min(s.count-1,max(0,(s.cuts.lastIndex { $0<=f }) ?? 0))
+                        }
+                        panStart=nil
+                    }).simultaneousGesture(MagnifyGesture().onChanged { g in
+                        let f=g.startAnchor.x
+                        if pinchSpan==nil { pinchSpan=span; anchor=origin+f*span }
+                        zoom((pinchSpan ?? span)/g.magnification,around:f,anchor:anchor)
+                    }.onEnded { _ in pinchSpan=nil; panStart=nil })
+                    ForEach(0..<2,id:\.self) { side in
+                        let boundary=part+side, frame=s.cuts[boundary]
+                        if frame>=start && frame<=end {
+                            let px=w*Double(frame-start)/Double(end-start)
+                            Text(side==0 ? "START" : "END").font(.caption2.bold()).padding(4)
+                                .background(side==0 ? Paint.mint : Paint.gold,in:Capsule()).foregroundStyle(Paint.ground)
+                                .frame(width:52,height:44).contentShape(Rectangle())
+                                .position(x:min(w-26,max(26,px)),y:side==0 ? 22 : h-22)
+                                .gesture(DragGesture(minimumDistance:0).onChanged { g in
+                                    if dragFrame==nil {dragFrame=frame}
+                                    studio.move(boundary,to:(dragFrame ?? frame)+Int(g.translation.width/w*Double(end-start)))
+                                }.onEnded { _ in dragFrame=nil })
+                        }
+                    }
+                }.background(Paint.panel).clipped()
+            }.frame(height:142)
+            HStack {
+                Button("−") { zoom(span*2,around:0.5,anchor:origin+span/2) }.accessibilityLabel("Zoom out")
+                Text(String(format:"%.0f×",1/span)).monospacedDigit()
+                Button("+") { zoom(span/2,around:0.5,anchor:origin+span/2) }.accessibilityLabel("Zoom in")
+                Spacer()
+                Button("Fit chop") {
+                    let a=Double(s.cuts[studio.slice])/Double(s.frames), b=Double(s.cuts[studio.slice+1])/Double(s.frames)
+                    zoom((b-a)*1.12,around:0.5,anchor:(a+b)/2)
+                }
+                Button("All") { span=1; origin=0 }
+            }.buttonStyle(.bordered)
+        }
+    }
+}
+
+private struct AutomationEditor: View {
+    @ObservedObject var studio:Studio
+    @State private var master=false
+    @State private var parameter=AutoControl.volume
+    @State private var index=0
+    var body: some View {
+        DisclosureGroup("Automation") {
+            VStack(alignment:.leading,spacing:8) {
+                Toggle("Write fader moves while playing",isOn:$studio.writeAutomation)
+                Picker("Channel",selection:$master) {
+                    Text(padName(studio.pad)).tag(false);Text("Master").tag(true)
+                }.pickerStyle(.segmented)
+                let target=master ? 64 : studio.pad
+                let control=master && parameter.rawValue<2 ? AutoControl.cutoff : parameter
+                Picker("Control",selection:Binding(get:{control},set:{parameter=$0})) {
+                    ForEach(AutoControl.allCases.filter { !master || $0.rawValue>=2 },id:\.self) { c in Text(c.title).tag(c) }
+                }
+                let length=studio.session.beats(studio.pattern)*4, step=min(index,length-1)
+                Stepper("Step \(step+1) of \(length)",value:Binding(get:{step},set:{index=$0}),in:0...(length-1))
+                let lane=studio.session.automation?.first { $0.pattern==studio.pattern && $0.target==target && $0.control==control }
+                let points=lane?.points ?? [:]
+                let earlier=points.keys.filter { $0<=step }.max() ?? points.keys.filter { $0<length }.max()
+                let pad=master ? nil : studio.session.pads[target]
+                let base=control.value(pad,master ? studio.session.rack : pad?.fx ?? Rack())
+                let value=earlier.flatMap { points[$0] } ?? base
+                ValueSlider(label:control.title,readout:control.display(value),
+                    value:Binding(get:{value},set:{studio.point(target,control,step,$0)}),range:control.range)
+                if points[step] != nil {
+                    Button("Remove point") { studio.point(target,control,step,nil) }
+                } else { Button("Add point") { studio.point(target,control,step,value) } }
+            }.padding(.vertical,6)
+        }
+    }
+}
+
+private struct GroupMixer: View {
+    @ObservedObject var studio:Studio
+    @State private var edit:MixerGroup?
+    var body: some View {
+        VStack(alignment:.leading) {
+            Button("Group pads…",systemImage:"square.stack.3d.up") { edit=MixerGroup(name:"",members:[]) }
+            ForEach(studio.session.groups ?? []) { group in
+                DisclosureGroup(group.name+" · "+String(group.members.count)+" pads") {
+                    ValueSlider(label:"Group volume",readout:AutoControl.volume.display(group.volume),
+                        value:Binding(get:{group.volume},set:{ var g=group;g.volume=$0;studio.setGroup(g) }),range:0...1)
+                    HStack {
+                        Button(group.mute ? "Unmute" : "Mute") {var g=group;g.mute.toggle();studio.setGroup(g)}
+                        Button(group.solo ? "Unsolo" : "Solo") {var g=group;g.solo.toggle();studio.setGroup(g)}
+                        Spacer();Button("Edit pads") {edit=group}
+                    }.buttonStyle(.bordered)
+                }
+            }
+        }.sheet(item:$edit) { group in
+            GroupEditor(studio:studio,group:group)
+        }
+    }
+}
+
+private struct GroupEditor:View {
+    @ObservedObject var studio:Studio
+    @State var group:MixerGroup
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Group name",text:$group.name)
+                ForEach(0..<4,id:\.self) { bank in
+                    DisclosureGroup("Bank "+bankLetters[bank]) {
+                        ForEach(bank*16..<bank*16+16,id:\.self) { n in
+                            Toggle(padName(n)+" · "+studio.padTitle(n),isOn:Binding(get:{group.members.contains(n)},set:{ on in
+                                if on {group.members.insert(n)} else {group.members.remove(n)}
+                            })).disabled(studio.session.pads[n].instrumentNote != nil && !studio.session.pads[n].hasInstrumentStrip)
+                        }
+                    }
+                }
+                if studio.session.groups?.contains(where:{$0.id==group.id})==true {
+                    Button("Ungroup pads") {studio.setGroup(group,remove:true);dismiss()}
+                }
+            }.navigationTitle("Group pads").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) {Button("Cancel") {dismiss()}}
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("Save") {studio.setGroup(group);dismiss()}.disabled(group.members.isEmpty || group.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
     }
 }

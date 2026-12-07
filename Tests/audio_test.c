@@ -30,6 +30,30 @@ int main(void) {
     cr_clock(e,120,.4,0); cr_transport(e,true); cr_render(e,left,right,10000);
     assert(energy(left,0,7717)==0 && energy(left,7720,8130)>30);
     assert(cr_step(e)==1); cr_transport(e,false); cr_render(e,left,right,128); assert(cr_step(e)==-1);
+    // Visible samples, EQ response and step automation must agree with the render path.
+    {
+        float lo[2],hi[2];
+        assert(cr_waveform(e,1,101,103,2,lo,hi));
+        assert(lo[0]==101/4000.f && hi[1]==102/4000.f);
+        CRMix eq={.cutoff=18000,.eq={0,6,0,0}};
+        assert(fabs(cr_response(eq,true,400)-6)<.001);
+        CREngine *q=cr_create();assert(q);cr_share_clips(q,e);
+        float tone[8192];
+        for(int i=0;i<4096;i++) tone[i*2]=tone[i*2+1]=.12f*sinf(i*2*3.14159265f*400/CR_RATE);
+        assert(cr_load(q,2,tone,4096));
+        cr_pad(q,0,(CRPad){.clip=2,.end=4096,.level=1});cr_pad_fx(q,0,eq);cr_hit(q,0,1);
+        cr_render(q,left,right,4096);
+        double dry=0;for(int i=2048;i<4000;i++) dry+=tone[2*i]*tone[2*i];
+        assert(fabs(10*log10(energy(left,2048,4000)/dry)-cr_response(eq,true,400))<.03);
+        cr_pad_fx(q,0,(CRMix){.cutoff=18000});
+        cr_pad(q,0,(CRPad){.clip=0,.end=N,.level=1,.groupAttenuation=.5f});
+        float points[128];for(int i=0;i<128;i++) points[i]=NAN;
+        points[0]=1;points[1]=0;
+        assert(cr_automation(q,0,0,points));cr_clock(q,120,0,0);cr_transport(q,true);cr_hit(q,0,1);
+        cr_render(q,left,right,9000);
+        assert(fabsf(left[5512]-.26f)<.0001f && left[5513]==0 && left[8999]==0);
+        cr_destroy(q);
+    }
     CREngine *fx=cr_create(); assert(fx); cr_share_clips(fx,e);
     cr_pad(fx,0,p); cr_mix(fx,(CRMix){.cutoff=2000,.resonance=.3,.drive=.7,.crush=.5,.compression=.8,.delay=.6,.reverb=.5});
     cr_hit(fx,0,1); cr_render(fx,left,right,N);

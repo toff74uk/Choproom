@@ -137,6 +137,7 @@ import SwiftUI
         do {
             try await installDiscoDemo(bank:bank,pattern:b)
             if playing { transport() }
+            for lane in session.automation ?? [] where lane.pattern==pattern {lane.sync(sound.core,clear:true)}
             pad = bank*16; pattern = b
             SoundEngine.configure(sound.core,project:session,pattern:b)
             changed(); flush()
@@ -218,9 +219,11 @@ import SwiftUI
         if persist { changed() }
     }
     func move(_ boundary: Int, to frame: Int) {
-        guard let s = sample, boundary > 0, boundary < s.count else { return }
+        guard let s = sample, s.cuts.indices.contains(boundary) else { return }
         var cuts = s.cuts
-        cuts[boundary] = min(cuts[boundary+1]-1, max(cuts[boundary-1]+1, frame))
+        let range = s.bounds(for:boundary)
+        cuts[boundary] = min(range.upperBound,max(range.lowerBound,frame))
+        guard cuts[boundary] != s.cuts[boundary] else { return }
         setCuts(cuts, for: s.id)
     }
     func split() {
@@ -249,13 +252,67 @@ import SwiftUI
         }
         changed()
     }
-    private func syncPad(_ n: Int) { cr_pad(sound.core, Int32(n), SoundEngine.native(session.pads[n], in: session)) }
-    func editPad<T>(_ key: WritableKeyPath<Pad,T>, _ value: T) { session.pads[pad][keyPath:key] = value; syncPad(pad); changed() }
+    private func syncPad(_ n: Int) { cr_pad(sound.core, Int32(n), SoundEngine.native(session.pads[n], in: session, number:n)) }
+    @Published var writeAutomation=false
+    func setGroup(_ group:MixerGroup, remove:Bool=false) {
+        var groups=session.groups ?? []
+        let old=groups.first { $0.id==group.id }
+        if remove {groups.removeAll { $0.id==group.id }} else {
+            for i in groups.indices where groups[i].id != group.id {groups[i].members.subtract(group.members)}
+            if let i=groups.firstIndex(where:{$0.id==group.id}) {groups[i]=group} else {groups.append(group)}
+        }
+        session.groups=groups
+        for n in (old?.members ?? []).union(group.members) {syncPad(n)}
+        changed()
+    }
+    func displayRack(_ base:Rack,target:Int) -> Rack {
+        guard playing,let lanes=session.automation else {return base}
+        var result=base
+        let step=head, length=session.beats(pattern)*4
+        for lane in lanes where lane.target==target && lane.pattern==pattern {
+            guard let key=lane.points.keys.filter({ $0<=step }).max() ?? lane.points.keys.filter({ $0<length }).max(),
+                  let value=lane.points[key] else {continue}
+            switch lane.control {
+            case .cutoff:result.cutoff=value
+            case .resonance:result.resonance=value
+            case .compression:result.compression=value
+            case .drive:result.drive=value
+            case .crush:result.crush=value
+            case .delay:result.delay=value
+            case .reverb:result.reverb=value
+            case .volume,.pan:break
+            default:
+                var bands=(0..<4).map {result.band($0)};bands[lane.control.rawValue-9]=value;result.bands=bands
+            }
+        }
+        return result
+    }
+    func point(_ target:Int,_ control:AutoControl,_ step:Int,_ value:Double?) {
+        guard (0..<128).contains(step), (0...64).contains(target) else {return}
+        var lanes=session.automation ?? []
+        let idx=lanes.firstIndex { $0.pattern==pattern && $0.target==target && $0.control==control }
+        var lane=idx.map {lanes[$0]} ?? AutoLane(pattern:pattern,target:target,control:control,points:[:])
+        lane.points[step]=value; lane.sync(sound.core)
+        if let idx { lanes[idx]=lane } else { lanes.append(lane) }
+        session.automation=lanes.filter { !$0.points.isEmpty }; changed()
+    }
+    private func capture(_ n:Int,_ old:Pad?,_ new:Pad?,_ oldRack:Rack,_ newRack:Rack) {
+        let step=head
+        guard playing,writeAutomation,step>=0 else {return}
+        for control in AutoControl.allCases {
+            let value=control.value(new,newRack)
+            if control.value(old,oldRack) != value {point(n,control,step,value)}
+        }
+    }
+    func editPad<T>(_ key: WritableKeyPath<Pad,T>, _ value: T) { mixPad(pad,key,value) }
     func mixPad<T>(_ n: Int, _ key: WritableKeyPath<Pad,T>, _ value: T) {
+        let old=session.pads[n]
         session.pads[n][keyPath:key] = value
+        capture(n,old,session.pads[n],Rack(),Rack())
         syncPad(n); changed()
     }
     func setPadRack(_ n: Int, _ rack: Rack) {
+        capture(n,nil,nil,session.pads[n].fx ?? Rack(),rack)
         session.pads[n].fx = rack
         cr_pad_fx(sound.core,Int32(n),rack.native); changed()
     }
@@ -294,6 +351,7 @@ import SwiftUI
         } catch { message = error.localizedDescription }
     }
     func setMasterRack(_ rack: Rack) {
+        capture(64,nil,nil,session.rack,rack)
         session.rack = rack; cr_mix(sound.core,rack.native); changed()
     }
     func fx(_ key: WritableKeyPath<Rack,Double>, _ value: Double) {
@@ -302,7 +360,11 @@ import SwiftUI
     func resetFX() { session.rack = Rack(); cr_mix(sound.core, session.rack.native); changed() }
     func clock(tempo: Double? = nil, swing: Double? = nil, pattern: Int? = nil) {
         if let tempo { session.tempo = tempo }; if let swing { session.swing = swing }
-        if let pattern { self.pattern = pattern }
+        if let pattern, pattern != self.pattern {
+            for lane in session.automation ?? [] where lane.pattern==self.pattern {lane.sync(sound.core,clear:true)}
+            self.pattern=pattern
+            for lane in session.automation ?? [] where lane.pattern==pattern {lane.sync(sound.core)}
+        }
         cr_clock(sound.core, session.tempo, session.swing, Int32(self.pattern)); changed()
     }
     private func syncLane(_ n: Int) { session.patterns[pattern][n].sync(sound.core,pattern:pattern,pad:n); changed() }
