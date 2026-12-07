@@ -8,7 +8,9 @@ typedef struct CREngine CREngine;
 typedef struct {
     int32_t clip, start, end, semitones, choke, midiNotePlusOne;
     float level, pan;
-    bool reverse, gate, muted, solo, isolated;
+    bool reverse, gate, muted, solo, isolated, stretch;
+    float durationRatio;
+    int32_t fitBeats;
 } CRPad;
 typedef struct {
     float cutoff, resonance, drive, crush, compression, delay, reverb;

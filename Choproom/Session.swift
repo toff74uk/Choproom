@@ -28,6 +28,8 @@ struct Sample: Codable, Identifiable {
     }
 }
 
+enum SampleMode: String, Codable { case stretch, repitch }
+
 struct Pad: Codable {
     var instrumentNote: Int?
     var sample: UUID?
@@ -35,6 +37,11 @@ struct Pad: Codable {
     var level = 0.85
     var pan = 0.0
     var semitones = 0
+    var sampleMode: SampleMode? = .stretch
+    var stretchPercent: Int?
+    var fitBeats: Int?
+    // Older tuned pads used varispeed. Keep their pitch and timing when reopening a song.
+    var playbackMode: SampleMode { sampleMode ?? (semitones == 0 ? .stretch : .repitch) }
     var reverse = false
     var gate = false
     var mute = false
