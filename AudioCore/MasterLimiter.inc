@@ -80,13 +80,15 @@ static void meter_channel(MasterLimiter *m,int ch,float x) {
     }
     m->energy+=y*y;
 }
-static void limiter_render(MasterLimiter *m,float outGain,float *left,float *right,int frames) {
+static void limiter_render(MasterLimiter *m,float outGain,float *left,float *right,int frames,ScopeTap *scope) {
     for(int i=0;i<frames;i++) {
+        if(scope) scope_sample(scope,left[i],right[i]);
         float l=left[i]*m->drive,r=right[i]*m->drive;
         float peak=fmaxf(fabsf(l),fabsf(r));
         float required=peak>m->ceiling ? m->ceiling/peak : 1;
         m->gain=fminf(required,1-(1-m->gain)*m->release);
         m->minGain=fminf(m->minGain,m->gain);
+        if(scope) scope_sample(scope+1,l*m->gain,r*m->gain);
         left[i]=l*m->gain*outGain;right[i]=r*m->gain*outGain;
         meter_channel(m,0,left[i]);meter_channel(m,1,right[i]);
         m->cursor=(m->cursor+TP_TAPS-1)%TP_TAPS;

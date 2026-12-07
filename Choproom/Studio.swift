@@ -525,7 +525,15 @@ import SwiftUI
     func setRow(_ n: Int, _ value: UInt16) {
         session.patterns[pattern][n].pages[0] = value; syncLane(n)
     }
+    func editHit(pattern b:Int,pad n:Int,step:Int,detail:StepDetail) {
+        guard (0..<4).contains(b),(0..<64).contains(n),(0..<session.laneSteps(b,n)).contains(step),detail.valid else {return}
+        var lane=session.patterns[b][n];lane.set(step,on:true)
+        var details=lane.details ?? [:];details[step]=detail==StepDetail() ? nil : detail
+        lane.details=details.isEmpty ? nil : details;session.patterns[b][n]=lane
+        lane.sync(sound.core,pattern:b,pad:n);changed()
+    }
     func clearLane() {
+        session.patterns[pattern][pad].details=nil
         session.patterns[pattern][pad].pages = Array(repeating:0,count:8); syncLane(pad)
     }
     func setBeats(_ beats: Int) {

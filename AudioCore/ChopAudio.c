@@ -13,9 +13,9 @@ typedef struct {
     int outputFrames, hop, phase;
     double pitch, grain, previousGrain;
 } Voice;
-typedef enum { LIMITER, RESET_METER, GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, PATTERN_LENGTH, OUTPUT_LEVEL, MIX, CLOCK, TRANSPORT, HIT, RELEASE, AUDITION } Kind;
+typedef enum { LIMITER, RESET_METER, GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, DETAILS, PATTERN_LENGTH, OUTPUT_LEVEL, MIX, CLOCK, TRANSPORT, HIT, RELEASE, AUDITION } Kind;
 typedef struct {
-    float points[128];
+    union { float points[128]; CRStepDetail details[128]; };
     uint16_t pages[8];
     Kind kind; int index, bank; double a, b; CRPad pad; CRMix mix;
 } Command;
@@ -80,9 +80,11 @@ typedef struct {
     float channels[2][CR_BLOCK],gain;
     bool wet,audible;
 } Submix;
+#include "EffectScope.inc"
 #include "MasterLimiter.inc"
 struct CREngine {
     MasterLimiter limiter;
+    EffectScope scope;
     Clip clips[CR_CLIPS];
     CRPad pads[CR_PADS];
     uint16_t rows[CR_PATTERNS][CR_PADS][8];
@@ -92,6 +94,12 @@ struct CREngine {
     atomic_int visibleStep, nearest;
     CRMidiEvent events[1024];
     int eventCount, offset, held[CR_PADS];
+    CRStepDetail details[CR_PATTERNS][CR_PADS][128];
+    bool admitted[CR_PADS];
+    uint64_t rollAt[12];
+    float velocity[CR_PADS];
+    unsigned nextPhase;
+    uint32_t random;
     bool sequenced[CR_PADS];
     uint8_t spacing[CR_PATTERNS][CR_PADS], duration[CR_PATTERNS][CR_PADS], remainingGate[CR_PADS];
     int blockStart; double bpm, swing, position; int pattern, step; bool playing;
@@ -133,7 +141,7 @@ CREngine *cr_create(void) {
     for (int i = 0; i < CR_PADS; i++) e->pads[i].clip = -1;
     for (int b=0;b<CR_PATTERNS;b++) e->patternBeats[b]=4;
     for(int n=0;n<=64;n++) e->baseMix[n].cutoff=18000;
-    limiter_init(&e->limiter);
+    scope_init(&e->scope);limiter_init(&e->limiter);
     e->outputLevel=1;
     e->bpm = 100;
     apply_mix(&e->master, (CRMix){.cutoff = 18000});
@@ -225,6 +233,10 @@ bool cr_pattern_beats(CREngine *e,int b,int beats) {
 bool cr_lane(CREngine *e,int b,int n,int beats,const uint16_t pages[8]) {
     return cr_timed_lane(e,b,n,beats,1,0,pages);
 }
+bool cr_step_details(CREngine *e,int b,int n,const CRStepDetail details[128]) {
+    if(b<0 || b>=CR_PATTERNS || n<0 || n>=CR_PADS || !details) return false;
+    Command c={.kind=DETAILS,.index=n,.bank=b};memcpy(c.details,details,sizeof(c.details));return send(e,c);
+}
 bool cr_timed_lane(CREngine *e,int b,int n,int beats,int interval,int gate,const uint16_t pages[8]) {
     if (b<0 || b>=CR_PATTERNS || n<0 || n>=CR_PADS || beats<0 || beats>32 || !pages ||
         (interval!=1 && interval!=2 && interval!=4 && interval!=8) || gate<0 || gate>128) return false;
@@ -236,6 +248,21 @@ bool cr_row(CREngine *e,int b,int n,uint16_t bits) { return b>=0 && b<CR_PATTERN
 bool cr_output_level(CREngine *e,float level) {
     return send(e,(Command){.kind=OUTPUT_LEVEL,.a=clampf(level,0,1)});
 }
+void cr_scope_select(CREngine *e,int target) {atomic_store(&e->scope.requested,target);}
+int cr_scope_read(const CREngine *e,int target,int stage,CRWaveBin *bins,int capacity) {
+    const EffectScope *s=&e->scope;
+    if(!bins || capacity<1 || target<0 || stage<0 || stage>7 || atomic_load(&s->active)!=target) return 0;
+    const ScopeTap *in=&s->taps[stage==7 ? 8 : stage],*out=in+1;
+    unsigned end=atomic_load(&out->completed),start=end>(unsigned)capacity ? end-capacity : 0;
+    if(end-start>SCOPE_BINS) start=end-SCOPE_BINS;
+    for(unsigned j=start;j<end;j++) {
+        unsigned k=j%SCOPE_BINS;
+        uint64_t a=atomic_load(&in->bins[k]),b=atomic_load(&out->bins[k]);
+        float pre[2],post[2];memcpy(pre,&a,sizeof(a));memcpy(post,&b,sizeof(b));
+        bins[j-start]=(CRWaveBin){pre[0],pre[1],post[0],post[1]};
+    }
+    return atomic_load(&s->active)==target ? (int)(end-start) : 0;
+}
 bool cr_limiter(CREngine *e,bool on,float drive,float ceiling,float release) {
     return send(e,(Command){.kind=LIMITER,.bank=on,.a=drive,.b=ceiling,.points={release}});
 }
@@ -245,7 +272,7 @@ CRLevels cr_levels(const CREngine *e) {
     return (CRLevels){atomic_load(p)/100.f,atomic_load(p+1)/100.f,atomic_load(p+2)/100.f,atomic_load(p+3)/100.f};
 }
 void cr_scale_output(CREngine *e,float *left,float *right,int frames) {
-    if(e->limiter.enabled) {limiter_render(&e->limiter,e->outputLevel,left,right,frames);return;}
+    if(e->limiter.enabled) {limiter_render(&e->limiter,e->outputLevel,left,right,frames,atomic_load(&e->scope.active)==64 ? e->scope.taps+8 : NULL);return;}
     if(e->outputLevel==1) return;
     for(int i=0;i<frames;i++) {left[i]*=e->outputLevel;right[i]*=e->outputLevel;}
 }
@@ -379,7 +406,21 @@ static void recall(CREngine *e,int n) {
 static void recall_all(CREngine *e) {
     for(int n=0;n<=64;n++) if(e->automated[n]) recall(e,n);
 }
+static void sequence_hit(CREngine *e,int pad) {
+    trigger(e,pad,e->pads[pad],e->velocity[pad]);
+    e->sequenced[pad]=e->held[pad]!=0;
+    int gate=e->duration[e->pattern][pad];
+    e->remainingGate[pad]=gate ? gate : (e->sequenced[pad] ? 1 : 0);
+}
+static bool play_chance(CREngine *e,unsigned encoded) {
+    if(!encoded || encoded>=101) return true;
+    if(encoded==1) return false;
+    uint32_t x=e->random;
+    x^=x<<13;x^=x>>17;x^=x<<5;e->random=x;
+    return (uint64_t)x*100/((uint64_t)UINT32_MAX+1)<encoded-1;
+}
 static void step_on(CREngine *e) {
+    memset(e->rollAt,0,sizeof(e->rollAt));
     recall_all(e);
     atomic_store_explicit(&e->visibleStep,e->step,memory_order_relaxed);
     for(int i=0;i<CR_PADS;i++) if(e->remainingGate[i] && --e->remainingGate[i]==0) {
@@ -390,13 +431,21 @@ static void step_on(CREngine *e) {
         int beats=e->laneBeats[e->pattern][i];
         int local=beats ? e->step%(4*beats) : e->step;
         int spacing=e->spacing[e->pattern][i];
-        if(spacing>1) {if(local%spacing) continue;local/=spacing;}
-        if (!(e->rows[e->pattern][i][local/16] & (1u<<(local%16)))) continue;
-        trigger(e,i,e->pads[i],1);
-        e->sequenced[i]=e->held[i]!=0;
-        int gate=e->duration[e->pattern][i];
-        e->remainingGate[i]=gate ? gate : (e->sequenced[i] ? 1 : 0);
+        if(!spacing) spacing=1;
+        int index=local/spacing, offset=local%spacing;
+        if (!(e->rows[e->pattern][i][index/16] & (1u<<(index%16)))) continue;
+        CRStepDetail d=e->details[e->pattern][i][index];
+        if(!offset) e->admitted[i]=play_chance(e,d.chancePlusOne);
+        if(!e->admitted[i]) continue;
+        e->velocity[i]=(d.velocity ? d.velocity : 127)/127.f;
+        int repeats=d.repeats>=2 && d.repeats<=4 ? d.repeats : 1;
+        for(int r=0;r<repeats;r++) {
+            int phase=12*spacing*r/repeats-12*offset;
+            if(phase==0) sequence_hit(e,i);
+            else if(phase>0 && phase<12) e->rollAt[phase]|=UINT64_C(1)<<i;
+        }
     }
+    for(e->nextPhase=1;e->nextPhase<12 && !e->rollAt[e->nextPhase];e->nextPhase++) {}
 }
 static void consume(CREngine *e) {
     unsigned tail=atomic_load_explicit(&e->tail,memory_order_relaxed);
@@ -441,6 +490,8 @@ static void consume(CREngine *e) {
                 e->baseMix[c.index]=c.mix; recall(e,c.index);
                 break;
             }
+            case DETAILS:
+                memcpy(e->details[c.bank][c.index],c.details,sizeof(c.details));break;
             case LANE:
                 memcpy(e->rows[c.bank][c.index],c.pages,sizeof(c.pages));
                 e->laneBeats[c.bank][c.index]=(int)c.a;
@@ -463,11 +514,13 @@ static void consume(CREngine *e) {
             case OUTPUT_LEVEL:e->outputLevel=(float)c.a;break;
             case MIX: e->baseMix[64]=c.mix; recall(e,64); break;
             case CLOCK: {
+                if(e->pattern!=c.index) {memset(e->admitted,0,sizeof(e->admitted));e->nextPhase=12;}
                 double phase=e->position/step_length(e);
                 e->bpm=clampf(c.a,40,240); e->swing=clampf(c.b,0,.5); e->pattern=c.index; e->step %= 4*e->patternBeats[e->pattern];
                 e->position=phase*step_length(e); recall_all(e); break;
             }
             case TRANSPORT:
+                e->random=0x51f15e5du;memset(e->admitted,0,sizeof(e->admitted));
                 memset(e->remainingGate,0,sizeof(e->remainingGate));
                 e->playing=c.a!=0; e->step=0; e->position=0;
                 if (e->playing) step_on(e);
@@ -560,6 +613,7 @@ int cr_prepare_block(CREngine *e,int limit) {
     return remaining<limit ? remaining : limit;
 }
 void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
+    scope_begin(&e->scope);
     e->active=0;
     for (int n=0;n<CR_PADS;n++) {
         memset(e->bus[n][0],0,sizeof(float)*frames);
@@ -578,6 +632,10 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
         e->offset=f;
         if (e->playing && e->position>=step_length(e)) {
             e->position-=step_length(e); e->step=(e->step+1)%(4*e->patternBeats[e->pattern]); step_on(e);
+        }
+        if(e->playing && e->nextPhase<12 && e->position*12>=e->nextPhase*step_length(e)) {
+            for(uint64_t mask=e->rollAt[e->nextPhase];mask;mask &= mask-1) sequence_hit(e,__builtin_ctzll(mask));
+            do {e->nextPhase++;} while(e->nextPhase<12 && !e->rollAt[e->nextPhase]);
         }
         float pair[2]={0,0};
         for (int i=0;i<VOICES;i++) {
@@ -623,11 +681,12 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
     }
     if (e->playing) atomic_store_explicit(&e->nearest,(e->step+(e->position>=step_length(e)/2))%(4*e->patternBeats[e->pattern]),memory_order_relaxed);
 }
-static void process_rack(RackDSP *e,double bpm,float *left,float *right,int frames,bool master) {
+static void process_rack(RackDSP *e,double bpm,float *left,float *right,int frames,bool master,ScopeTap *scope) {
     int echoFrames=(int)(CR_RATE*30./bpm); // Eighth-note echo
     float levels=powf(2,15-11*e->mix.crush);
     float threshold=powf(10,(-6-24*e->mix.compression)/20.f);
     for (int f=0;f<frames;f++) {
+        float taps[8][2];
         float pair[2]={left[f],right[f]};
         float peak=fmaxf(fabsf(pair[0]),fabsf(pair[1]));
         e->detector+=(peak-e->detector)*(peak>e->detector?.005f:.00035f);
@@ -636,22 +695,31 @@ static void process_rack(RackDSP *e,double bpm,float *left,float *right,int fram
             gain=powf(threshold/e->detector,.75f*e->mix.compression);
         int read=(e->echoPos+ECHO-echoFrames)%ECHO;
         for (int ch=0;ch<2;ch++) {
+            if(scope) taps[0][ch]=pair[ch];
             float x=pair[ch]*gain;
+            if(scope) taps[1][ch]=x;
             if (e->mix.drive>0) x+=(tanhf(x*e->driveGain)*e->driveNorm-x)*e->mix.drive;
+            if(scope) taps[2][ch]=x;
             if (e->mix.crush>0) x=roundf(x*levels)/levels;
+            if(scope) taps[3][ch]=x;
             float hp=(x-(e->filterK+e->filterG)*e->s1[ch]-e->s2[ch])*e->filterA;
             float band=e->filterG*hp+e->s1[ch], low=e->filterG*band+e->s2[ch];
             e->s1[ch]=e->filterG*hp+band; e->s2[ch]=e->filterG*band+low;
             if (e->mix.cutoff<17999 || e->mix.resonance>0) x=low;
+            if(scope) taps[4][ch]=x;
             for(int i=0;i<6;i++) if(eq_setting(e->mix,i)) {
                 Bell b=e->bells[i]; double *z=e->z[i][ch], y=b.b0*x+z[0];
                 z[0]=b.b1*x-b.a1*y+z[1]; z[1]=b.b2*x-b.a2*y; x=(float)y;
             }
+            if(scope) taps[5][ch]=x;
             float wet=e->echo[ch][read]; e->echo[ch][e->echoPos]=x*e->mix.delay+wet*.38f;
             x+=wet;
+            if(scope) taps[6][ch]=x;
             x+=room(e,ch,x*e->mix.reverb)*.65f;
+            if(scope) taps[7][ch]=x;
             (ch?right:left)[f]=master?clampf(x,-1,1):x;
         }
+        if(scope) for(int i=0;i<8;i++) scope_sample(scope+i,taps[i][0],taps[i][1]);
         e->echoPos=(e->echoPos+1)%ECHO;
     }
 }
@@ -662,9 +730,14 @@ bool cr_shared_instrument_audible(const CREngine *e) {
         if (e->pads[n].midiNotePlusOne && !e->pads[n].isolated && audible(e,n) && e->pads[n].level>0) return true;
     return false;
 }
-uint64_t cr_active_buses(const CREngine *e) { return e->active | e->wet; }
+uint64_t cr_active_buses(const CREngine *e) {
+    int n=atomic_load(&e->scope.active);
+    return e->active | e->wet | (n>=0 && n<64 ? UINT64_C(1)<<n : 0);
+}
 void cr_strip_fx(CREngine *e,int n,int frames) {
-    if ((e->wet>>n)&1) process_rack(&e->strips[n],e->bpm,e->bus[n][0],e->bus[n][1],frames,false);
+    ScopeTap *scope=atomic_load(&e->scope.active)==n ? e->scope.taps : NULL;
+    if ((e->wet>>n)&1) process_rack(&e->strips[n],e->bpm,e->bus[n][0],e->bus[n][1],frames,false,scope);
+    else if(scope) scope_dry(scope,e->bus[n][0],e->bus[n][1],frames);
 }
 void cr_sum_strip(CREngine *e,int n,float *left,float *right,int frames) {
     if (!audible(e,n)) return;
@@ -684,7 +757,9 @@ void cr_sum_groups(CREngine *e,float *left,float *right,int frames) {
     for(uint64_t mask=e->activeGroups;mask;mask &= mask-1) {
         Submix *g=e->groups[__builtin_ctzll(mask)];
         float *l=g->channels[0],*r=g->channels[1];
-        if(g->wet) process_rack(&g->rack,e->bpm,l,r,frames,false);
+        ScopeTap *scope=atomic_load(&e->scope.active)==65+__builtin_ctzll(mask) ? e->scope.taps : NULL;
+        if(g->wet) process_rack(&g->rack,e->bpm,l,r,frames,false,scope);
+        else if(scope) scope_dry(scope,l,r,frames);
         if(!g->audible) continue;
         for(int i=0;i<frames;i++) {left[i]+=l[i]*g->gain;right[i]+=r[i]*g->gain;}
     }
@@ -714,7 +789,7 @@ static void render_blocks(CREngine *e,float *left,float *right,int frames,bool m
 }
 void cr_render_sources(CREngine *e,float *left,float *right,int frames) { render_blocks(e,left,right,frames,false); }
 void cr_process_master(CREngine *e,float *left,float *right,int frames) {
-    process_rack(&e->master,e->bpm,left,right,frames,!e->limiter.enabled);
+    process_rack(&e->master,e->bpm,left,right,frames,!e->limiter.enabled,atomic_load(&e->scope.active)==64 ? e->scope.taps : NULL);
 }
 void cr_render(CREngine *e,float *left,float *right,int frames) {
     render_blocks(e,left,right,frames,true);
