@@ -9,6 +9,8 @@ typedef struct { float *data; int frames; bool owned; } Clip;
 typedef struct {
     CRPad pad; double cursor, rate; float left, right, envelope;
     int number, age; bool active, releasing;
+    int outputFrames, hop, phase;
+    double pitch, grain, previousGrain;
 } Voice;
 typedef enum { SET_PAD, PAD_FX, ROW, LANE, PATTERN_LENGTH, MIX, CLOCK, TRANSPORT, HIT, RELEASE, AUDITION } Kind;
 typedef struct {
@@ -171,6 +173,18 @@ static void trigger(CREngine *e,int number,CRPad p,float velocity) {
     e->voices[slot]=(Voice){.pad=p,.number=number,.active=true,.envelope=1,
         .cursor=p.reverse?p.end-1:p.start,.rate=pow(2.,p.semitones/12.)*(p.reverse?-1:1),
         .left=gain*sqrtf(1-clampf(p.pan,0,1)),.right=gain*sqrtf(1+clampf(p.pan,-1,0))};
+    if (p.stretch) {
+        Voice *v=&e->voices[slot];
+        int length=p.end-p.start;
+        double duration=p.fitBeats>0 ? clampf(p.fitBeats,1,32)*60.*CR_RATE/e->bpm :
+            length*clampf(p.durationRatio>0?p.durationRatio:1,.25f,4);
+        v->outputFrames=(int)fmax(1,round(duration));
+        v->pitch=fabs(v->rate);
+        // At unity the original interpolation path is sample-exact.
+        if (v->outputFrames!=length || p.semitones!=0) {
+            v->hop=(int)fmax(1,fmin(512,floor((length-1)/(2*v->pitch))));
+        }
+    }
 }
 static double step_length(const CREngine *e) {
     return CR_RATE * 15. / e->bpm * (1 + (e->step % 2 ? -1 : 1) * e->swing);
@@ -263,6 +277,40 @@ static float room(RackDSP *e,int ch,float input) {
     }
     return sum;
 }
+// Overlap-add uses the same grain positions in both channels, including reverse playback.
+static double source_position(const Voice *v,double offset) {
+    double last=v->pad.end-v->pad.start-1;
+    offset=fmin(last,fmax(0,offset));
+    return v->pad.reverse ? v->pad.end-1-offset : v->pad.start+offset;
+}
+static float interp(const float *src,int end,double position,int ch) {
+    int i=(int)position, j=i+1<end?i+1:i;
+    return src[2*i+ch]+(float)(position-i)*(src[2*j+ch]-src[2*i+ch]);
+}
+static void next_grain(Voice *v,const float *src) {
+    int length=v->pad.end-v->pad.start;
+    v->previousGrain=v->grain+v->hop*v->pitch;
+    // Anchor to absolute output time so alignment adjustments never accumulate tempo drift.
+    int last=(int)fmax(0,length-1-(2*v->hop-1)*v->pitch);
+    int target=(int)fmin(last,(double)v->age*length/v->outputFrames);
+    int lo=target>96?target-96:0, hi=target+96<last?target+96:last;
+    double best=-2;
+    v->grain=target;
+    // Compare a short stereo window; bounded work and no allocation on the render thread.
+    for (int candidate=lo;candidate<=hi;candidate+=3) {
+        double dot=0, power=0;
+        for (int k=0;k<24;k++) {
+            double delta=(k*v->hop/24)*v->pitch;
+            int a=2*(int)source_position(v,v->previousGrain+delta);
+            int b=2*(int)source_position(v,candidate+delta);
+            dot+=src[a]*src[b]+src[a+1]*src[b+1];
+            power+=src[b]*src[b]+src[b+1]*src[b+1];
+        }
+        double score=dot/sqrt(power+1e-12)-1e-6*abs(candidate-target);
+        if (score>best) { best=score; v->grain=candidate; }
+    }
+    v->phase=0;
+}
 void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
     e->active=0;
     for (int n=0;n<CR_PADS;n++) {
@@ -282,13 +330,30 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
         float pair[2]={0,0};
         for (int i=0;i<VOICES;i++) {
             Voice *v=&e->voices[i]; if (!v->active) continue;
-            int at=(int)v->cursor, next=at+1<v->pad.end?at+1:at;
-            float frac=(float)(v->cursor-at);
             const float *src=e->clips[v->pad.clip].data;
-            double remaining=(v->rate>0?v->pad.end-v->cursor:v->cursor-v->pad.start+1)/fabs(v->rate);
+            double position=v->cursor, previous=position;
+            float blend=1;
+            double remaining;
+            if (v->hop) {
+                if (v->phase==v->hop) next_grain(v,src);
+                double delta=v->phase*v->pitch;
+                position=source_position(v,v->grain+delta);
+                if (v->age>=v->hop) {
+                    previous=source_position(v,v->previousGrain+delta);
+                    blend=(float)v->phase/v->hop;
+                }
+                remaining=v->outputFrames-v->age;
+                v->phase++;
+            } else {
+                remaining=(v->rate>0?v->pad.end-v->cursor:v->cursor-v->pad.start+1)/fabs(v->rate);
+            }
             float edge=fminf(1,fminf((v->age+1)/32.f,(float)remaining/32.f));
             for (int ch=0;ch<2;ch++) {
-                float sample=src[2*at+ch]+frac*(src[2*next+ch]-src[2*at+ch]);
+                float sample=interp(src,v->pad.end,position,ch);
+                if (blend<1) {
+                    float old=interp(src,v->pad.end,previous,ch);
+                    sample=old+(sample-old)*blend;
+                }
                 float value=sample*edge*v->envelope*(ch?v->right:v->left);
                 if (v->number<0) pair[ch]+=value;
                 else {
@@ -298,7 +363,8 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
             }
             v->cursor+=v->rate; v->age++;
             if (v->releasing) v->envelope*=.96f;
-            if (v->cursor<v->pad.start || v->cursor>=v->pad.end || v->envelope<.0001f) v->active=false;
+            bool finished=v->hop ? v->age>=v->outputFrames : (v->cursor<v->pad.start || v->cursor>=v->pad.end);
+            if (finished || v->envelope<.0001f) v->active=false;
         }
         left[f]=pair[0]; right[f]=pair[1];
         if (e->playing) e->position++;

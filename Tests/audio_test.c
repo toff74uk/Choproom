@@ -120,6 +120,31 @@ int main(void) {
     int onsets=0; for(int i=0;i<cr_midi_count(seq);i++) if(cr_midi_events(seq)[i].status==0x90) onsets++;
     assert(onsets==3); // beats 1, 4, and the start of the following five-beat cycle
     cr_destroy(seq);
+    // Frequency and duration are independent in Stretch, including a beat-synced reverse slice.
+    CREngine *stretch=cr_create(); assert(stretch);
+    int frames=22050;
+    for (int i=0;i<frames+80;i++) {
+        float x=(i>=40 && i<frames+40)? .4f*sinf(2*3.14159265f*440*(i-40)/CR_RATE) : .99f;
+        src[2*i]=x; src[2*i+1]=-x;
+    }
+    assert(cr_load(stretch,0,src,frames+80));
+    for (int test=0;test<4;test++) {
+        CRPad sample={.clip=0,.start=40,.end=frames+40,.level=1,.stretch=test!=3,
+                      .durationRatio=2,.semitones=test==1 || test==3 ? 12 : 0,
+                      .fitBeats=test==2 ? 3 : 0,.reverse=test==2};
+        int duration=test==3 ? frames/2 : test==2 ? 33075 : frames*2;
+        int hz=sample.semitones==12 ? 880 : 440;
+        cr_clock(stretch,240,0,0); cr_pad(stretch,0,sample); cr_hit(stretch,0,1);
+        cr_render(stretch,left,right,duration+128);
+        int crossings=0, first=duration/8,last=duration*7/8;
+        for (int i=first+1;i<last;i++) {
+            if (left[i-1]<=0 && left[i]>0) crossings++;
+            assert(fabsf(left[i]+right[i])<1e-5f && fabsf(left[i])<.41f);
+        }
+        assert(fabs((double)crossings*CR_RATE/(last-first)-hz)<hz*.025);
+        assert(energy(left,duration-128,duration)>0.1 && energy(left,duration,duration+128)==0);
+    }
+    cr_destroy(stretch);
     cr_destroy(m);
     cr_destroy(a); cr_destroy(b); cr_destroy(fx); cr_destroy(e);
     puts("Audio tests passed: stereo, slice limits, gate, reverse, tuning, swing, FX, render parity.");

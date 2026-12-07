@@ -193,7 +193,26 @@ struct PadSettings: View {
             Section(studio.padTitle(studio.pad)) {
                 ValueSlider(label:"Level",readout:"\(Int(p.level*100))%",value:bind(\.level),range:0...1)
                 if p.instrumentNote == nil { ValueSlider(label:"Pan",readout:p.pan == 0 ? "Centre" : String(format:"%+.0f",p.pan*100),value:bind(\.pan),range: -1...1) }
-                Stepper("Tune  \(p.semitones) st",value:bind(\.semitones),in: -24...24)
+                if p.instrumentNote == nil {
+                    Picker("Sample playback",selection:Binding(get:{p.playbackMode},set:{studio.editPad(\.sampleMode,$0)})) {
+                        Text("Stretch").tag(SampleMode.stretch)
+                        Text("Repitch").tag(SampleMode.repitch)
+                    }.pickerStyle(.segmented)
+                    if p.playbackMode == .stretch {
+                        Picker("Duration",selection:Binding(get:{p.fitBeats ?? 0},set:{studio.editPad(\.fitBeats,$0)})) {
+                            Text("Percentage").tag(0)
+                            ForEach(1...32,id:\.self) { Text("\($0) beats").tag($0) }
+                        }
+                        if (p.fitBeats ?? 0) == 0 {
+                            ValueSlider(label:"Sample length",readout:"\(p.stretchPercent ?? 100)%",
+                                value:Binding(get:{Double(p.stretchPercent ?? 100)},set:{studio.editPad(\.stretchPercent,Int($0.rounded()))}),range:25...400)
+                        }
+                    }
+                }
+                Stepper("Pitch  \(p.semitones) st",value:Binding(get:{p.semitones},set:{ newPitch in
+                    if p.sampleMode == nil { studio.editPad(\.sampleMode,p.playbackMode) }
+                    studio.editPad(\.semitones,newPitch)
+                }),in: -24...24)
                 Toggle("Mute",isOn:bind(\.mute))
                 if p.instrumentNote == nil {
                 Toggle("Reverse",isOn:bind(\.reverse)); Toggle("Hold to play",isOn:bind(\.gate))

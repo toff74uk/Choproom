@@ -60,6 +60,20 @@ import AudioToolbox
         loaded.suspend()
     }
 
+    func testSampleStretchDefaultsAndLegacyTuning() throws {
+        XCTAssertEqual(Pad().playbackMode,.stretch)
+        var data = try JSONSerialization.jsonObject(with:JSONEncoder().encode(Pad())) as! [String:Any]
+        data.removeValue(forKey:"sampleMode")
+        data["semitones"] = 12
+        let old = try JSONDecoder().decode(Pad.self,from:JSONSerialization.data(withJSONObject:data))
+        XCTAssertEqual(old.playbackMode,.repitch)
+        var edited = old
+        edited.sampleMode = .stretch; edited.stretchPercent = 150; edited.fitBeats = 3
+        let saved = try JSONDecoder().decode(Pad.self,from:JSONEncoder().encode(edited))
+        XCTAssertEqual(saved.playbackMode,.stretch); XCTAssertEqual(saved.fitBeats,3)
+        XCTAssertEqual(saved.stretchPercent,150); XCTAssertEqual(saved.semitones,12)
+    }
+
     func testDemoEditBounceAndRestore() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
