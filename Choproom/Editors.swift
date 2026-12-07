@@ -176,6 +176,10 @@ struct PadSettings: View {
     var body: some View {
         let p = studio.session.pads[studio.pad]
         Form {
+            Section("Pad name") {
+                TextField("Use sample or note name",text:Binding(get:{p.customName ?? ""},set:{studio.renamePad(studio.pad,$0)}))
+                if p.customName != nil {Button("Use original name") {studio.renamePad(studio.pad,"")}}
+            }
             Section(studio.padTitle(studio.pad)) {
                 ValueSlider(label:"Level",readout:"\(Int(p.level*100))%",value:bind(\.level),range:0...1)
                 if p.instrumentNote == nil { ValueSlider(label:"Pan",readout:p.pan == 0 ? "Centre" : String(format:"%+.0f",p.pan*100),value:bind(\.pan),range: -1...1) }
@@ -683,10 +687,14 @@ private struct PerformanceTile:View {
     let c:PerformanceControl
     @State private var start:Double?
     var body:some View {
-        let value=studio.performanceValue(c),t=c.parameter.normalised(value)
+        let value=studio.performanceValue(c),t=c.fraction(value)
         let active=studio.heldControls.contains {$0.id==c.id}
         VStack(spacing:5) {
-            if c.hold==nil {
+            if c.hold==nil && c.fader==true {
+                Slider(value:Binding(get:{c.fraction(studio.performanceValue(c))},set:{studio.turn(c,c.mapped($0))}),in:0...1)
+                    .padding(.horizontal,10).tint(Paint.mint).accessibilityLabel(c.name)
+                Text(c.parameter.display(value)).font(.caption.monospacedDigit())
+            } else if c.hold==nil {
                 ZStack {
                     Circle().trim(from:0,to:0.75).stroke(Paint.raised,style:StrokeStyle(lineWidth:6,lineCap:.round))
                     Circle().trim(from:0,to:0.75*max(0,min(1,t))).stroke(Paint.mint,style:StrokeStyle(lineWidth:6,lineCap:.round))
@@ -703,15 +711,15 @@ private struct PerformanceTile:View {
         .overlay {
             if c.hold != nil {
                 PadTouch(label:c.name+", hold switch",press:{studio.hold(c)},release:{studio.lift(c)})
-            } else {
+            } else if c.fader != true {
                 Color.clear.contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance:0).onChanged {g in
                         if start==nil {start=t}
-                        studio.turn(c,c.parameter.fromNormalised((start ?? t)-g.translation.height/140))
+                        studio.turn(c,c.mapped((start ?? t)-g.translation.height/140))
                     }.onEnded {_ in start=nil})
                     .accessibilityElement().accessibilityLabel(c.name).accessibilityValue(c.parameter.display(value))
                     .accessibilityAdjustableAction { direction in
-                        studio.turn(c,c.parameter.fromNormalised(t+(direction == .increment ? 0.025 : -0.025)))
+                        studio.turn(c,c.mapped(t+(direction == .increment ? 0.025 : -0.025)))
                     }
             }
         }
@@ -721,13 +729,27 @@ private struct PerformanceTile:View {
 private struct PerformanceAssignment:View {
     @ObservedObject var studio:Studio
     @State var c:PerformanceControl
+    private func limitRow(_ lower:Bool) -> some View {
+        let current=lower ? c.limits.lowerBound : c.limits.upperBound
+        let label=lower ? "Minimum" : "Maximum"
+        func assign(_ value:Double) {
+            if lower {c.minimum=min(c.limits.upperBound,value)} else {c.maximum=max(c.limits.lowerBound,value)}
+        }
+        return VStack(alignment:.leading) {
+            ValueSlider(label:label,readout:c.parameter.display(current),
+                value:Binding(get:{c.parameter.normalised(current)},set:{assign(c.parameter.fromNormalised($0))}),range:0...1)
+            Button("Use current mix as "+label.lowercased()) {assign(studio.performanceValue(c))}
+        }
+    }
     @Environment(\.dismiss) private var dismiss
     var body:some View {
         NavigationStack {
             Form {
                 TextField("Name",text:$c.name)
-                Picker("Control type",selection:Binding(get:{c.hold != nil},set:{c.hold=$0 ? c.parameter.fromNormalised(0.75) : nil})) {
-                    Text("Knob").tag(false);Text("Momentary switch").tag(true)
+                Picker("Control type",selection:Binding(get:{c.hold != nil ? 2 : (c.fader==true ? 1 : 0)},set:{ kind in
+                    c.fader=kind==1; c.hold=kind==2 ? c.mapped(0.75) : nil
+                })) {
+                    Text("Knob").tag(0);Text("Fader").tag(1);Text("Momentary switch").tag(2)
                 }
                 Picker("Channel",selection:$c.target) {
                     Text("Master").tag(64)
@@ -741,10 +763,17 @@ private struct PerformanceAssignment:View {
                 }
                 Picker("Parameter",selection:$c.parameter) {
                     ForEach(AutoControl.allCases.filter {c.target<64 || $0.rawValue>=2},id:\.self) {p in Text(p.title).tag(p)}
-                }.onChange(of:c.parameter) {_,p in if c.hold != nil {c.hold=p.fromNormalised(0.75)}}
+                }.onChange(of:c.parameter) {_,p in
+                    c.minimum=nil;c.maximum=nil
+                    if c.hold != nil {c.hold=p.fromNormalised(0.75)}
+                }
+                Section("Performance range") {
+                    limitRow(true);limitRow(false)
+                    Button("Reset full range") {c.minimum=nil;c.maximum=nil}
+                }
                 if let v=c.hold {
-                    ValueSlider(label:"Value while held",readout:c.parameter.display(v),
-                        value:Binding(get:{c.parameter.normalised(v)},set:{c.hold=c.parameter.fromNormalised($0)}),range:0...1)
+                    ValueSlider(label:"Value while held",readout:c.parameter.display(c.clamp(v)),
+                        value:Binding(get:{c.fraction(v)},set:{c.hold=c.mapped($0)}),range:0...1)
                 }
                 if studio.controls.contains(where:{$0.id==c.id}) {
                     Button("Remove control",role:.destructive) {studio.saveControls(studio.controls.filter {$0.id != c.id});dismiss()}
@@ -753,6 +782,7 @@ private struct PerformanceAssignment:View {
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) {Button("Cancel") {dismiss()}}
                 ToolbarItem(placement:.confirmationAction) {Button("Save") {
+                    if let v=c.hold {c.hold=c.clamp(v)}
                     var items=studio.controls
                     if let i=items.firstIndex(where:{$0.id==c.id}) {items[i]=c} else {items.append(c)}
                     studio.saveControls(items);dismiss()

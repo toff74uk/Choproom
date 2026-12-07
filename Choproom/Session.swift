@@ -36,6 +36,7 @@ struct Sample: Codable, Identifiable {
 enum SampleMode: String, Codable { case stretch, repitch }
 
 struct Pad: Codable {
+    var customName:String?
     var instrumentNote: Int?
     var sample: UUID?
     var slice = 0
@@ -226,11 +227,11 @@ enum PerformanceTemplate:String,CaseIterable {
         switch self {
         case .house: return [
             .init("Filter sweep",.cutoff),.init("Resonance",.resonance),
-            .init("Glue",.compression),.init("Drive",.drive),
+            .init("Stab level",.volume,target:10,fader:true,minimum:0.12,maximum:0.7),.init("Glue",.compression),.init("Drive",.drive),
             .init("Echo throw",.delay,hold:0.82),.init("Bass cut",.low,hold: -12)]
         case .hipHop: return [
             .init("Dust",.crush),.init("Warmth",.drive),
-            .init("Low end",.low),.init("Room",.reverb),
+            .init("Kick level",.volume,target:0,fader:true,minimum:0.2,maximum:0.85),.init("Low end",.low),.init("Room",.reverb),
             .init("Underwater",.cutoff,hold:520),.init("Snare echo",.delay,target:1,hold:0.86)]
         case .custom:return []
         }
@@ -242,8 +243,26 @@ struct PerformanceControl:Codable,Identifiable {
     var target:Int
     var parameter:AutoControl
     var hold:Double?
-    init(_ name:String,_ parameter:AutoControl,target:Int=64,hold:Double?=nil) {
-        self.name=name;self.parameter=parameter;self.target=target;self.hold=hold
+    var fader:Bool?
+    var minimum:Double?
+    var maximum:Double?
+    var limits:ClosedRange<Double> {
+        let full=parameter.range
+        let lo=max(full.lowerBound,min(full.upperBound,minimum ?? full.lowerBound))
+        let hi=max(lo,min(full.upperBound,maximum ?? full.upperBound))
+        return lo...hi
+    }
+    func clamp(_ value:Double) -> Double {max(limits.lowerBound,min(limits.upperBound,value))}
+    func fraction(_ value:Double) -> Double {
+        let low=parameter.normalised(limits.lowerBound),high=parameter.normalised(limits.upperBound)
+        return high>low ? (parameter.normalised(clamp(value))-low)/(high-low) : 0
+    }
+    func mapped(_ position:Double) -> Double {
+        let low=parameter.normalised(limits.lowerBound),high=parameter.normalised(limits.upperBound)
+        return clamp(parameter.fromNormalised(low+max(0,min(1,position))*(high-low)))
+    }
+    init(_ name:String,_ parameter:AutoControl,target:Int=64,hold:Double?=nil,fader:Bool=false,minimum:Double?=nil,maximum:Double?=nil) {
+        self.name=name;self.parameter=parameter;self.target=target;self.hold=hold;self.fader=fader;self.minimum=minimum;self.maximum=maximum
     }
 }
 extension AutoControl {

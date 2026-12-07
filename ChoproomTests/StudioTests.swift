@@ -75,9 +75,15 @@ import AudioToolbox
         XCTAssertTrue(studio.session.patterns[studio.pattern][0].on(6))
         var knob=PerformanceControl("Hat pan",.pan,target:2)
         studio.selectSheet(.custom);studio.saveControls([knob]);studio.turn(knob,0.4)
-        knob.hold = -1;studio.saveControls([knob]);studio.hold(knob);studio.suspend()
+        knob.minimum = -0.3;knob.maximum = 0.5;knob.fader=true
+        studio.turn(knob,1);XCTAssertEqual(studio.session.pads[2].pan,0.5)
+        studio.turn(knob,-1);XCTAssertEqual(studio.session.pads[2].pan,-0.3)
+        studio.turn(knob,0.4);studio.renamePad(2,"Tin hats")
+        knob.hold = -1;studio.saveControls([knob]);studio.hold(knob)
+        XCTAssertEqual(studio.performanceValue(knob),-0.3);studio.suspend()
         let restored=Studio(folder:root);await restored.open()
         XCTAssertEqual(restored.sheetType,.custom);XCTAssertEqual(restored.controls.first?.name,"Hat pan")
+        XCTAssertEqual(restored.padTitle(2),"Tin hats");XCTAssertEqual(restored.controls.first?.maximum,0.5)
         XCTAssertEqual(restored.session.pads[2].pan,0.4);XCTAssertTrue(restored.heldControls.isEmpty)
         restored.suspend()
     }

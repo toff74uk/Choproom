@@ -188,9 +188,15 @@ import SwiftUI
     func selectBank(_ b: Int) { pad = b * 16 + pad % 16 }
     func padTitle(_ n: Int) -> String {
         let p = session.pads[n]
+        if let name=p.customName?.trimmingCharacters(in:.whitespacesAndNewlines),!name.isEmpty {return name}
         if let note = p.instrumentNote { return Self.noteName(note + p.semitones) }
         guard let s = session.samples.first(where: { $0.id == p.sample }) else { return "Empty" }
         return s.count == 1 ? s.name : s.title(p.slice)
+    }
+    func renamePad(_ n:Int,_ name:String) {
+        guard session.pads.indices.contains(n) else {return}
+        session.pads[n].customName=name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? nil : name
+        changed()
     }
     func startAudio() -> Bool {
         do { try sound.start(); return true } catch { message = error.localizedDescription; return false }
@@ -267,7 +273,7 @@ import SwiftUI
         session.performanceSheets?[key]=items;changed()
     }
     func performanceValue(_ c:PerformanceControl) -> Double {
-        if let held=heldControls.last(where:{$0.target==c.target && $0.parameter==c.parameter}),let value=held.hold {return value}
+        if let held=heldControls.last(where:{$0.target==c.target && $0.parameter==c.parameter}),let value=held.hold {return held.clamp(value)}
         let pad=session.pads.indices.contains(c.target) ? session.pads[c.target] : nil
         let rack=c.target==64 ? session.rack : pad?.fx ?? Rack()
         let step=head
@@ -276,7 +282,8 @@ import SwiftUI
            let value=lane.points[key] {return value}
         return c.parameter.value(pad,rack)
     }
-    func turn(_ c:PerformanceControl,_ value:Double) {
+    func turn(_ c:PerformanceControl,_ proposed:Double) {
+        let value=c.clamp(proposed)
         guard (0...64).contains(c.target) else {return}
         if c.parameter == .volume || c.parameter == .pan {
             guard c.target<64 else {return}
@@ -292,7 +299,8 @@ import SwiftUI
     }
     private var holdOrigins:[UUID:Double]=[:]
     func hold(_ c:PerformanceControl) {
-        guard let value=c.hold,!heldControls.contains(where:{$0.id==c.id}) else {return}
+        guard let requested=c.hold,!heldControls.contains(where:{$0.id==c.id}) else {return}
+        let value=c.clamp(requested)
         holdOrigins[c.id]=performanceValue(c);heldControls.append(c)
         cr_perform(sound.core,Int32(c.target),Int32(c.parameter.rawValue),Float(value))
         if writeAutomation,playing,head>=0 {point(c.target,c.parameter,head,value)}
@@ -306,7 +314,7 @@ import SwiftUI
             if let next=heldControls.dropFirst(i).first(where:{$0.target==c.target && $0.parameter==c.parameter}) {holdOrigins[next.id]=was}
             return
         }
-        let next=heldControls.last(where:{$0.target==c.target && $0.parameter==c.parameter})?.hold
+        let next=heldControls.last(where:{$0.target==c.target && $0.parameter==c.parameter}).flatMap { held in held.hold.map {held.clamp($0)} }
         cr_perform(sound.core,Int32(c.target),Int32(c.parameter.rawValue),Float(next ?? .nan))
         if writeAutomation,playing,let v=next ?? was,head>=0 {point(c.target,c.parameter,head,v)}
     }
@@ -342,9 +350,13 @@ import SwiftUI
             ]
             for (i,steps) in hits {for step in steps {session.patterns[b][bank*16+i].set(step,on:true)}}
             SoundEngine.configure(sound.core,project:session,pattern:b)
-            if type == .hipHop,bank != 0,var sheet=session.performanceSheets?[type.rawValue],
-               let i=sheet.firstIndex(where:{$0.name=="Snare echo" && $0.target==1}) {
-                sheet[i].target=bank*16+1;saveControls(sheet)
+            if bank != 0,var sheet=session.performanceSheets?[type.rawValue] {
+                for preset in type.controls where preset.target<16 {
+                    if let i=sheet.firstIndex(where:{$0.name==preset.name && $0.target==preset.target && $0.parameter==preset.parameter}) {
+                        sheet[i].target=bank*16+preset.target
+                    }
+                }
+                saveControls(sheet)
             }
             changed();flush()
         } catch {message=error.localizedDescription}
