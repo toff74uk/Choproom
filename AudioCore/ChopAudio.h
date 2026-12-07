@@ -7,10 +7,10 @@ enum { CR_RATE = 44100, CR_PADS = 64, CR_CLIPS = 32, CR_PATTERNS = 4, CR_BLOCK =
 typedef struct CREngine CREngine;
 typedef struct {
     int32_t clip, start, end, semitones, choke, midiNotePlusOne;
-    float level, pan, groupAttenuation;
+    float level, pan;
     bool reverse, gate, muted, solo, isolated, stretch;
     float durationRatio;
-    int32_t fitBeats;
+    int32_t fitBeats, busPlusOne;
 } CRPad;
 typedef struct {
     float cutoff, resonance, drive, crush, compression, delay, reverb;
@@ -52,9 +52,12 @@ typedef struct { int32_t offset, pad; uint8_t status, note, velocity; } CRMidiEv
 // Begin one block (up to CR_BLOCK), process active pad buses, then sum them.
 void cr_begin_block(CREngine *e, float *left, float *right, int frames);
 float *cr_pad_buffer(CREngine *e, int pad, int channel);
+bool cr_pad_isolated(const CREngine *e,int pad);
 bool cr_shared_instrument_audible(const CREngine *e);
 uint64_t cr_active_buses(const CREngine *e);
 void cr_strip_fx(CREngine *e, int pad, int frames);
+bool cr_group(CREngine *e,int slot,bool enabled,bool audible,float gain,CRMix fx,bool reset);
+void cr_sum_groups(CREngine *e,float *left,float *right,int frames);
 void cr_sum_strip(CREngine *e, int pad, float *left, float *right, int frames);
 void cr_render_sources(CREngine *e, float *left, float *right, int frames);
 void cr_process_master(CREngine *e, float *left, float *right, int frames);

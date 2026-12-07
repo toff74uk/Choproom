@@ -44,7 +44,13 @@ import AudioToolbox
         let studio=Studio(folder:root); await studio.open()
         let sample=try XCTUnwrap(studio.sample)
         studio.move(0,to:5);studio.move(sample.count,to:sample.frames-8)
-        studio.setGroup(MixerGroup(name:"Drums",members:[0,1],volume:0.6,mute:false,solo:true))
+        var drums=MixerGroup(name:"Drums",members:[])
+        let emptySaved=await studio.commitBus(drums);XCTAssertTrue(emptySaved)
+        var fx=Rack();fx.drive=0.5
+        drums.members=[0,1];drums.fx=fx;drums.volume=0.6;drums.solo=true
+        let saved=await studio.commitBus(drums);XCTAssertTrue(saved)
+        let disk=try JSONDecoder().decode(Session.self,from:Data(contentsOf:root.appendingPathComponent("session.json")))
+        XCTAssertEqual(disk.group(0)?.fx?.drive,0.5);XCTAssertEqual(disk.group(1)?.id,drums.id)
         XCTAssertFalse(studio.session.audible(2))
         XCTAssertEqual(studio.session.pads[0].level,0.56,accuracy:0.0001)
         studio.point(0,.pan,2,-0.5);studio.point(64,.high,16,6)

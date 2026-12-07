@@ -362,15 +362,35 @@ import SwiftUI
         } catch {message=error.localizedDescription}
     }
     @Published var writeAutomation=false
+    func commitBus(_ g:MixerGroup) async -> Bool {
+        guard (session.groups?.count ?? 0) < 64 || session.groups?.contains(where:{$0.id==g.id})==true else {
+            message="All 64 bus channels are in use.";return false
+        }
+        for n in g.members.sorted() where session.pads[n].instrumentNote != nil && sound.chain.padInstruments[n]==nil {
+            await prepareInstrumentStrip(n)
+            guard sound.chain.padInstruments[n] != nil else {return false}
+        }
+        setGroup(g);flush();return !dirty
+    }
     func setGroup(_ group:MixerGroup, remove:Bool=false) {
         var groups=session.groups ?? []
-        let old=groups.first { $0.id==group.id }
+        let old=session.groups ?? []
         if remove {groups.removeAll { $0.id==group.id }} else {
             for i in groups.indices where groups[i].id != group.id {groups[i].members.subtract(group.members)}
             if let i=groups.firstIndex(where:{$0.id==group.id}) {groups[i]=group} else {groups.append(group)}
         }
+        guard groups.count<=64 else {message="All 64 bus channels are in use.";return}
         session.groups=groups
-        for n in (old?.members ?? []).union(group.members) {syncPad(n)}
+        for (slot,g) in groups.enumerated() {
+            let reset=slot>=old.count || old[slot].id != g.id
+            SoundEngine.syncGroup(sound.core,slot:slot,group:g,project:session,reset:reset)
+        }
+        if old.count>groups.count {
+            for slot in groups.count..<old.count {cr_group(sound.core,Int32(slot),false,false,0,Rack().native,false)}
+        }
+        if old.map(\.id) != groups.map(\.id) || old.first(where:{$0.id==group.id})?.members != group.members || old.first(where:{$0.id==group.id})?.mute != group.mute || old.first(where:{$0.id==group.id})?.solo != group.solo {
+            for n in session.pads.indices {syncPad(n)}
+        }
         changed()
     }
     func displayRack(_ base:Rack,target:Int) -> Rack {
@@ -406,7 +426,11 @@ import SwiftUI
         let old=session.pads[n]
         session.pads[n][keyPath:key] = value
         capture(n,old,session.pads[n],Rack(),Rack())
-        syncPad(n); changed()
+        syncPad(n)
+        if old.solo != session.pads[n].solo {
+            for (slot,g) in (session.groups ?? []).enumerated() {SoundEngine.syncGroup(sound.core,slot:slot,group:g,project:session,reset:false)}
+        }
+        changed()
     }
     func setPadRack(_ n: Int, _ rack: Rack) {
         capture(n,nil,nil,session.pads[n].fx ?? Rack(),rack)
@@ -591,7 +615,7 @@ import SwiftUI
         defer { busy = wasBusy }
         var units = sound.chain.padInstruments
         do {
-            for n in (bank*16)..<(bank*16+16) where units[n] == nil && (session.pads[n].fx != nil || session.pads[n].insert != nil) {
+            for n in (bank*16)..<(bank*16+16) where units[n] == nil && (session.pads[n].fx != nil || session.pads[n].insert != nil || session.group(n) != nil) {
                 guard let source = sound.chain.instrument else { throw StudioError("Load an instrument first.") }
                 units[n] = try await HostedUnit.open(try source.snapshot(),in:.instrument)
             }

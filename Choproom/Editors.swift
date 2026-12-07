@@ -236,7 +236,10 @@ struct PadMixer: View {
                 VStack(alignment:.leading,spacing:4) {
                     HStack {
                         Text(padName(n)).font(.caption.monospaced().bold()).foregroundStyle(Paint.banks[studio.bank])
-                        Text(studio.padTitle(n)).font(.headline).lineLimit(1)
+                        VStack(alignment:.leading) {
+                            Text(studio.padTitle(n)).font(.headline).lineLimit(1)
+                            Text("→ "+(studio.session.group(n)?.name ?? "Master")).font(.caption2).foregroundStyle(.secondary)
+                        }
                         Spacer()
                         Button("FX") { editing = MixerSelection(id:n) }
                             .buttonStyle(.bordered).accessibilityLabel("Effects for " + padName(n))
@@ -297,14 +300,18 @@ private enum RackEffect: String, CaseIterable {
 struct EffectsView: View {
     @ObservedObject var studio: Studio
     var pad: Int? = nil
+    var busID: UUID? = nil
+    private var bus:MixerGroup? {studio.session.groups?.first {$0.id==busID}}
     @State private var plugins = false
-    private var rack: Rack { pad.map { studio.session.pads[$0].fx ?? Rack() } ?? studio.session.rack }
+    private var rack: Rack { if busID != nil {return bus?.fx ?? Rack()}
+        return pad.map { studio.session.pads[$0].fx ?? Rack() } ?? studio.session.rack }
     private var insert: PluginState? {
+        if busID != nil {return nil}
         if let pad { return studio.session.pads[pad].insert }
         return studio.session.insert
     }
     private func setRack(_ updated: Rack) {
-        if let pad { studio.setPadRack(pad,updated) } else { studio.setMasterRack(updated) }
+        if var group=bus {group.fx=updated;studio.setGroup(group)} else if let pad { studio.setPadRack(pad,updated) } else { studio.setMasterRack(updated) }
     }
     private func change(_ key: WritableKeyPath<Rack,Double>, _ value: Double) {
         var next = rack; next[keyPath:key] = value; setRack(next)
@@ -319,8 +326,8 @@ struct EffectsView: View {
     }
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text(pad == nil ? "Mastering" : "Pad FX").font(.title2.bold())
-            Toggle("Write automation",isOn:$studio.writeAutomation)
+            Text(busID != nil ? "Bus FX" : (pad == nil ? "Mastering" : "Pad FX")).font(.title2.bold())
+            if busID==nil {Toggle("Write automation",isOn:$studio.writeAutomation)}
             if let pad, studio.session.pads[pad].instrumentNote != nil && studio.sound.chain.padInstruments[pad] == nil {
                 Button("Enable instrument channel") { Task { await studio.prepareInstrumentStrip(pad) } }
             } else {
@@ -328,7 +335,7 @@ struct EffectsView: View {
                     ForEach(RackEffect.allCases.filter { !$0.active(rack) },id:\.self) { effect in
                         Button(effect.rawValue) { enable(effect,true) }
                     }
-                    Button("AUv3 effect…") { plugins = true }
+                    if busID==nil {Button("AUv3 effect…") { plugins = true }}
                 } label: { Label("Add FX",systemImage:"plus.circle.fill") }.buttonStyle(.bordered)
                 ForEach(RackEffect.allCases.filter { $0.active(rack) },id:\.self) { effect in
                     VStack(alignment:.leading) {
@@ -340,7 +347,7 @@ struct EffectsView: View {
                             }.accessibilityLabel("Remove " + effect.rawValue)
                         }
                         TimelineView(.animation(minimumInterval:0.08,paused:!studio.playing || studio.session.automation?.isEmpty != false)) { _ in
-                            RackPlot(effect:effect,rack:studio.displayRack(rack,target:pad ?? 64),bpm:studio.session.tempo)
+                            RackPlot(effect:effect,rack:busID != nil ? rack : studio.displayRack(rack,target:pad ?? 64),bpm:studio.session.tempo)
                         }
                         if effect == .graphic {
                             ForEach(0..<4,id:\.self) { i in
@@ -574,22 +581,29 @@ private struct AutomationEditor: View {
 private struct GroupMixer: View {
     @ObservedObject var studio:Studio
     @State private var edit:MixerGroup?
+    @State private var fx:MixerGroup?
     var body: some View {
         VStack(alignment:.leading) {
-            Button("Group pads…",systemImage:"square.stack.3d.up") { edit=MixerGroup(name:"",members:[]) }
+            Button("Create bus",systemImage:"square.stack.3d.up") { edit=MixerGroup(name:"Bus "+String((studio.session.groups?.count ?? 0)+1),members:[]) }
             ForEach(studio.session.groups ?? []) { group in
-                DisclosureGroup(group.name+" · "+String(group.members.count)+" pads") {
+                DisclosureGroup(group.name+" → Master · "+String(group.members.count)+" pads") {
                     ValueSlider(label:"Group volume",readout:AutoControl.volume.display(group.volume),
                         value:Binding(get:{group.volume},set:{ var g=group;g.volume=$0;studio.setGroup(g) }),range:0...1)
                     HStack {
                         Button(group.mute ? "Unmute" : "Mute") {var g=group;g.mute.toggle();studio.setGroup(g)}
                         Button(group.solo ? "Unsolo" : "Solo") {var g=group;g.solo.toggle();studio.setGroup(g)}
-                        Spacer();Button("Edit pads") {edit=group}
+                        Button("Bus FX") {fx=group};Spacer();Button("Edit pads") {edit=group}
                     }.buttonStyle(.bordered)
                 }
             }
         }.sheet(item:$edit) { group in
             GroupEditor(studio:studio,group:group)
+        }.sheet(item:$fx) {g in
+            NavigationStack {
+                ScrollView {EffectsView(studio:studio,busID:g.id).padding()}
+                    .navigationTitle(g.name+" → Master").navigationBarTitleDisplayMode(.inline)
+                    .toolbar {Button("Done") {studio.flush();fx=nil}}
+            }
         }
     }
 }
@@ -597,28 +611,45 @@ private struct GroupMixer: View {
 private struct GroupEditor:View {
     @ObservedObject var studio:Studio
     @State var group:MixerGroup
+    @State private var saving=false
+    @State private var error:String?
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
             Form {
-                TextField("Group name",text:$group.name)
+                Section("Bus name") {
+                    TextField("Bus name",text:$group.name)
+                    HStack {ForEach(["Drums","Instruments","FX"],id:\.self) {name in
+                        Button(name) {group.name=name}.buttonStyle(.bordered)
+                    }}
+                }
+                Text("Output → Master · "+String(group.members.count)+" pads selected").font(.subheadline)
                 ForEach(0..<4,id:\.self) { bank in
                     DisclosureGroup("Bank "+bankLetters[bank]) {
                         ForEach(bank*16..<bank*16+16,id:\.self) { n in
                             Toggle(padName(n)+" · "+studio.padTitle(n),isOn:Binding(get:{group.members.contains(n)},set:{ on in
                                 if on {group.members.insert(n)} else {group.members.remove(n)}
-                            })).disabled(studio.session.pads[n].instrumentNote != nil && !studio.session.pads[n].hasInstrumentStrip)
+                            }))
                         }
                     }
                 }
                 if studio.session.groups?.contains(where:{$0.id==group.id})==true {
-                    Button("Ungroup pads") {studio.setGroup(group,remove:true);dismiss()}
+                    Button("Remove bus and route pads to Master") {studio.setGroup(group,remove:true);studio.flush();dismiss()}
                 }
-            }.navigationTitle("Group pads").navigationBarTitleDisplayMode(.inline)
+            }.navigationTitle("Mixer bus").navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(saving)
+            .alert("Mixer bus",isPresented:Binding(get:{error != nil},set:{if !$0 {error=nil}})) {Button("OK") {error=nil}} message:{Text(error ?? "")}
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) {Button("Cancel") {dismiss()}}
                 ToolbarItem(placement:.confirmationAction) {
-                    Button("Save") {studio.setGroup(group);dismiss()}.disabled(group.members.isEmpty || group.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    Button(saving ? "Saving…" : "Save") {
+                        saving=true
+                        Task {
+                            group.name=group.name.trimmingCharacters(in:.whitespacesAndNewlines)
+                            if await studio.commitBus(group) {dismiss()} else {error=studio.message ?? "The bus could not be saved.";studio.message=nil}
+                            saving=false
+                        }
+                    }.disabled(saving || group.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
             }
         }

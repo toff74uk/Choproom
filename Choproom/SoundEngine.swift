@@ -62,7 +62,7 @@ final class SoundEngine {
         p.pan=Float(pad.pan)
         if let number, let group=project.group(number) {
             p.muted = p.muted || group.mute; p.solo = p.solo || group.solo
-            p.groupAttenuation=Float(1-group.volume)
+            p.busPlusOne=Int32((project.groups?.firstIndex(where:{$0.id==group.id}) ?? -1)+1)
         }
         if let note = pad.instrumentNote { p.midiNotePlusOne = Int32(max(0,min(127,note))+1); return p }
         guard let i = project.samples.firstIndex(where: { $0.id == pad.sample }),
@@ -79,7 +79,15 @@ final class SoundEngine {
         p.reverse = pad.reverse; p.gate = pad.gate
         return p
     }
+    @discardableResult static func syncGroup(_ target:OpaquePointer,slot:Int,group:MixerGroup,project:Session,reset:Bool) -> Bool {
+        let soloed=project.pads.contains {$0.solo==true} || (project.groups ?? []).contains {$0.solo && !$0.members.isEmpty}
+        let audible = !group.mute && (!soloed || group.solo || group.members.contains {project.pads[$0].solo==true})
+        return cr_group(target,Int32(slot),true,audible,Float(group.volume),(group.fx ?? Rack()).native,reset)
+    }
     static func configure(_ target: OpaquePointer, project: Session, pattern: Int) {
+        for (slot,group) in (project.groups ?? []).enumerated() {
+            syncGroup(target,slot:slot,group:group,project:project,reset:false)
+        }
         for b in project.patterns.indices { cr_pattern_beats(target,Int32(b),Int32(project.beats(b))) }
         for n in project.pads.indices {
             cr_pad(target, Int32(n), native(project.pads[n], in: project, number:n))

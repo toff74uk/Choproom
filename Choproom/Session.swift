@@ -134,7 +134,13 @@ struct Session: Codable {
     }
 
     func validated() throws -> Self {
-        for group in groups ?? [] {
+        let mixerGroups=groups ?? []
+        guard mixerGroups.count<=64, Set(mixerGroups.map(\.id)).count==mixerGroups.count else {throw StudioError("Invalid mixer bus list.")}
+        for sheet in (performanceSheets ?? [:]).values {
+            guard sheet.allSatisfy({(0...64).contains($0.target) && ($0.target<64 || $0.parameter.rawValue>=2)})
+            else {throw StudioError("A performance control has an invalid destination.")}
+        }
+        for group in mixerGroups {
             guard group.members.allSatisfy({(0..<64).contains($0)}), (0...1).contains(group.volume)
             else {throw StudioError("This mixer group contains an invalid pad or volume.")}
         }
@@ -215,6 +221,7 @@ struct MixerGroup: Codable,Identifiable {
     var id=UUID()
     var name:String
     var members:Set<Int>
+    var fx:Rack?
     var volume=1.0
     var mute=false
     var solo=false
