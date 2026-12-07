@@ -95,6 +95,7 @@ final class SoundEngine {
             for b in project.patterns.indices { project.patterns[b][n].sync(target,pattern:b,pad:n) }
         }
         for lane in project.automation ?? [] where lane.pattern==pattern { lane.sync(target) }
+        (project.limiter ?? MasterLimit()).sync(target,enabled:project.limiter != nil)
         cr_output_level(target,Float(project.outputLevel ?? 1))
         cr_mix(target, project.rack.native)
         cr_clock(target, project.tempo, project.swing, Int32(pattern))

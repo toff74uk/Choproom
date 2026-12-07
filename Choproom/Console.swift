@@ -35,8 +35,8 @@ struct Console: View {
                 }.pickerStyle(.segmented)
                 if landscape && page == .pads {
                     landscapeWorkspace
-                } else if landscape && page == .mixer {
-                    LandscapeMixer(studio:studio)
+                } else if page == .mixer {
+                    StripMixer(studio:studio,landscape:landscape)
                 } else {
                     ScrollView {
                         if page == .pads { padBoard } else { editor(page) }
@@ -194,7 +194,7 @@ struct Console: View {
             switch p {
             case .chop: if showSource { sampleStrip }; ChopEditor(studio: studio)
             case .steps: StepEditor(studio: studio)
-            case .mixer: PadMixer(studio: studio)
+            case .mixer: EmptyView()
             case .fx: EffectsView(studio: studio)
             case .pads: EmptyView()
             }

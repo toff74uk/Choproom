@@ -94,6 +94,29 @@ import AudioToolbox
         restored.suspend()
     }
 
+    func testGlobalMixerSwitchesIncludeOtherBanksAndBuses() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root);await studio.open()
+        studio.setGroup(MixerGroup(name:"Drums",members:[0,1]))
+        studio.mixPad(1,\.mute,true)
+        studio.toggleAllChannels(solo:true)
+        XCTAssertTrue(studio.session.allChannelsOn(solo:true))
+        XCTAssertTrue(studio.session.pads[1].mute)
+        XCTAssertFalse(studio.session.allChannelsOn(solo:false))
+        studio.toggleAllChannels(solo:false)
+        XCTAssertTrue(studio.session.pads[63].mute)
+        XCTAssertEqual(studio.session.group(0)?.mute,true)
+        studio.toggleAllChannels(solo:true)
+        XCTAssertFalse(studio.session.pads.contains {$0.solo==true})
+        XCTAssertEqual(studio.session.group(0)?.solo,false)
+        XCTAssertTrue(studio.session.allChannelsOn(solo:false))
+        studio.toggleAllChannels(solo:false)
+        XCTAssertFalse(studio.session.pads.contains {$0.mute})
+        XCTAssertEqual(studio.session.group(0)?.mute,false)
+        studio.suspend()
+    }
+
     func testOddLengthExportAndOldLaneMigration() async throws {
         let old = try JSONDecoder().decode(Lane.self,from:Data("4369".utf8))
         XCTAssertEqual(old.pages,[0x1111,0,0,0,0,0,0,0])

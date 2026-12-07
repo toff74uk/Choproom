@@ -21,13 +21,19 @@ Each mixer channel runs through its built-in FX, its AUv3 insert and its fader. 
 
 ## Mixer and effects
 
-Turn the device sideways in **Mixer** for eight vertical strips and a fixed Master fader. Use the arrows for pads 1–8 or 9–16 and A–D to switch banks. Drag a pan knob sideways, tap a channel name for FX, or switch the button row between Mute and Solo. Choose **Pads → Bus channels** to ride your bus faders. Master output sits after the master effects in playback and WAV export.
+**Mixer** shows eight vertical strips in landscape or four in portrait, plus a fixed Master fader. Use the arrows to page through channels and A–D to switch banks. Drag a pan knob sideways or tap a channel name for FX. Each strip has separate Mute and Solo buttons. Mute All and Solo All set or clear the corresponding buttons across every bank and bus. Choose **Pads → Bus channels** to ride your bus faders. Master output sits after the master effects in playback and WAV export.
 
 Choose **Mixer → Create bus**, name it Drums or Instruments, and select pads across banks. You can also save an empty bus and add pads later. A grouped pad feeds its bus exclusively. The bus applies stock FX and its fader before sending the mix to Master. Ungrouped pads feed Master directly. Instrument pads gain an independent audio channel when assigned. Each pad shows its destination in the mixer.
 
 Choose **Add FX → Graphic EQ** in Mixer or Master to boost or cut four fixed bands by up to 12 dB. Its separate high-pass and low-pass switches add 12 dB/octave filters with cutoffs from 20 Hz to 20 kHz. The EQ and filter draw their frequency response. Compressor, saturation and bitcrusher show their input/output curves. Delay shows the repeats at the current tempo. Reverb shows the peak envelope of its wet impulse response.
 
 Enable **Write automation**, play a pattern and move a pad volume, pan or stock FX control. Open **Steps → Automation** to select a pad or the master, choose a control, and add, adjust or remove a point at a sixteenth-note step. The pattern holds each value until its next point, including across the loop boundary. Export and resample include those moves.
+
+## Master limiter
+
+Choose **Master → Add FX → Master limiter**. The stereo-linked limiter follows the master insert. It provides input gain in dB, a sample ceiling in dBFS and release in milliseconds. The output meters measure 4× reconstructed true peak, 400 ms momentary loudness and gated integrated loudness after the master fader. Reset measurements and play the entire arrangement to measure a pass. Intersample peaks can exceed the sample ceiling. Back off the ceiling if the true-peak reading exceeds your delivery target.
+
+CD / PCM starts at −0.3 dBFS with a −9 LUFS reference, MP3 / lossy at −2 dBFS with a −14 LUFS reference, and Streaming at −1 dBFS with a −14 LUFS reference. These are editable mastering starting points. Loudness references do not change gain automatically. WAV export and resampling include the limiter. Check the decoded MP3 separately when delivering an encoded file.
 
 ## Perform
 
