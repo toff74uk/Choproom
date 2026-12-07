@@ -13,7 +13,7 @@ typedef struct {
     int outputFrames, hop, phase;
     double pitch, grain, previousGrain;
 } Voice;
-typedef enum { GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, PATTERN_LENGTH, OUTPUT_LEVEL, MIX, CLOCK, TRANSPORT, HIT, RELEASE, AUDITION } Kind;
+typedef enum { LIMITER, RESET_METER, GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, PATTERN_LENGTH, OUTPUT_LEVEL, MIX, CLOCK, TRANSPORT, HIT, RELEASE, AUDITION } Kind;
 typedef struct {
     float points[128];
     uint16_t pages[8];
@@ -80,7 +80,9 @@ typedef struct {
     float channels[2][CR_BLOCK],gain;
     bool wet,audible;
 } Submix;
+#include "MasterLimiter.inc"
 struct CREngine {
+    MasterLimiter limiter;
     Clip clips[CR_CLIPS];
     CRPad pads[CR_PADS];
     uint16_t rows[CR_PATTERNS][CR_PADS][8];
@@ -130,6 +132,7 @@ CREngine *cr_create(void) {
     for (int i = 0; i < CR_PADS; i++) e->pads[i].clip = -1;
     for (int b=0;b<CR_PATTERNS;b++) e->patternBeats[b]=4;
     for(int n=0;n<=64;n++) e->baseMix[n].cutoff=18000;
+    limiter_init(&e->limiter);
     e->outputLevel=1;
     e->bpm = 100;
     apply_mix(&e->master, (CRMix){.cutoff = 18000});
@@ -228,7 +231,16 @@ bool cr_row(CREngine *e,int b,int n,uint16_t bits) { return b>=0 && b<CR_PATTERN
 bool cr_output_level(CREngine *e,float level) {
     return send(e,(Command){.kind=OUTPUT_LEVEL,.a=clampf(level,0,1)});
 }
-void cr_scale_output(const CREngine *e,float *left,float *right,int frames) {
+bool cr_limiter(CREngine *e,bool on,float drive,float ceiling,float release) {
+    return send(e,(Command){.kind=LIMITER,.bank=on,.a=drive,.b=ceiling,.points={release}});
+}
+bool cr_reset_meter(CREngine *e) {return send(e,(Command){.kind=RESET_METER});}
+CRLevels cr_levels(const CREngine *e) {
+    const atomic_int *p=e->limiter.published;
+    return (CRLevels){atomic_load(p)/100.f,atomic_load(p+1)/100.f,atomic_load(p+2)/100.f,atomic_load(p+3)/100.f};
+}
+void cr_scale_output(CREngine *e,float *left,float *right,int frames) {
+    if(e->limiter.enabled) {limiter_render(&e->limiter,e->outputLevel,left,right,frames);return;}
     if(e->outputLevel==1) return;
     for(int i=0;i<frames;i++) {left[i]*=e->outputLevel;right[i]*=e->outputLevel;}
 }
@@ -426,6 +438,15 @@ static void consume(CREngine *e) {
                 if (c.bank==e->pattern) e->step %= 4*e->patternBeats[c.bank];
                 break;
             case ROW: e->rows[c.bank][c.index][0]=(uint16_t)c.a; break;
+            case RESET_METER: meter_reset(&e->limiter);break;
+            case LIMITER: {
+                MasterLimiter *m=&e->limiter;
+                if(m->enabled != (bool)c.bank) {meter_reset(m);m->gain=1;}
+                m->enabled=c.bank;m->drive=powf(10,clampf(c.a,-12,24)/20);
+                m->ceiling=powf(10,clampf(c.b,-12,0)/20);
+                m->release=expf(-1000/(CR_RATE*clampf(c.points[0],10,1000)));
+                break;
+            }
             case OUTPUT_LEVEL:e->outputLevel=(float)c.a;break;
             case MIX: e->baseMix[64]=c.mix; recall(e,64); break;
             case CLOCK: {
@@ -679,7 +700,7 @@ static void render_blocks(CREngine *e,float *left,float *right,int frames,bool m
 }
 void cr_render_sources(CREngine *e,float *left,float *right,int frames) { render_blocks(e,left,right,frames,false); }
 void cr_process_master(CREngine *e,float *left,float *right,int frames) {
-    process_rack(&e->master,e->bpm,left,right,frames,true);
+    process_rack(&e->master,e->bpm,left,right,frames,!e->limiter.enabled);
 }
 void cr_render(CREngine *e,float *left,float *right,int frames) {
     render_blocks(e,left,right,frames,true);

@@ -424,6 +424,25 @@ import SwiftUI
         }
     }
     func editPad<T>(_ key: WritableKeyPath<Pad,T>, _ value: T) { mixPad(pad,key,value) }
+    func toggleAllChannels(solo:Bool) {
+        let enabled = !session.allChannelsOn(solo:solo)
+        var updated=session
+        for n in updated.pads.indices {
+            if solo {updated.pads[n].solo=enabled} else {updated.pads[n].mute=enabled}
+        }
+        if var groups=updated.groups {
+            for i in groups.indices {
+                if solo {groups[i].solo=enabled} else {groups[i].mute=enabled}
+            }
+            updated.groups=groups
+        }
+        session=updated
+        for (i,g) in (updated.groups ?? []).enumerated() {
+            SoundEngine.syncGroup(sound.core,slot:i,group:g,project:updated,reset:false)
+        }
+        for n in updated.pads.indices {syncPad(n)}
+        changed()
+    }
     func mixPad<T>(_ n: Int, _ key: WritableKeyPath<Pad,T>, _ value: T) {
         let old=session.pads[n]
         session.pads[n][keyPath:key] = value
@@ -472,6 +491,11 @@ import SwiftUI
             }
             flush()
         } catch { message = error.localizedDescription }
+    }
+    func setLimiter(_ settings:MasterLimit?) {
+        session.limiter=settings
+        (settings ?? MasterLimit()).sync(sound.core,enabled:settings != nil)
+        changed()
     }
     func setOutputLevel(_ value:Double) {
         session.outputLevel=min(1,max(0,value))

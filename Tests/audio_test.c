@@ -101,6 +101,28 @@ int main(void) {
         }
         cr_destroy(q);
     }
+    // Delivery meter reference: two equal channels, 1 kHz sine, peak amplitude 0.2.
+    {
+        CREngine *q=cr_create();assert(q);
+        cr_limiter(q,true,0,0,100);
+        for(int n=0;n<200;n++) {
+            cr_prepare_block(q,441);cr_begin_block(q,left,right,441);
+            for(int j=0;j<441;j++) left[j]=right[j]=.2f*sinf(2*3.14159265f*1000*(n*441+j)/CR_RATE);
+            cr_scale_output(q,left,right,441);
+        }
+        CRLevels levels=cr_levels(q);
+        assert(fabs(levels.truePeak+13.98)<.08 && fabs(levels.integrated+14)<.2);
+        cr_reset_meter(q);cr_limiter(q,true,6,-2,100);
+        for(int n=0;n<100;n++) {
+            cr_prepare_block(q,441);cr_begin_block(q,left,right,441);
+            for(int j=0;j<441;j++) left[j]=right[j]=((n*441+j)%4<2)?1:-1;
+            cr_scale_output(q,left,right,441);
+            for(int j=0;j<441;j++) assert(fabsf(left[j])<=.79434f && left[j]==right[j]);
+        }
+        levels=cr_levels(q);
+        assert(fabs(levels.reduction-8)<.05 && levels.truePeak>0.8f);
+        cr_destroy(q);
+    }
     CREngine *fx=cr_create(); assert(fx); cr_share_clips(fx,e);
     cr_pad(fx,0,p); cr_mix(fx,(CRMix){.cutoff=2000,.resonance=.3,.drive=.7,.crush=.5,.compression=.8,.delay=.6,.reverb=.5});
     cr_hit(fx,0,1); cr_render(fx,left,right,N);

@@ -41,7 +41,11 @@ bool cr_lane(CREngine *e, int pattern, int pad, int beats, const uint16_t pages[
 bool cr_pattern_beats(CREngine *e, int pattern, int beats);
 bool cr_row(CREngine *e, int pattern, int pad, uint16_t steps);
 bool cr_output_level(CREngine *e,float level);
-void cr_scale_output(const CREngine *e,float *left,float *right,int frames);
+bool cr_limiter(CREngine *e,bool enabled,float driveDB,float ceilingDB,float releaseMS);
+bool cr_reset_meter(CREngine *e);
+typedef struct { float momentary,integrated,truePeak,reduction; } CRLevels;
+CRLevels cr_levels(const CREngine *e);
+void cr_scale_output(CREngine *e,float *left,float *right,int frames);
 bool cr_mix(CREngine *e, CRMix settings);
 bool cr_clock(CREngine *e, double bpm, double swing, int pattern);
 bool cr_transport(CREngine *e, bool playing);

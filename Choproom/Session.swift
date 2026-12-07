@@ -118,6 +118,7 @@ struct Session: Codable {
     func laneSteps(_ pattern: Int, _ pad: Int) -> Int { 4 * min(beats(pattern), patterns[pattern][pad].beats ?? beats(pattern)) }
     var tempo = 100.0
     var swing = 0.0
+    var limiter:MasterLimit?
     var outputLevel:Double?
     var rack = Rack()
     var instrument: PluginState?
@@ -132,6 +133,10 @@ struct Session: Codable {
     var automation:[AutoLane]?
     var groups:[MixerGroup]?
     func group(_ n:Int) -> MixerGroup? { groups?.first { $0.members.contains(n) } }
+    func allChannelsOn(solo:Bool) -> Bool {
+        pads.allSatisfy {solo ? $0.solo==true : $0.mute} &&
+            (groups ?? []).allSatisfy {solo ? $0.solo : $0.mute}
+    }
     func audible(_ n: Int) -> Bool {
         let g=group(n)
         let anySolo=pads.contains { $0.solo == true } || groups?.contains { $0.solo && !$0.members.isEmpty } == true
@@ -305,5 +310,18 @@ extension AutoControl {
         default:
             var bands=(0..<4).map {rack.band($0)}; bands[rawValue-9]=value;rack.bands=bands
         }
+    }
+}
+
+enum DeliveryReference:String,Codable,CaseIterable {
+    case cd="CD / PCM",mp3="MP3 / lossy",stream="Streaming"
+    var target:Double {self == .cd ? -9 : -14}
+    var ceiling:Double {switch self {case .cd:return -0.3;case .mp3:return -2;case .stream:return -1}}
+}
+struct MasterLimit:Codable {
+    var reference=DeliveryReference.stream
+    var drive=0.0,ceiling = -1.0,release=100.0
+    func sync(_ core:OpaquePointer,enabled:Bool) {
+        cr_limiter(core,enabled,Float(drive),Float(ceiling),Float(release))
     }
 }
