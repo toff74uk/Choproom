@@ -76,6 +76,29 @@ int main(void) {
         assert(fabsf(left[32]-dry)<.0001f);
         cr_pad(q,1,(CRPad){.clip=0,.end=N,.level=.2f});cr_render(q,left,right,64);
         assert(fabsf(left[32]-2*dry)<.0001f);
+        cr_output_level(q,0.25f);cr_render(q,left,right,64);
+        assert(fabsf(left[32]-.5f*dry)<.0001f);
+        cr_output_level(q,0);cr_render(q,left,right,64);
+        assert(energy(left,0,64)==0 && energy(right,0,64)==0);
+        cr_destroy(q);
+    }
+    // Measure both EQ cut filters at the knee and on either side, including cascaded operation.
+    for(int mode=1;mode<=3;mode++) {
+        CREngine *q=cr_create(); assert(q);
+        CRMix eq={.cutoff=18000,.highPass=mode&1 ? 1000:0,.lowPass=mode&2 ? 1000:0};
+        for(int tone=0;tone<3;tone++) {
+            double hz=(double[]){250,1000,4000}[tone]; float stereo[8192]; double dry=0;
+            for(int j=0;j<4096;j++) {
+                float x=.2f*sinf(2*3.14159265*hz*j/CR_RATE);
+                stereo[2*j]=stereo[2*j+1]=x;if(j>=2048 && j<4000) dry+=x*x;
+            }
+            cr_load(q,tone,stereo,4096);cr_pad(q,0,(CRPad){.clip=tone,.end=4096,.level=1});
+            cr_pad_fx(q,0,eq);cr_hit(q,0,1);cr_render(q,left,right,4096);
+            double db=cr_response(eq,true,hz);
+            assert(fabs(10*log10(energy(left,2048,4000)/dry)-db)<.08);
+            if(tone==1) assert(fabs(db+(mode==3?6.02:3.01))<.01);
+            if((tone==0 && mode&1) || (tone==2 && mode&2)) assert(db < -23);
+        }
         cr_destroy(q);
     }
     CREngine *fx=cr_create(); assert(fx); cr_share_clips(fx,e);

@@ -35,6 +35,8 @@ struct Console: View {
                 }.pickerStyle(.segmented)
                 if landscape && page == .pads {
                     landscapeWorkspace
+                } else if landscape && page == .mixer {
+                    LandscapeMixer(studio:studio)
                 } else {
                     ScrollView {
                         if page == .pads { padBoard } else { editor(page) }

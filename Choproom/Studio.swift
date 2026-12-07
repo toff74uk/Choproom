@@ -291,6 +291,8 @@ import SwiftUI
         } else {
             var rack=c.target==64 ? session.rack : session.pads[c.target].fx ?? Rack()
             c.parameter.apply(value,to:&rack)
+            if c.parameter == .eqHighPass {rack.highPassOn=true}
+            if c.parameter == .eqLowPass {rack.lowPassOn=true}
             let names=["","","Low-pass filter","Low-pass filter","Compressor","Saturation","Bitcrusher","Tempo delay","Room reverb"]
             let name=c.parameter.rawValue>=9 ? "Graphic EQ" : names[c.parameter.rawValue]
             if rack.enabledEffects != nil && rack.enabledEffects?.contains(name)==false {rack.enabledEffects?.append(name)}
@@ -470,6 +472,11 @@ import SwiftUI
             }
             flush()
         } catch { message = error.localizedDescription }
+    }
+    func setOutputLevel(_ value:Double) {
+        session.outputLevel=min(1,max(0,value))
+        cr_output_level(sound.core,Float(session.outputLevel ?? 1))
+        changed()
     }
     func setMasterRack(_ rack: Rack) {
         capture(64,nil,nil,session.rack,rack)

@@ -69,11 +69,15 @@ struct Rack: Codable {
     var compression = 0.0
     var delay = 0.0
     var reverb = 0.0
+    var highPassHz:Double?, lowPassHz:Double?
+    var highPassOn:Bool?, lowPassOn:Bool?
     var bands: [Double]?
     func band(_ i:Int) -> Double { bands?.indices.contains(i) == true ? bands![i] : 0 }
     var native: CRMix {
         CRMix(cutoff: Float(cutoff), resonance: Float(resonance), drive: Float(drive), crush: Float(crush),
-              compression: Float(compression), delay: Float(delay), reverb: Float(reverb), eq:(Float(band(0)),Float(band(1)),Float(band(2)),Float(band(3))))
+              compression: Float(compression), delay: Float(delay), reverb: Float(reverb), eq:(Float(band(0)),Float(band(1)),Float(band(2)),Float(band(3))),
+              highPass:highPassOn == true ? Float(highPassHz ?? 80) : 0,
+              lowPass:lowPassOn == true ? Float(lowPassHz ?? 12000) : 0)
     }
 }
 
@@ -114,6 +118,7 @@ struct Session: Codable {
     func laneSteps(_ pattern: Int, _ pad: Int) -> Int { 4 * min(beats(pattern), patterns[pattern][pad].beats ?? beats(pattern)) }
     var tempo = 100.0
     var swing = 0.0
+    var outputLevel:Double?
     var rack = Rack()
     var instrument: PluginState?
     var insert: PluginState?
@@ -171,12 +176,13 @@ struct StudioError: LocalizedError {
 }
 
 enum AutoControl: Int, Codable, CaseIterable {
-    case volume, pan, cutoff, resonance, compression, drive, crush, delay, reverb, low, lowMid, highMid, high
+    case volume, pan, cutoff, resonance, compression, drive, crush, delay, reverb, low, lowMid, highMid, high, eqHighPass, eqLowPass
     var title: String {
-        ["Volume","Pan","Cutoff","Resonance","Compression","Saturation","Bitcrusher","Delay","Reverb","EQ 100 Hz","EQ 400 Hz","EQ 1.6 kHz","EQ 6.4 kHz"][rawValue]
+        ["Volume","Pan","Cutoff","Resonance","Compression","Saturation","Bitcrusher","Delay","Reverb","EQ 100 Hz","EQ 400 Hz","EQ 1.6 kHz","EQ 6.4 kHz","EQ high-pass","EQ low-pass"][rawValue]
     }
     var range: ClosedRange<Double> {
         switch self {
+        case .eqHighPass,.eqLowPass:return 20...20000
         case .cutoff: return 40...18000
         case .pan: return -1...1
         case .low,.lowMid,.highMid,.high: return -12...12
@@ -194,11 +200,13 @@ enum AutoControl: Int, Codable, CaseIterable {
         case .crush: return rack.crush
         case .delay: return rack.delay
         case .reverb: return rack.reverb
+        case .eqHighPass:return rack.highPassHz ?? 80
+        case .eqLowPass:return rack.lowPassHz ?? 12000
         default: return rack.band(rawValue-9)
         }
     }
     func display(_ value:Double) -> String {
-        if self == .cutoff {return String(format:"%.0f Hz",value)}
+        if self == .cutoff || self == .eqHighPass || self == .eqLowPass {return String(format:"%.0f Hz",value)}
         if rawValue>=9 {return String(format:"%+.1f dB",value)}
         if self == .pan {return abs(value)<0.005 ? "Centre" : String(format:"%.0f%% %@",abs(value)*100,value<0 ? "L":"R")}
         return String(format:"%.0f%%",value*100)
@@ -274,16 +282,18 @@ struct PerformanceControl:Codable,Identifiable {
 }
 extension AutoControl {
     func normalised(_ value:Double) -> Double {
-        if self == .cutoff {return log(value/range.lowerBound)/log(range.upperBound/range.lowerBound)}
+        if self == .cutoff || self == .eqHighPass || self == .eqLowPass {return log(value/range.lowerBound)/log(range.upperBound/range.lowerBound)}
         return (value-range.lowerBound)/(range.upperBound-range.lowerBound)
     }
     func fromNormalised(_ fraction:Double) -> Double {
         let t=max(0,min(1,fraction))
-        if self == .cutoff {return range.lowerBound*pow(range.upperBound/range.lowerBound,t)}
+        if self == .cutoff || self == .eqHighPass || self == .eqLowPass {return range.lowerBound*pow(range.upperBound/range.lowerBound,t)}
         return range.lowerBound+t*(range.upperBound-range.lowerBound)
     }
     func apply(_ value:Double,to rack:inout Rack) {
         switch self {
+        case .eqHighPass:rack.highPassHz=value
+        case .eqLowPass:rack.lowPassHz=value
         case .cutoff:rack.cutoff=value
         case .resonance:rack.resonance=value
         case .compression:rack.compression=value
