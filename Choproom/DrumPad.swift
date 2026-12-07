@@ -17,7 +17,7 @@ struct DrumPad: View {
     private var surface: some View {
         let compact = (rowHeight ?? 100) < 65
         let tint = Paint.banks[number/16]
-        ZStack(alignment: .topLeading) {
+        return ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 10)
                 .fill(LinearGradient(colors: held ? [tint,tint.opacity(0.72)] :
                         [filled ? Color(white: 0.235) : Paint.panel, filled ? Paint.raised : Paint.panel], startPoint: .topLeading,endPoint: .bottomTrailing))
