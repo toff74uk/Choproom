@@ -335,7 +335,7 @@ struct EffectsView: View {
                                 Image(systemName:"minus.circle")
                             }.accessibilityLabel("Remove " + effect.rawValue)
                         }
-                        TimelineView(.periodic(from:.now,by:0.08)) { _ in
+                        TimelineView(.animation(minimumInterval:0.08,paused:!studio.playing || studio.session.automation?.isEmpty != false)) { _ in
                             RackPlot(effect:effect,rack:studio.displayRack(rack,target:pad ?? 64),bpm:studio.session.tempo)
                         }
                         if effect == .graphic {
@@ -433,6 +433,13 @@ private struct RackPlot: View {
                     }
                 }
                 ctx.stroke(line,with:.color(Paint.mint),lineWidth:2)
+                if effect == .graphic {
+                    let frequencies=[100.0,400,1600,6400]
+                    for (i,hz) in frequencies.enumerated() {
+                        let x=w*log10(hz/20)/3, y=h*(0.5-cr_response(m,true,hz)/48)
+                        ctx.fill(Path(ellipseIn:CGRect(x:x-3.5,y:y-3.5,width:7,height:7)),with:.color(Paint.banks[i]))
+                    }
+                }
             }.frame(height:82).padding(4).background(Paint.ground,in:RoundedRectangle(cornerRadius:6))
             Text(scale).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
         }.accessibilityElement(children:.ignore).accessibilityLabel(effect.rawValue+" response. "+scale)

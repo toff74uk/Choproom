@@ -38,6 +38,27 @@ import AudioToolbox
         }
     }
 
+    func testGroupAutomationAndOutsideTrimsRestore() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root); await studio.open()
+        let sample=try XCTUnwrap(studio.sample)
+        studio.move(0,to:5);studio.move(sample.count,to:sample.frames-8)
+        studio.setGroup(MixerGroup(name:"Drums",members:[0,1],volume:0.6,mute:false,solo:true))
+        XCTAssertFalse(studio.session.audible(2))
+        XCTAssertEqual(studio.session.pads[0].level,0.56,accuracy:0.0001)
+        studio.point(0,.pan,2,-0.5);studio.point(64,.high,16,6)
+        studio.point(0,.pan,7,1);studio.point(0,.pan,7,nil)
+        studio.suspend()
+        let restored=Studio(folder:root); await restored.open()
+        XCTAssertTrue(restored.ready)
+        XCTAssertEqual(restored.sample?.cuts.first,5);XCTAssertEqual(restored.sample?.cuts.last,sample.frames-8)
+        XCTAssertEqual(restored.session.group(1)?.name,"Drums")
+        XCTAssertEqual(restored.session.automation?.first(where:{$0.control == .pan})?.points,[2:-0.5])
+        XCTAssertEqual(restored.session.automation?.first(where:{$0.control == .high})?.points,[16:6])
+        restored.suspend()
+    }
+
     func testOddLengthExportAndOldLaneMigration() async throws {
         let old = try JSONDecoder().decode(Lane.self,from:Data("4369".utf8))
         XCTAssertEqual(old.pages,[0x1111,0,0,0,0,0,0,0])
