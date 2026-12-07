@@ -166,7 +166,7 @@ final class PluginChain {
     func process(_ core: OpaquePointer, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int) -> OSStatus {
         var offset = 0
         while offset < frames {
-            let n = min(Int(CR_BLOCK),frames-offset), l = left+offset, r = right+offset
+            let n = Int(cr_prepare_block(core,Int32(min(Int(CR_BLOCK),frames-offset)))), l = left+offset, r = right+offset
             cr_begin_block(core,l,r,Int32(n))
             if let events = cr_midi_events(core) {
                 for i in 0..<Int(cr_midi_count(core)) {

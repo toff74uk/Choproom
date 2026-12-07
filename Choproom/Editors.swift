@@ -106,6 +106,7 @@ struct StepEditor: View {
                 Text("Pad lane").foregroundStyle(.secondary); Spacer()
                 Picker("Pad lane",selection:$studio.pad) { ForEach(0..<64,id:\.self) { i in Text(padName(i)+" · "+studio.padTitle(i)).tag(i) } }
             }
+            AutomationEditor(studio:studio)
             let lane = studio.session.patterns[studio.pattern][studio.pad]
             let steps = studio.session.laneSteps(studio.pattern,studio.pad)
             let lastPage = (steps-1)/16
@@ -223,6 +224,8 @@ struct PadMixer: View {
                 Spacer()
                 BankSelector(selected:studio.bank,select:studio.selectBank)
             }
+            GroupMixer(studio:studio)
+            Toggle("Write automation",isOn:$studio.writeAutomation)
             ForEach(0..<16,id:\.self) { position in
                 let n = studio.bank * 16 + position
                 let pad = studio.session.pads[n]
@@ -237,6 +240,8 @@ struct PadMixer: View {
                     if pad.instrumentNote != nil && studio.sound.chain.padInstruments[n] == nil {
                         Button("Enable instrument channel") { Task { await studio.prepareInstrumentStrip(n) } }
                     } else {
+                        ValueSlider(label:"Pan",readout:AutoControl.pan.display(pad.pan),
+                            value:Binding(get:{studio.session.pads[n].pan},set:{studio.mixPad(n,\.pan,$0)}),range: -1...1)
                         HStack {
                             Slider(value:Binding(get:{studio.session.pads[n].level},set:{studio.mixPad(n,\.level,$0)}),in:0...1)
                                 .accessibilityLabel("Volume " + padName(n))
@@ -311,6 +316,7 @@ struct EffectsView: View {
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(pad == nil ? "Mastering" : "Pad FX").font(.title2.bold())
+            Toggle("Write automation",isOn:$studio.writeAutomation)
             if let pad, studio.session.pads[pad].instrumentNote != nil && studio.sound.chain.padInstruments[pad] == nil {
                 Button("Enable instrument channel") { Task { await studio.prepareInstrumentStrip(pad) } }
             } else {
@@ -329,7 +335,9 @@ struct EffectsView: View {
                                 Image(systemName:"minus.circle")
                             }.accessibilityLabel("Remove " + effect.rawValue)
                         }
-                        RackPlot(effect:effect,rack:rack,bpm:studio.session.tempo)
+                        TimelineView(.periodic(from:.now,by:0.08)) { _ in
+                            RackPlot(effect:effect,rack:studio.displayRack(rack,target:pad ?? 64),bpm:studio.session.tempo)
+                        }
                         if effect == .graphic {
                             ForEach(0..<4,id:\.self) { i in
                                 ValueSlider(label:["100 Hz","400 Hz","1.6 kHz","6.4 kHz"][i],
@@ -374,11 +382,13 @@ private struct RackPlot: View {
     }()
     private var scale: String {
         switch effect {
-        case .graphic,.cutoff: return "20 Hz to 20 kHz · logarithmic frequency"
-        case .compression: return "Input −60 dB                         0 dB"
+        case .graphic: return "20 Hz–20 kHz · gain −24 to +24 dB"
+        case .cutoff: return "20 Hz–20 kHz · gain −48 to +18 dB"
+        case .compression: return "Input → · Output ↑ · −60 to 0 dB"
         case .delay: return String(format:"Echo level · time 0–%.2f s",6*30/bpm)
         case .reverb: return "Wet impulse peak · −80 to 0 dB · 1 second"
-        default: return "Input −1                         0                         +1"
+        case .crush: return "Input → · Output ↑ · 16 quantisation levels in view"
+        default: return "Input → · Output ↑ · −1 to +1"
         }
     }
     var body: some View {
@@ -411,7 +421,8 @@ private struct RackPlot: View {
                             let input=Float(pow(10,(60*t-60)/20))
                             v=(Double(20*log10(cr_transfer(m,0,input)))+60)/60
                         case .drive,.crush:
-                            v=(Double(cr_transfer(m,effect == .drive ? 1 : 2,Float(t*2-1)))+1)/2
+                            let extent=effect == .crush ? 8/pow(2,15-11*rack.crush) : 1
+                            v=(Double(cr_transfer(m,effect == .drive ? 1 : 2,Float((t*2-1)*extent)))/extent+1)/2
                         case .reverb:
                             let peak=Double(Self.room[min(159,Int(t*160))])*rack.reverb
                             v=(20*log10(max(0.0001,peak))+80)/80
@@ -510,6 +521,95 @@ private struct WaveTrimmer: View {
                 }
                 Button("All") { span=1; origin=0 }
             }.buttonStyle(.bordered)
+        }
+    }
+}
+
+private struct AutomationEditor: View {
+    @ObservedObject var studio:Studio
+    @State private var master=false
+    @State private var parameter=AutoControl.volume
+    @State private var index=0
+    var body: some View {
+        DisclosureGroup("Automation") {
+            VStack(alignment:.leading,spacing:8) {
+                Toggle("Write fader moves while playing",isOn:$studio.writeAutomation)
+                Picker("Channel",selection:$master) {
+                    Text(padName(studio.pad)).tag(false);Text("Master").tag(true)
+                }.pickerStyle(.segmented)
+                let target=master ? 64 : studio.pad
+                let control=master && parameter.rawValue<2 ? AutoControl.cutoff : parameter
+                Picker("Control",selection:Binding(get:{control},set:{parameter=$0})) {
+                    ForEach(AutoControl.allCases.filter { !master || $0.rawValue>=2 },id:\.self) { c in Text(c.title).tag(c) }
+                }
+                let length=studio.session.beats(studio.pattern)*4, step=min(index,length-1)
+                Stepper("Step \(step+1) of \(length)",value:Binding(get:{step},set:{index=$0}),in:0...(length-1))
+                let lane=studio.session.automation?.first { $0.pattern==studio.pattern && $0.target==target && $0.control==control }
+                let points=lane?.points ?? [:]
+                let earlier=points.keys.filter { $0<=step }.max() ?? points.keys.filter { $0<length }.max()
+                let pad=master ? nil : studio.session.pads[target]
+                let base=control.value(pad,master ? studio.session.rack : pad?.fx ?? Rack())
+                let value=earlier.flatMap { points[$0] } ?? base
+                ValueSlider(label:control.title,readout:control.display(value),
+                    value:Binding(get:{value},set:{studio.point(target,control,step,$0)}),range:control.range)
+                if points[step] != nil {
+                    Button("Remove point") { studio.point(target,control,step,nil) }
+                } else { Button("Add point") { studio.point(target,control,step,value) } }
+            }.padding(.vertical,6)
+        }
+    }
+}
+
+private struct GroupMixer: View {
+    @ObservedObject var studio:Studio
+    @State private var edit:MixerGroup?
+    var body: some View {
+        VStack(alignment:.leading) {
+            Button("Group pads…",systemImage:"square.stack.3d.up") { edit=MixerGroup(name:"",members:[]) }
+            ForEach(studio.session.groups ?? []) { group in
+                DisclosureGroup(group.name+" · "+String(group.members.count)+" pads") {
+                    ValueSlider(label:"Group volume",readout:AutoControl.volume.display(group.volume),
+                        value:Binding(get:{group.volume},set:{ var g=group;g.volume=$0;studio.setGroup(g) }),range:0...1)
+                    HStack {
+                        Button(group.mute ? "Unmute" : "Mute") {var g=group;g.mute.toggle();studio.setGroup(g)}
+                        Button(group.solo ? "Unsolo" : "Solo") {var g=group;g.solo.toggle();studio.setGroup(g)}
+                        Spacer();Button("Edit pads") {edit=group}
+                    }.buttonStyle(.bordered)
+                }
+            }
+        }.sheet(item:$edit) { group in
+            GroupEditor(studio:studio,group:group)
+        }
+    }
+}
+
+private struct GroupEditor:View {
+    @ObservedObject var studio:Studio
+    @State var group:MixerGroup
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Group name",text:$group.name)
+                ForEach(0..<4,id:\.self) { bank in
+                    DisclosureGroup("Bank "+bankLetters[bank]) {
+                        ForEach(bank*16..<bank*16+16,id:\.self) { n in
+                            Toggle(padName(n)+" · "+studio.padTitle(n),isOn:Binding(get:{group.members.contains(n)},set:{ on in
+                                if on {group.members.insert(n)} else {group.members.remove(n)}
+                            })).disabled(studio.session.pads[n].instrumentNote != nil && !studio.session.pads[n].hasInstrumentStrip)
+                        }
+                    }
+                }
+                if studio.session.groups?.contains(where:{$0.id==group.id})==true {
+                    Button("Ungroup pads") {studio.setGroup(group,remove:true);dismiss()}
+                }
+            }.navigationTitle("Group pads").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) {Button("Cancel") {dismiss()}}
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("Save") {studio.setGroup(group);dismiss()}.disabled(group.members.isEmpty || group.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                }
+            }
         }
     }
 }

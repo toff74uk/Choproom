@@ -7,7 +7,7 @@ enum { CR_RATE = 44100, CR_PADS = 64, CR_CLIPS = 32, CR_PATTERNS = 4, CR_BLOCK =
 typedef struct CREngine CREngine;
 typedef struct {
     int32_t clip, start, end, semitones, choke, midiNotePlusOne;
-    float level, pan;
+    float level, pan, groupAttenuation;
     bool reverse, gate, muted, solo, isolated, stretch;
     float durationRatio;
     int32_t fitBeats;
@@ -32,6 +32,9 @@ void cr_share_clips(CREngine *borrower, const CREngine *owner);
 // Controls have one producer; cr_render has one consumer per engine.
 bool cr_pad(CREngine *e, int pad, CRPad settings);
 bool cr_pad_fx(CREngine *e, int pad, CRMix fx);
+// A lane contains 128 sixteenth-note values. NaN denotes a step without a point.
+bool cr_automation(CREngine *e,int target,int parameter,const float *points);
+int cr_prepare_block(CREngine *e,int limit);
 bool cr_lane(CREngine *e, int pattern, int pad, int beats, const uint16_t pages[8]);
 bool cr_pattern_beats(CREngine *e, int pattern, int beats);
 bool cr_row(CREngine *e, int pattern, int pad, uint16_t steps);

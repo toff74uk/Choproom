@@ -13,8 +13,9 @@ typedef struct {
     int outputFrames, hop, phase;
     double pitch, grain, previousGrain;
 } Voice;
-typedef enum { SET_PAD, PAD_FX, ROW, LANE, PATTERN_LENGTH, MIX, CLOCK, TRANSPORT, HIT, RELEASE, AUDITION } Kind;
+typedef enum { AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, PATTERN_LENGTH, MIX, CLOCK, TRANSPORT, HIT, RELEASE, AUDITION } Kind;
 typedef struct {
+    float points[128];
     uint16_t pages[8];
     Kind kind; int index, bank; double a, b; CRPad pad; CRMix mix;
 } Command;
@@ -73,6 +74,11 @@ struct CREngine {
     int eventCount, offset, held[CR_PADS];
     bool sequenced[CR_PADS];
     int blockStart; double bpm, swing, position; int pattern, step; bool playing;
+    bool prepared;
+    uint16_t automated[65];
+    float points[65][13][128];
+    CRMix baseMix[65];
+    float baseLevel[64],basePan[64];
     RackDSP master, strips[CR_PADS];
     float bus[CR_PADS][2][CR_BLOCK];
     uint64_t active, wet, solos;
@@ -99,6 +105,7 @@ CREngine *cr_create(void) {
     atomic_init(&e->visibleStep, -1); atomic_init(&e->nearest, 0);
     for (int i = 0; i < CR_PADS; i++) e->pads[i].clip = -1;
     for (int b=0;b<CR_PATTERNS;b++) e->patternBeats[b]=4;
+    for(int n=0;n<=64;n++) e->baseMix[n].cutoff=18000;
     e->bpm = 100;
     apply_mix(&e->master, (CRMix){.cutoff = 18000});
     return e;
@@ -158,6 +165,11 @@ static bool send(CREngine *e, Command c) {
     if (next == atomic_load_explicit(&e->tail, memory_order_acquire)) return false;
     e->queue[head] = c; atomic_store_explicit(&e->head, next, memory_order_release);
     return true;
+}
+bool cr_automation(CREngine *e,int target,int param,const float *points) {
+    if(target<0 || target>64 || param<0 || param>=13 || (target==64 && param<2) || !points) return false;
+    Command c={.kind=AUTO_LANE,.index=target,.bank=param};
+    memcpy(c.points,points,sizeof(c.points)); return send(e,c);
 }
 bool cr_pad(CREngine *e,int n,CRPad p) { return n>=0 && n<CR_PADS && send(e,(Command){.kind=SET_PAD,.index=n,.pad=p}); }
 bool cr_pad_fx(CREngine *e,int n,CRMix fx) {
@@ -245,7 +257,7 @@ static void trigger(CREngine *e,int number,CRPad p,float velocity) {
     float gain=clampf((number<0?p.level:1.f)*velocity,0,1.5f);
     e->voices[slot]=(Voice){.pad=p,.number=number,.active=true,.envelope=1,
         .cursor=p.reverse?p.end-1:p.start,.rate=pow(2.,p.semitones/12.)*(p.reverse?-1:1),
-        .left=gain*sqrtf(1-clampf(p.pan,0,1)),.right=gain*sqrtf(1+clampf(p.pan,-1,0))};
+        .left=gain*(number<0?sqrtf(1-clampf(p.pan,0,1)):1),.right=gain*(number<0?sqrtf(1+clampf(p.pan,-1,0)):1)};
     if (p.stretch) {
         Voice *v=&e->voices[slot];
         int length=p.end-p.start;
@@ -262,7 +274,42 @@ static void trigger(CREngine *e,int number,CRPad p,float velocity) {
 static double step_length(const CREngine *e) {
     return CR_RATE * 15. / e->bpm * (1 + (e->step % 2 ? -1 : 1) * e->swing);
 }
+static void set_rack(CREngine *e,int n,CRMix m) {
+    if(n==64) {apply_mix(&e->master,m);return;}
+                uint64_t bit=UINT64_C(1)<<n;
+                if (m.cutoff<17999 || m.resonance || m.drive || m.crush || m.delay || m.reverb || m.compression || m.eq[0] || m.eq[1] || m.eq[2] || m.eq[3]) {
+                    apply_mix(&e->strips[n],m); e->wet |= bit;
+                } else if (e->wet & bit) {
+                    memset(&e->strips[n],0,sizeof(RackDSP)); e->wet &= ~bit;
+                }
+}
+static void recall(CREngine *e,int n) {
+    CRMix m=e->baseMix[n];
+    if(n<64) {e->pads[n].level=e->baseLevel[n]; e->pads[n].pan=e->basePan[n];}
+    int length=4*e->patternBeats[e->pattern];
+    unsigned mask=e->playing ? e->automated[n] : 0;
+    while(mask) {
+        int p=__builtin_ctz(mask); mask &= mask-1;
+        const float *points=e->points[n][p];
+        float v=NAN;
+        for(int k=0;k<length;k++) {
+            v=points[(e->step+length-k)%length]; if(isfinite(v)) break;
+        }
+        if(!isfinite(v)) continue;
+        switch(p) {
+        case 0:e->pads[n].level=v;break; case 1:e->pads[n].pan=v;break;
+        case 2:m.cutoff=v;break;case 3:m.resonance=v;break;case 4:m.compression=v;break;
+        case 5:m.drive=v;break;case 6:m.crush=v;break;case 7:m.delay=v;break;
+        case 8:m.reverb=v;break;default:m.eq[p-9]=v;
+        }
+    }
+    set_rack(e,n,m);
+}
+static void recall_all(CREngine *e) {
+    for(int n=0;n<=64;n++) if(e->automated[n]) recall(e,n);
+}
 static void step_on(CREngine *e) {
+    recall_all(e);
     atomic_store_explicit(&e->visibleStep,e->step,memory_order_relaxed);
     for (int i=0;i<CR_PADS;i++) if (e->sequenced[i]) note_off(e,i);
     for (int i=0;i<CR_PADS;i++) {
@@ -279,24 +326,25 @@ static void consume(CREngine *e) {
     while (tail!=head) {
         Command c=e->queue[tail]; tail=(tail+1)%QUEUE;
         switch(c.kind) {
+            case AUTO_LANE: {
+                memcpy(e->points[c.index][c.bank],c.points,sizeof(c.points));
+                uint16_t bit=1u<<c.bank; e->automated[c.index] &= ~bit;
+                for(int i=0;i<128;i++) if(isfinite(c.points[i])) {e->automated[c.index]|=bit;break;}
+                recall(e,c.index);break;
+            }
             case SET_PAD: {
                 uint64_t bit=UINT64_C(1)<<c.index;
                 uint64_t previous=e->solos;
                 if (c.pad.solo) e->solos |= bit; else e->solos &= ~bit;
                 if (e->pads[c.index].midiNotePlusOne!=c.pad.midiNotePlusOne || c.pad.isolated!=e->pads[c.index].isolated || c.pad.muted || (!c.pad.isolated && c.pad.level<=0)) note_off(e,c.index);
-                e->pads[c.index]=c.pad;
+                e->pads[c.index]=c.pad; e->baseLevel[c.index]=c.pad.level; e->basePan[c.index]=c.pad.pan;
+                if(e->automated[c.index]) recall(e,c.index);
                 if (previous!=e->solos)
                     for (int n=0;n<CR_PADS;n++) if (e->held[n] && !audible(e,n)) note_off(e,n);
                 break;
             }
             case PAD_FX: {
-                uint64_t bit=UINT64_C(1)<<c.index;
-                CRMix m=c.mix;
-                if (m.cutoff<17999 || m.resonance || m.drive || m.crush || m.delay || m.reverb || m.compression || m.eq[0] || m.eq[1] || m.eq[2] || m.eq[3]) {
-                    apply_mix(&e->strips[c.index],m); e->wet |= bit;
-                } else if (e->wet & bit) {
-                    memset(&e->strips[c.index],0,sizeof(RackDSP)); e->wet &= ~bit;
-                }
+                e->baseMix[c.index]=c.mix; recall(e,c.index);
                 break;
             }
             case LANE:
@@ -308,11 +356,11 @@ static void consume(CREngine *e) {
                 if (c.bank==e->pattern) e->step %= 4*e->patternBeats[c.bank];
                 break;
             case ROW: e->rows[c.bank][c.index][0]=(uint16_t)c.a; break;
-            case MIX: apply_mix(&e->master,c.mix); break;
+            case MIX: e->baseMix[64]=c.mix; recall(e,64); break;
             case CLOCK: {
                 double phase=e->position/step_length(e);
                 e->bpm=clampf(c.a,40,240); e->swing=clampf(c.b,0,.5); e->pattern=c.index; e->step %= 4*e->patternBeats[e->pattern];
-                e->position=phase*step_length(e); break;
+                e->position=phase*step_length(e); recall_all(e); break;
             }
             case TRANSPORT:
                 e->playing=c.a!=0; e->step=0; e->position=0;
@@ -320,7 +368,7 @@ static void consume(CREngine *e) {
                 else {
                     for (int i=0;i<CR_PADS;i++) note_off(e,i);
                     for (int i=0;i<VOICES;i++) e->voices[i].releasing=true;
-                    atomic_store(&e->visibleStep,-1);
+                    recall_all(e); atomic_store(&e->visibleStep,-1);
                 }
                 break;
             case HIT: trigger(e,c.index,e->pads[c.index],c.a); break;
@@ -396,14 +444,23 @@ static void next_grain(Voice *v,const float *src) {
     }
     v->phase=0;
 }
+int cr_prepare_block(CREngine *e,int limit) {
+    e->eventCount=0; e->offset=0; consume(e); e->prepared=true;
+    if(!e->playing) return limit;
+    if(e->position>=step_length(e)) {
+        e->position-=step_length(e);e->step=(e->step+1)%(4*e->patternBeats[e->pattern]); step_on(e);
+    }
+    int remaining=(int)ceil(step_length(e)-e->position);
+    return remaining<limit ? remaining : limit;
+}
 void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
     e->active=0;
     for (int n=0;n<CR_PADS;n++) {
         memset(e->bus[n][0],0,sizeof(float)*frames);
         memset(e->bus[n][1],0,sizeof(float)*frames);
     }
-    e->eventCount=0; e->offset=0;
-    consume(e);
+    if(!e->prepared) {e->eventCount=0;e->offset=0;consume(e);}
+    e->prepared=false;
     double stepFrames=CR_RATE*15./e->bpm;
     double barFrame=(e->step+(e->step%2?e->swing:0))*stepFrames+e->position;
     e->blockStart=e->playing?(int)fmod(barFrame,stepFrames*4*e->patternBeats[e->pattern]):0;
@@ -500,18 +557,20 @@ void cr_strip_fx(CREngine *e,int n,int frames) {
 }
 void cr_sum_strip(CREngine *e,int n,float *left,float *right,int frames) {
     if (!audible(e,n)) return;
-    float gain=e->pads[n].level;
+    float gain=e->pads[n].level*(1-e->pads[n].groupAttenuation);
+    float l=gain*sqrtf(1-clampf(e->pads[n].pan,0,1)), r=gain*sqrtf(1+clampf(e->pads[n].pan,-1,0));
     for (int f=0;f<frames;f++) {
-        left[f]+=e->bus[n][0][f]*gain;
-        right[f]+=e->bus[n][1][f]*gain;
+        left[f]+=e->bus[n][0][f]*l;
+        right[f]+=e->bus[n][1][f]*r;
     }
 }
-void cr_render_sources(CREngine *e,float *left,float *right,int frames) {
+static void render_blocks(CREngine *e,float *left,float *right,int frames,bool master) {
     // Preserve sample offsets in the standalone MIDI-event interface for large requests.
     CRMidiEvent collected[1024];
     int total=0, firstPosition=0;
-    for (int offset=0;offset<frames;offset+=CR_BLOCK) {
+    for (int offset=0;offset<frames;) {
         int count=frames-offset<CR_BLOCK?frames-offset:CR_BLOCK;
+        count=cr_prepare_block(e,count);
         cr_begin_block(e,left+offset,right+offset,count);
         if (offset==0) firstPosition=e->blockStart;
         for (uint64_t mask=cr_active_buses(e);mask;mask &= mask-1) {
@@ -519,17 +578,18 @@ void cr_render_sources(CREngine *e,float *left,float *right,int frames) {
             cr_strip_fx(e,pad,count);
             cr_sum_strip(e,pad,left+offset,right+offset,count);
         }
-        if (frames>CR_BLOCK)
-            for (int i=0;i<e->eventCount && total<1024;i++) {
+        if(master) cr_process_master(e,left+offset,right+offset,count);
+        for (int i=0;i<e->eventCount && total<1024;i++) {
                 collected[total]=e->events[i]; collected[total++].offset+=offset;
             }
+        offset+=count;
     }
-    if (frames>CR_BLOCK) { e->blockStart=firstPosition; memcpy(e->events,collected,total*sizeof(*collected)); e->eventCount=total; }
+    { e->blockStart=firstPosition; memcpy(e->events,collected,total*sizeof(*collected)); e->eventCount=total; }
 }
+void cr_render_sources(CREngine *e,float *left,float *right,int frames) { render_blocks(e,left,right,frames,false); }
 void cr_process_master(CREngine *e,float *left,float *right,int frames) {
     process_rack(&e->master,e->bpm,left,right,frames,true);
 }
 void cr_render(CREngine *e,float *left,float *right,int frames) {
-    cr_render_sources(e,left,right,frames);
-    cr_process_master(e,left,right,frames);
+    render_blocks(e,left,right,frames,true);
 }

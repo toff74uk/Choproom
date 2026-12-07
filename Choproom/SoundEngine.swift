@@ -54,11 +54,16 @@ final class SoundEngine {
             throw StudioError("There is no room for this sample.")
         }
     }
-    static func native(_ pad: Pad, in project: Session) -> CRPad {
+    static func native(_ pad: Pad, in project: Session, number:Int?=nil) -> CRPad {
         var p = CRPad()
         p.clip = -1
         p.solo = pad.solo == true; p.isolated = pad.hasInstrumentStrip
         p.level = Float(pad.level); p.semitones = Int32(pad.semitones); p.muted = pad.mute
+        p.pan=Float(pad.pan)
+        if let number, let group=project.group(number) {
+            p.muted = p.muted || group.mute; p.solo = p.solo || group.solo
+            p.groupAttenuation=Float(1-group.volume)
+        }
         if let note = pad.instrumentNote { p.midiNotePlusOne = Int32(max(0,min(127,note))+1); return p }
         guard let i = project.samples.firstIndex(where: { $0.id == pad.sample }),
               (0..<project.samples[i].count).contains(pad.slice) else { return p }
@@ -71,16 +76,17 @@ final class SoundEngine {
         p.clip = Int32(i); p.start = Int32(cuts[pad.slice]); p.end = Int32(cuts[pad.slice + 1])
         p.semitones = Int32(pad.semitones); p.choke = Int32(pad.choke)
         p.level = Float(pad.level); p.pan = Float(pad.pan)
-        p.reverse = pad.reverse; p.gate = pad.gate; p.muted = pad.mute
+        p.reverse = pad.reverse; p.gate = pad.gate
         return p
     }
     static func configure(_ target: OpaquePointer, project: Session, pattern: Int) {
         for b in project.patterns.indices { cr_pattern_beats(target,Int32(b),Int32(project.beats(b))) }
         for n in project.pads.indices {
-            cr_pad(target, Int32(n), native(project.pads[n], in: project))
+            cr_pad(target, Int32(n), native(project.pads[n], in: project, number:n))
             if let fx = project.pads[n].fx { cr_pad_fx(target, Int32(n), fx.native) }
             for b in project.patterns.indices { project.patterns[b][n].sync(target,pattern:b,pad:n) }
         }
+        for lane in project.automation ?? [] where lane.pattern==pattern { lane.sync(target) }
         cr_mix(target, project.rack.native)
         cr_clock(target, project.tempo, project.swing, Int32(pattern))
     }

@@ -121,11 +121,25 @@ struct Session: Codable {
         if slot == .instrument { instrument = state } else { insert = state }
     }
 
+    var automation:[AutoLane]?
+    var groups:[MixerGroup]?
+    func group(_ n:Int) -> MixerGroup? { groups?.first { $0.members.contains(n) } }
     func audible(_ n: Int) -> Bool {
-        !pads[n].mute && (pads[n].solo == true || !pads.contains { $0.solo == true })
+        let g=group(n)
+        let anySolo=pads.contains { $0.solo == true } || groups?.contains { $0.solo && !$0.members.isEmpty } == true
+        return !pads[n].mute && g?.mute != true && (!anySolo || pads[n].solo == true || g?.solo == true)
     }
 
     func validated() throws -> Self {
+        for group in groups ?? [] {
+            guard group.members.allSatisfy({(0..<64).contains($0)}), (0...1).contains(group.volume)
+            else {throw StudioError("This mixer group contains an invalid pad or volume.")}
+        }
+        for lane in automation ?? [] {
+            guard (0..<4).contains(lane.pattern),(0...64).contains(lane.target),lane.target<64 || lane.control.rawValue>=2,
+                lane.points.allSatisfy({(0..<128).contains($0.key) && lane.control.range.contains($0.value)})
+            else {throw StudioError("This automation lane contains an invalid step or value.")}
+        }
         let ids = Set(samples.map(\.id))
         guard patternLengths.map({ $0.count == 4 && $0.allSatisfy { (1...32).contains($0) } }) ?? true, version == 1, pads.count == 64, patterns.count == 4, patterns.allSatisfy({ $0.count == 64 }),
               samples.count <= 32, ids.count == samples.count,
@@ -145,4 +159,60 @@ struct Session: Codable {
 struct StudioError: LocalizedError {
     var errorDescription: String?
     init(_ message: String) { errorDescription = message }
+}
+
+enum AutoControl: Int, Codable, CaseIterable {
+    case volume, pan, cutoff, resonance, compression, drive, crush, delay, reverb, low, lowMid, highMid, high
+    var title: String {
+        ["Volume","Pan","Cutoff","Resonance","Compression","Saturation","Bitcrusher","Delay","Reverb","EQ 100 Hz","EQ 400 Hz","EQ 1.6 kHz","EQ 6.4 kHz"][rawValue]
+    }
+    var range: ClosedRange<Double> {
+        switch self {
+        case .cutoff: return 40...18000
+        case .pan: return -1...1
+        case .low,.lowMid,.highMid,.high: return -12...12
+        default: return 0...1
+        }
+    }
+    func value(_ pad:Pad?,_ rack:Rack) -> Double {
+        switch self {
+        case .volume: return pad?.level ?? 1
+        case .pan: return pad?.pan ?? 0
+        case .cutoff: return rack.cutoff
+        case .resonance: return rack.resonance
+        case .compression: return rack.compression
+        case .drive: return rack.drive
+        case .crush: return rack.crush
+        case .delay: return rack.delay
+        case .reverb: return rack.reverb
+        default: return rack.band(rawValue-9)
+        }
+    }
+    func display(_ value:Double) -> String {
+        if self == .cutoff {return String(format:"%.0f Hz",value)}
+        if rawValue>=9 {return String(format:"%+.1f dB",value)}
+        if self == .pan {return abs(value)<0.005 ? "Centre" : String(format:"%.0f%% %@",abs(value)*100,value<0 ? "L":"R")}
+        return String(format:"%.0f%%",value*100)
+    }
+}
+
+struct AutoLane: Codable {
+    var pattern:Int, target:Int, control:AutoControl
+    var points:[Int:Double]
+    func sync(_ core:OpaquePointer, clear:Bool=false) {
+        var values=Array(repeating:Float.nan,count:128)
+        if !clear {
+            for (i,v) in points where values.indices.contains(i) && control.range.contains(v) {values[i]=Float(v)}
+        }
+        cr_automation(core,Int32(target),Int32(control.rawValue),&values)
+    }
+}
+
+struct MixerGroup: Codable,Identifiable {
+    var id=UUID()
+    var name:String
+    var members:Set<Int>
+    var volume=1.0
+    var mute=false
+    var solo=false
 }
