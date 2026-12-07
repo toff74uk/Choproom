@@ -12,7 +12,7 @@ enum Paint {
     static let lilac = Color(red: 0.72, green: 0.66, blue: 0.92)
     static let banks = [coral, gold, mint, lilac]
 }
-enum Page: String, CaseIterable { case pads = "Pads", chop = "Choproom", steps = "Steps", fx = "FX" }
+enum Page: String, CaseIterable { case pads = "Pads", chop = "Choproom", steps = "Steps", mixer = "Mixer", fx = "Master" }
 
 struct Console: View {
     @ObservedObject var studio: Studio
@@ -101,7 +101,7 @@ struct Console: View {
     private var editorColumn: some View {
         VStack {
             Picker("Editor", selection: $inspector) {
-                ForEach([Page.chop,.steps,.fx], id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach([Page.chop,.steps,.mixer,.fx], id: \.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
             ScrollView { editor(inspector, showSource: false).padding(.top, 8).padding(.bottom) }
         }.frame(maxWidth: .infinity)
@@ -138,7 +138,7 @@ struct Console: View {
                     HStack(spacing: 7) {
                         ForEach(0..<4, id: \.self) { col in
                             let n = studio.bank*16 + row*4 + col
-                            DrumPad(number: n, title: studio.padTitle(n), filled: studio.session.pads[n].sample != nil || studio.session.pads[n].instrumentNote != nil, muted: studio.session.pads[n].mute,
+                            DrumPad(number: n, title: studio.padTitle(n), filled: studio.session.pads[n].sample != nil || studio.session.pads[n].instrumentNote != nil, muted: !studio.session.audible(n),
                                     selected: studio.pad == n, down: { studio.hit(n) }, up: { studio.release(n) })
                         }
                     }
@@ -157,7 +157,8 @@ struct Console: View {
             switch p {
             case .chop: if showSource { sampleStrip }; ChopEditor(studio: studio)
             case .steps: StepEditor(studio: studio)
-            case .fx: Button("Plug-ins · instruments and effects",systemImage:"puzzlepiece.extension") { plugins = true }.buttonStyle(.bordered); EffectsView(studio: studio)
+            case .mixer: PadMixer(studio: studio)
+            case .fx: EffectsView(studio: studio)
             case .pads: EmptyView()
             }
         }

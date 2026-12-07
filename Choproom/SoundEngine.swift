@@ -41,6 +41,14 @@ final class SoundEngine {
         }
     }
 
+    // Change render-owned routing only while the device callback is stopped.
+    func updateRouting(_ change: () -> Void) throws {
+        let resume = graph.isRunning
+        graph.stop()
+        change()
+        if resume { try start() }
+    }
+
     func install(_ sound: Decoded, slot: Int) throws {
         guard sound.data.withUnsafeBufferPointer({ cr_load(core, Int32(slot), $0.baseAddress, Int32(sound.frames)) }) else {
             throw StudioError("There is no room for this sample.")
@@ -49,6 +57,7 @@ final class SoundEngine {
     static func native(_ pad: Pad, in project: Session) -> CRPad {
         var p = CRPad()
         p.clip = -1
+        p.solo = pad.solo == true; p.isolated = pad.hasInstrumentStrip
         p.level = Float(pad.level); p.semitones = Int32(pad.semitones); p.muted = pad.mute
         if let note = pad.instrumentNote { p.midiNotePlusOne = Int32(max(0,min(127,note))+1); return p }
         guard let i = project.samples.firstIndex(where: { $0.id == pad.sample }),
@@ -63,6 +72,7 @@ final class SoundEngine {
     static func configure(_ target: OpaquePointer, project: Session, pattern: Int) {
         for n in project.pads.indices {
             cr_pad(target, Int32(n), native(project.pads[n], in: project))
+            if let fx = project.pads[n].fx { cr_pad_fx(target, Int32(n), fx.native) }
             for b in project.patterns.indices { cr_row(target, Int32(b), Int32(n), project.patterns[b][n]) }
         }
         cr_mix(target, project.rack.native)
@@ -70,8 +80,8 @@ final class SoundEngine {
     }
     func bounce(project: Session, pattern: Int, to url: URL) async throws {
         let renderer = chain
-        for slot in Slot.allCases { renderer.unit(slot)?.resetAudio() }
-        defer { for slot in Slot.allCases { renderer.unit(slot)?.resetAudio() } }
+        renderer.resetAudio()
+        defer { renderer.resetAudio() }
         guard let offline = cr_create(), let buffer = AVAudioPCMBuffer(pcmFormat: SampleIO.format, frameCapacity: 1024) else {
             throw StudioError("The WAV renderer could not start.")
         }

@@ -72,6 +72,16 @@ import SwiftUI
                     catch { missing.append(state.name) }
                 }
             }
+            for n in session.pads.indices {
+                do {
+                    if let state = session.pads[n].insert {
+                        sound.chain.padInserts[n] = try await HostedUnit.open(state,in:.effect)
+                    }
+                    if session.pads[n].hasInstrumentStrip, let state = session.instrument {
+                        sound.chain.padInstruments[n] = try await HostedUnit.open(state,in:.instrument)
+                    }
+                } catch { missing.append(padName(n) + ": " + error.localizedDescription) }
+            }
             ready = true; flush()
             if !missing.isEmpty { message = "Couldn’t restore " + missing.joined(separator:", ") + ". Its saved settings are in Plug-ins." }
             // Prewarm for immediate first-pad response. Capture stays off until Record Mic is pressed.
@@ -172,10 +182,65 @@ import SwiftUI
         for (n, part) in targets {
             session.pads[n].instrumentNote = nil; session.pads[n].sample = s.id; session.pads[n].slice = part; syncPad(n)
         }
+        if targets.contains(where: { sound.chain.padInstruments[$0.0] != nil }) {
+          do {
+            try sound.updateRouting {
+                for (n, _) in targets {
+                    sound.chain.padInstruments[n] = nil
+                    session.pads[n].isolatedInstrument = nil
+                }
+            }
+          } catch { message = error.localizedDescription }
+        }
         changed()
     }
     private func syncPad(_ n: Int) { cr_pad(sound.core, Int32(n), SoundEngine.native(session.pads[n], in: session)) }
     func editPad<T>(_ key: WritableKeyPath<Pad,T>, _ value: T) { session.pads[pad][keyPath:key] = value; syncPad(pad); changed() }
+    func mixPad<T>(_ n: Int, _ key: WritableKeyPath<Pad,T>, _ value: T) {
+        session.pads[n][keyPath:key] = value
+        syncPad(n); changed()
+    }
+    func setPadRack(_ n: Int, _ rack: Rack) {
+        session.pads[n].fx = rack
+        cr_pad_fx(sound.core,Int32(n),rack.native); changed()
+    }
+    func prepareInstrumentStrip(_ n: Int) async {
+        guard session.pads[n].instrumentNote != nil, sound.chain.padInstruments[n] == nil, !busy else { return }
+        guard let source = sound.chain.instrument else { message = "Load the instrument in Plug-ins first."; return }
+        busy = true; defer { busy = false }
+        do {
+            let unit = try await HostedUnit.open(try source.snapshot(),in:.instrument)
+            try sound.updateRouting {
+                source.resetAudio()
+                sound.chain.padInstruments[n] = unit
+                session.pads[n].isolatedInstrument = true
+                syncPad(n); changed()
+            }
+        } catch { message = error.localizedDescription }
+    }
+    func refreshInstrumentPatch() {
+        guard let source = sound.chain.instrument, !sound.chain.padInstruments.isEmpty else { return }
+        let patch = source.av.auAudioUnit.fullStateForDocument ?? source.av.auAudioUnit.fullState
+        do { try sound.updateRouting {
+            for unit in sound.chain.padInstruments.values { unit.av.auAudioUnit.fullStateForDocument = patch }
+        } } catch { message = error.localizedDescription }
+    }
+    func padInsert(_ choice: PluginChoice?, on n: Int) async {
+        guard ready, !busy, !recording else { return }
+        busy = true; defer { busy = false }
+        do {
+            let state = choice.map { PluginState(id:$0.id,name:$0.name) }
+            var next: HostedUnit?
+            if let state { next = try await HostedUnit.open(state,in:.effect) }
+            try sound.updateRouting {
+                sound.chain.padInserts[n] = next; session.pads[n].insert = state; changed()
+            }
+            flush()
+        } catch { message = error.localizedDescription }
+    }
+    func setMasterRack(_ rack: Rack) {
+        session.rack = rack; cr_mix(sound.core,rack.native); changed()
+    }
     func fx(_ key: WritableKeyPath<Rack,Double>, _ value: Double) {
         session.rack[keyPath:key] = value; cr_mix(sound.core, session.rack.native); changed()
     }
@@ -242,12 +307,19 @@ import SwiftUI
         for slot in Slot.allCases where session.plugin(slot) != nil && sound.chain.unit(slot) == nil {
             message = "Restore or remove the unavailable plug-in before bouncing."; return
         }
+        for n in session.pads.indices where session.audible(n) {
+            let lane = session.pads[n]
+            if (lane.insert != nil && sound.chain.padInserts[n] == nil) ||
+               (lane.hasInstrumentStrip && sound.chain.padInstruments[n] == nil) {
+                message = "Restore the plug-in for " + padName(n) + " before bouncing."; return
+            }
+        }
         let hasKeys = session.patterns[pattern].enumerated().contains {
-            $0.element != 0 && session.pads[$0.offset].instrumentNote != nil && !session.pads[$0.offset].mute
+            $0.element != 0 && session.pads[$0.offset].instrumentNote != nil && session.audible($0.offset)
         }
         if hasKeys && sound.chain.instrument == nil { message = "Load an instrument or mute its pad lanes before bouncing this pattern."; return }
         guard savePluginStates() else { return }
-        guard session.patterns[pattern].enumerated().contains(where: { $0.element != 0 && (session.pads[$0.offset].sample != nil || session.pads[$0.offset].instrumentNote != nil) && !session.pads[$0.offset].mute }) else {
+        guard session.patterns[pattern].enumerated().contains(where: { $0.element != 0 && (session.pads[$0.offset].sample != nil || session.pads[$0.offset].instrumentNote != nil) && session.audible($0.offset) }) else {
             message = "Add a hit to this pattern before bouncing it."; return
         }
         busy = true; defer { busy = false }
@@ -273,10 +345,24 @@ import SwiftUI
         let n = max(0,min(127,number))
         return ["C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B"][n%12] + String(n/12-1)
     }
-    func mapKeys(to bank: Int) {
+    func mapKeys(to bank: Int) async {
+        let wasBusy = busy
+        busy = true
+        defer { busy = wasBusy }
+        var units = sound.chain.padInstruments
+        do {
+            for n in (bank*16)..<(bank*16+16) where units[n] == nil && (session.pads[n].fx != nil || session.pads[n].insert != nil) {
+                guard let source = sound.chain.instrument else { throw StudioError("Load an instrument first.") }
+                units[n] = try await HostedUnit.open(try source.snapshot(),in:.instrument)
+            }
+            try sound.updateRouting { sound.chain.padInstruments = units }
+        } catch { message = error.localizedDescription; return }
         for i in 0..<16 {
             let n = bank*16+i
-            session.pads[n] = Pad(instrumentNote:60+i)
+            session.pads[n].isolatedInstrument = units[n] != nil
+            session.pads[n].instrumentNote = 60+i
+            session.pads[n].sample = nil
+            session.pads[n].semitones = 0
             syncPad(n)
         }
         selectBank(bank); changed()
@@ -290,12 +376,19 @@ import SwiftUI
             if let state { unit = try await HostedUnit.open(state,in:slot) }
             if playing { transport() }
             cr_transport(sound.core,false)
+            var routed: [Int: HostedUnit] = [:]
+            if slot == .instrument, let state {
+                for n in session.pads.indices where session.pads[n].hasInstrumentStrip {
+                    routed[n] = try await HostedUnit.open(state,in:.instrument)
+                }
+            }
             try sound.replace(unit,in:slot)
+            if slot == .instrument { try sound.updateRouting { sound.chain.padInstruments = routed } }
             session.setPlugin(state,in:slot)
             if slot == .instrument, unit != nil, !session.pads.contains(where: { $0.instrumentNote != nil }) {
                 if let empty = (0..<4).reversed().first(where: { b in
                     session.pads[(b*16)..<(b*16+16)].allSatisfy { $0.sample == nil }
-                }) { mapKeys(to:empty) }
+                }) { await mapKeys(to:empty) }
             }
             changed(); flush()
         } catch { message = error.localizedDescription }
@@ -305,6 +398,7 @@ import SwiftUI
             for slot in Slot.allCases {
                 if let unit = sound.chain.unit(slot) { session.setPlugin(try unit.snapshot(),in:slot); changed() }
             }
+            for (n, unit) in sound.chain.padInserts { session.pads[n].insert = try unit.snapshot(); changed() }
             return true
         } catch { message = "Couldn’t save plug-in settings. " + error.localizedDescription; return false }
     }

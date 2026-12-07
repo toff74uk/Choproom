@@ -36,9 +36,16 @@ struct Pad: Codable {
     var gate = false
     var mute = false
     var choke = 0
+    // Optional fields keep the original session format readable.
+    var solo: Bool?
+    var fx: Rack?
+    var insert: PluginState?
+    var isolatedInstrument: Bool?
+    var hasInstrumentStrip: Bool { instrumentNote != nil && isolatedInstrument == true }
 }
 
 struct Rack: Codable {
+    var enabledEffects: [String]?
     var cutoff = 18_000.0
     var resonance = 0.0
     var drive = 0.0
@@ -65,6 +72,10 @@ struct Session: Codable {
     func plugin(_ slot: Slot) -> PluginState? { slot == .instrument ? instrument : insert }
     mutating func setPlugin(_ state: PluginState?, in slot: Slot) {
         if slot == .instrument { instrument = state } else { insert = state }
+    }
+
+    func audible(_ n: Int) -> Bool {
+        !pads[n].mute && (pads[n].solo == true || !pads.contains { $0.solo == true })
     }
 
     func validated() throws -> Self {

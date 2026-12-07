@@ -139,36 +139,82 @@ final class PluginChain {
     func unit(_ slot: Slot) -> HostedUnit? { slot == .instrument ? instrument : effect }
     func set(_ unit: HostedUnit?, in slot: Slot) { if slot == .instrument { instrument = unit } else { effect = unit } }
 
+    // Only pads with their own audio path need additional AU instances.
+    var padInstruments: [Int: HostedUnit] = [:]
+    var padInserts: [Int: HostedUnit] = [:]
+    func resetAudio() {
+        instrument?.resetAudio(); effect?.resetAudio()
+        for unit in padInstruments.values { unit.resetAudio() }
+        for unit in padInserts.values { unit.resetAudio() }
+    }
+
+    private func insertAudio(_ unit: HostedUnit, _ core: OpaquePointer, _ l: UnsafeMutablePointer<Float>,
+                             _ r: UnsafeMutablePointer<Float>, _ frames: Int) -> OSStatus {
+        unit.syncClock(core)
+        let count = AUAudioFrameCount(frames), input = unit.inBus!
+        input.frameLength = count
+        input.floatChannelData![0].update(from:l,count:frames)
+        input.floatChannelData![1].update(from:r,count:frames)
+        let status = unit.render(count)
+        if status == noErr {
+            l.update(from:unit.outBus.floatChannelData![0],count:frames)
+            r.update(from:unit.outBus.floatChannelData![1],count:frames)
+        }
+        return status
+    }
+
     func process(_ core: OpaquePointer, left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int) -> OSStatus {
-        if instrument == nil && effect == nil { cr_render(core,left,right,Int32(frames)); return noErr }
         var offset = 0
         while offset < frames {
-            let n = min(1024,frames-offset), l = left+offset, r = right+offset
-            let count = AUAudioFrameCount(n)
-            cr_render_sources(core,l,r,Int32(n))
-            if let instrument {
-                instrument.syncClock(core)
-                if let events = cr_midi_events(core) {
-                    for i in 0..<Int(cr_midi_count(core)) {
-                        let e = events[i]
-                        let status = MusicDeviceMIDIEvent(instrument.midiUnit,UInt32(e.status),UInt32(e.note),UInt32(e.velocity),UInt32(e.offset))
+            let n = min(Int(CR_BLOCK),frames-offset), l = left+offset, r = right+offset
+            cr_begin_block(core,l,r,Int32(n))
+            if let events = cr_midi_events(core) {
+                for i in 0..<Int(cr_midi_count(core)) {
+                    let e = events[i]
+                    if e.pad < 0 {
+                        for unit in padInstruments.values { MusicDeviceMIDIEvent(unit.midiUnit,UInt32(e.status),UInt32(e.note),0,UInt32(e.offset)) }
+                    }
+                    let target = padInstruments[Int(e.pad)] ?? instrument
+                    if let target {
+                        let status = MusicDeviceMIDIEvent(target.midiUnit,UInt32(e.status),UInt32(e.note),UInt32(e.velocity),UInt32(e.offset))
                         if status != noErr { return status }
                     }
                 }
-                let status = instrument.render(count)
+            }
+            if let instrument {
+                instrument.syncClock(core)
+                let status = instrument.render(AUAudioFrameCount(n))
                 guard status == noErr else { return status }
-                let bus = instrument.outBus.floatChannelData!
-                for i in 0..<n { l[i] += bus[0][i]; r[i] += bus[1][i] }
+                if cr_shared_instrument_audible(core) {
+                    let bus = instrument.outBus.floatChannelData!
+                    for i in 0..<n { l[i] += bus[0][i]; r[i] += bus[1][i] }
+                }
+            }
+            var mask = cr_active_buses(core)
+            for (index, unit) in padInstruments {
+                unit.syncClock(core)
+                let status = unit.render(AUAudioFrameCount(n))
+                guard status == noErr else { return status }
+                let a = cr_pad_buffer(core,Int32(index),0)!, b = cr_pad_buffer(core,Int32(index),1)!
+                let bus = unit.outBus.floatChannelData!
+                for i in 0..<n { a[i] += bus[0][i]; b[i] += bus[1][i] }
+                mask |= UInt64(1) << index
+            }
+            for index in padInserts.keys { mask |= UInt64(1) << index }
+            while mask != 0 {
+                let index = mask.trailingZeroBitCount, pad = Int32(index)
+                mask &= mask-1
+                cr_strip_fx(core,pad,Int32(n))
+                if let insert = padInserts[index] {
+                    let status = insertAudio(insert,core,cr_pad_buffer(core,pad,0)!,cr_pad_buffer(core,pad,1)!,n)
+                    guard status == noErr else { return status }
+                }
+                cr_sum_strip(core,pad,l,r,Int32(n))
             }
             cr_process_master(core,l,r,Int32(n))
             if let effect {
-                effect.syncClock(core)
-                let input = effect.inBus!
-                input.frameLength = count
-                input.floatChannelData![0].update(from:l,count:n); input.floatChannelData![1].update(from:r,count:n)
-                let status = effect.render(count)
+                let status = insertAudio(effect,core,l,r,n)
                 guard status == noErr else { return status }
-                l.update(from:effect.outBus.floatChannelData![0],count:n); r.update(from:effect.outBus.floatChannelData![1],count:n)
             }
             offset += n
         }
