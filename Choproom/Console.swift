@@ -112,17 +112,8 @@ struct Console: View {
             let half = max(0,(space.size.width-gutter)/2)
             HStack(spacing:gutter) {
                 if leftHand { landscapePadDetails.frame(width:half) }
-                VStack(spacing:5) {
-                    HStack {
-                        BankSelector(selected:studio.bank,select:studio.selectBank)
-                        Spacer()
-                        Button("Edit pad",systemImage:"slider.horizontal.3") { padEdit = true }
-                            .labelStyle(.iconOnly)
-                    }
-                    GeometryReader { grid in
-                        let rowHeight = max(0,(grid.size.height - 15)/4)
-                        padGrid(rowHeight:rowHeight)
-                    }
+                GeometryReader { grid in
+                    padGrid(rowHeight:max(0,(grid.size.height-15)/4))
                 }.frame(width:half)
                 if !leftHand { landscapePadDetails.frame(width:half) }
             }
@@ -133,6 +124,7 @@ struct Console: View {
     private var landscapePadDetails: some View {
         ScrollView {
             VStack(alignment:.leading,spacing:12) {
+                BankSelector(selected:studio.bank,select:studio.selectBank)
                 sampleStrip
                 if let sample = studio.sample { WaveView(sample:sample,selected:nil).frame(height:60) }
                 Text(padName(studio.pad) + " · " + studio.padTitle(studio.pad)).font(.headline)
