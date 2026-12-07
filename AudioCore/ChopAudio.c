@@ -13,7 +13,7 @@ typedef struct {
     int outputFrames, hop, phase;
     double pitch, grain, previousGrain;
 } Voice;
-typedef enum { AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, PATTERN_LENGTH, MIX, CLOCK, TRANSPORT, HIT, RELEASE, AUDITION } Kind;
+typedef enum { PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, PATTERN_LENGTH, MIX, CLOCK, TRANSPORT, HIT, RELEASE, AUDITION } Kind;
 typedef struct {
     float points[128];
     uint16_t pages[8];
@@ -75,7 +75,8 @@ struct CREngine {
     bool sequenced[CR_PADS];
     int blockStart; double bpm, swing, position; int pattern, step; bool playing;
     bool prepared;
-    uint16_t automated[65];
+    uint16_t automated[65], holding[65];
+    float heldValue[65][13];
     float points[65][13][128];
     CRMix baseMix[65];
     float baseLevel[64],basePan[64];
@@ -165,6 +166,10 @@ static bool send(CREngine *e, Command c) {
     if (next == atomic_load_explicit(&e->tail, memory_order_acquire)) return false;
     e->queue[head] = c; atomic_store_explicit(&e->head, next, memory_order_release);
     return true;
+}
+bool cr_perform(CREngine *e,int target,int param,float value) {
+    if(target<0 || target>64 || param<0 || param>=13 || (target==64 && param<2)) return false;
+    return send(e,(Command){.kind=PERFORM,.index=target,.bank=param,.a=value});
 }
 bool cr_automation(CREngine *e,int target,int param,const float *points) {
     if(target<0 || target>64 || param<0 || param>=13 || (target==64 && param<2) || !points) return false;
@@ -287,12 +292,13 @@ static void recall(CREngine *e,int n) {
     CRMix m=e->baseMix[n];
     if(n<64) {e->pads[n].level=e->baseLevel[n]; e->pads[n].pan=e->basePan[n];}
     int length=4*e->patternBeats[e->pattern];
-    unsigned mask=e->playing ? e->automated[n] : 0;
+    unsigned mask=(e->playing ? e->automated[n] : 0) | e->holding[n];
     while(mask) {
         int p=__builtin_ctz(mask); mask &= mask-1;
         const float *points=e->points[n][p];
         float v=NAN;
-        for(int k=0;k<length;k++) {
+        if(e->holding[n] & (1u<<p)) v=e->heldValue[n][p];
+        else for(int k=0;k<length;k++) {
             v=points[(e->step+length-k)%length]; if(isfinite(v)) break;
         }
         if(!isfinite(v)) continue;
@@ -326,6 +332,12 @@ static void consume(CREngine *e) {
     while (tail!=head) {
         Command c=e->queue[tail]; tail=(tail+1)%QUEUE;
         switch(c.kind) {
+            case PERFORM: {
+                unsigned bit=1u<<c.bank;
+                if(isfinite(c.a)) {e->holding[c.index]|=bit; e->heldValue[c.index][c.bank]=(float)c.a;}
+                else e->holding[c.index]&=~bit;
+                recall(e,c.index);break;
+            }
             case AUTO_LANE: {
                 memcpy(e->points[c.index][c.bank],c.points,sizeof(c.points));
                 uint16_t bit=1u<<c.bank; e->automated[c.index] &= ~bit;
@@ -338,7 +350,7 @@ static void consume(CREngine *e) {
                 if (c.pad.solo) e->solos |= bit; else e->solos &= ~bit;
                 if (e->pads[c.index].midiNotePlusOne!=c.pad.midiNotePlusOne || c.pad.isolated!=e->pads[c.index].isolated || c.pad.muted || (!c.pad.isolated && c.pad.level<=0)) note_off(e,c.index);
                 e->pads[c.index]=c.pad; e->baseLevel[c.index]=c.pad.level; e->basePan[c.index]=c.pad.pan;
-                if(e->automated[c.index]) recall(e,c.index);
+                if(e->automated[c.index] || e->holding[c.index]) recall(e,c.index);
                 if (previous!=e->solos)
                     for (int n=0;n<CR_PADS;n++) if (e->held[n] && !audible(e,n)) note_off(e,n);
                 break;

@@ -12,7 +12,7 @@ concurrency:
 jobs:
   release:
     if: github.ref == 'refs/heads/release/testflight'
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
       BUNDLE_ID: uk.toff74.lightstudio
@@ -40,7 +40,8 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "Device SDK $sdk"; test "${sdk%%.*}" = 27
           archive="$RUNNER_TEMP/LightStudio.xcarchive"
           xcodebuild archive -project LightStudio.xcodeproj -scheme LightStudio -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$archive" \

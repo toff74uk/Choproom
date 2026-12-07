@@ -22,6 +22,7 @@ struct Console: View {
     @State private var padEdit = false
     @State private var share = false
     @State private var plugins = false
+    @State private var perform = false
     @State private var tempoEditor = false
     @AppStorage("leftHandLayout") private var leftHand = false
     var body: some View {
@@ -49,6 +50,7 @@ struct Console: View {
         }
         .disabled(!studio.ready || studio.busy)
         .sheet(isPresented: $plugins, onDismiss: { studio.savePluginStates(); studio.flush() }) { PluginDesk(studio:studio) }
+        .sheet(isPresented:$perform) { PerformanceSheet(studio:studio) }
         .sheet(isPresented: $tempoEditor) {
             TempoEditor(studio:studio).presentationDetents([.medium,.large])
         }
@@ -98,6 +100,7 @@ struct Console: View {
                 Image(systemName: studio.playing ? "stop.fill" : "play.fill").foregroundStyle(Paint.mint)
             }.buttonStyle(ConsoleKey()).accessibilityLabel(studio.playing ? "Stop pattern" : "Play pattern")
             Menu {
+                Button("Perform",systemImage:"dial.medium") {perform=true}
                 Button("Import audio", systemImage: "folder") { chooser = true }.disabled(studio.recording)
                 Button("Add disco-house demo", systemImage: "music.note.list") { Task { await studio.addDiscoDemo() } }.disabled(studio.recording)
                 Button("Sample library", systemImage: "waveform") { library = true }
@@ -128,6 +131,7 @@ struct Console: View {
                 sampleStrip
                 if let sample = studio.sample { WaveView(sample:sample,selected:nil).frame(height:60) }
                 Text(padName(studio.pad) + " · " + studio.padTitle(studio.pad)).font(.headline)
+                Button("Perform",systemImage:"dial.medium") {perform=true}
                 Button("Edit pad",systemImage:"slider.horizontal.3") { padEdit = true }
             }
         }
@@ -165,6 +169,7 @@ struct Console: View {
                 Text(padName(studio.pad)).font(.system(.subheadline,design:.monospaced,weight:.bold)).foregroundStyle(Paint.banks[studio.bank])
                 Text(studio.padTitle(studio.pad)).font(.subheadline).lineLimit(1)
                 Spacer()
+                Button("Perform",systemImage:"dial.medium") {perform=true}
                 Button("Edit pad", systemImage: "slider.horizontal.3") { padEdit = true }.font(.subheadline)
             }.padding(.horizontal, 5).frame(minHeight: 40)
         }

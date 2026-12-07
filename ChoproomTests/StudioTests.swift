@@ -59,6 +59,29 @@ import AudioToolbox
         restored.suspend()
     }
 
+    func testPerformanceSwitchAndStarterGroove() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root);await studio.open()
+        studio.selectSheet(.hipHop)
+        let control=try XCTUnwrap(studio.controls.first(where:{$0.hold != nil}))
+        let original=studio.performanceValue(control)
+        studio.hold(control);XCTAssertEqual(studio.performanceValue(control),try XCTUnwrap(control.hold))
+        studio.lift(control);XCTAssertEqual(studio.performanceValue(control),original)
+        let before=studio.session.patterns[0][0].pages
+        await studio.loadGroove(.hipHop)
+        XCTAssertEqual(studio.session.patterns[0][0].pages,before)
+        XCTAssertEqual(studio.session.tempo,92);XCTAssertEqual(studio.session.beats(studio.pattern),8)
+        XCTAssertTrue(studio.session.patterns[studio.pattern][0].on(6))
+        var knob=PerformanceControl("Hat pan",.pan,target:2)
+        studio.selectSheet(.custom);studio.saveControls([knob]);studio.turn(knob,0.4)
+        knob.hold = -1;studio.saveControls([knob]);studio.hold(knob);studio.suspend()
+        let restored=Studio(folder:root);await restored.open()
+        XCTAssertEqual(restored.sheetType,.custom);XCTAssertEqual(restored.controls.first?.name,"Hat pan")
+        XCTAssertEqual(restored.session.pads[2].pan,0.4);XCTAssertTrue(restored.heldControls.isEmpty)
+        restored.suspend()
+    }
+
     func testOddLengthExportAndOldLaneMigration() async throws {
         let old = try JSONDecoder().decode(Lane.self,from:Data("4369".utf8))
         XCTAssertEqual(old.pages,[0x1111,0,0,0,0,0,0,0])

@@ -121,6 +121,8 @@ struct Session: Codable {
         if slot == .instrument { instrument = state } else { insert = state }
     }
 
+    var performanceSheets:[String:[PerformanceControl]]?
+    var selectedSheet:String?
     var automation:[AutoLane]?
     var groups:[MixerGroup]?
     func group(_ n:Int) -> MixerGroup? { groups?.first { $0.members.contains(n) } }
@@ -215,4 +217,57 @@ struct MixerGroup: Codable,Identifiable {
     var volume=1.0
     var mute=false
     var solo=false
+}
+
+enum PerformanceTemplate:String,CaseIterable {
+    case house="French House", hipHop="Hip Hop", custom="Custom"
+    var bpm:Int {self == .hipHop ? 92 : 124}
+    var controls:[PerformanceControl] {
+        switch self {
+        case .house: return [
+            .init("Filter sweep",.cutoff),.init("Resonance",.resonance),
+            .init("Glue",.compression),.init("Drive",.drive),
+            .init("Echo throw",.delay,hold:0.82),.init("Bass cut",.low,hold: -12)]
+        case .hipHop: return [
+            .init("Dust",.crush),.init("Warmth",.drive),
+            .init("Low end",.low),.init("Room",.reverb),
+            .init("Underwater",.cutoff,hold:520),.init("Snare echo",.delay,target:1,hold:0.86)]
+        case .custom:return []
+        }
+    }
+}
+struct PerformanceControl:Codable,Identifiable {
+    var id=UUID()
+    var name:String
+    var target:Int
+    var parameter:AutoControl
+    var hold:Double?
+    init(_ name:String,_ parameter:AutoControl,target:Int=64,hold:Double?=nil) {
+        self.name=name;self.parameter=parameter;self.target=target;self.hold=hold
+    }
+}
+extension AutoControl {
+    func normalised(_ value:Double) -> Double {
+        if self == .cutoff {return log(value/range.lowerBound)/log(range.upperBound/range.lowerBound)}
+        return (value-range.lowerBound)/(range.upperBound-range.lowerBound)
+    }
+    func fromNormalised(_ fraction:Double) -> Double {
+        let t=max(0,min(1,fraction))
+        if self == .cutoff {return range.lowerBound*pow(range.upperBound/range.lowerBound,t)}
+        return range.lowerBound+t*(range.upperBound-range.lowerBound)
+    }
+    func apply(_ value:Double,to rack:inout Rack) {
+        switch self {
+        case .cutoff:rack.cutoff=value
+        case .resonance:rack.resonance=value
+        case .compression:rack.compression=value
+        case .drive:rack.drive=value
+        case .crush:rack.crush=value
+        case .delay:rack.delay=value
+        case .reverb:rack.reverb=value
+        case .volume,.pan:break
+        default:
+            var bands=(0..<4).map {rack.band($0)}; bands[rawValue-9]=value;rack.bands=bands
+        }
+    }
 }

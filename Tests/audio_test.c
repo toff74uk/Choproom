@@ -52,6 +52,9 @@ int main(void) {
         assert(cr_automation(q,0,0,points));cr_clock(q,120,0,0);cr_transport(q,true);cr_hit(q,0,1);
         cr_render(q,left,right,9000);
         assert(fabsf(left[5512]-.26f)<.0001f && left[5513]==0 && left[8999]==0);
+        cr_perform(q,0,0,0.8f);cr_render(q,left,right,256);
+        assert(fabsf(left[50]-.208f)<.0001f);
+        cr_perform(q,0,0,NAN);cr_render(q,left,right,64);assert(left[50]==0);
         cr_destroy(q);
     }
     CREngine *fx=cr_create(); assert(fx); cr_share_clips(fx,e);

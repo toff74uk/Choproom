@@ -36,7 +36,7 @@ struct DrumPad: View {
     }
 }
 
-private final class TriggerControl: UIControl {
+final class TriggerControl: UIControl {
     var press: () -> Void = {}, lift: () -> Void = {}
     private var engaged = false
     override func didMoveToWindow() {
@@ -59,7 +59,7 @@ private final class TriggerControl: UIControl {
         return true
     }
 }
-private struct PadTouch: UIViewRepresentable {
+struct PadTouch: UIViewRepresentable {
     let label: String, press: () -> Void, release: () -> Void
     func makeUIView(context: Context) -> TriggerControl {
         let view = TriggerControl(); view.isAccessibilityElement = true; view.accessibilityTraits = .button; view.isExclusiveTouch = false

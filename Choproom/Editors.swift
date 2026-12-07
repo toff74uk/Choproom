@@ -620,3 +620,144 @@ private struct GroupEditor:View {
         }
     }
 }
+
+struct PerformanceSheet:View {
+    @ObservedObject var studio:Studio
+    @Environment(\.dismiss) private var dismiss
+    @State private var editing=false
+    @State private var assignment:PerformanceControl?
+    @State private var confirmGroove=false
+    var body:some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment:.leading,spacing:14) {
+                    Picker("Performance sheet",selection:Binding(get:{studio.sheetType},set:{studio.selectSheet($0)})) {
+                        ForEach(PerformanceTemplate.allCases,id:\.self) {t in Text(t.rawValue).tag(t)}
+                    }.pickerStyle(.segmented)
+                    HStack {
+                        Button(studio.playing ? "Stop" : "Play",systemImage:studio.playing ? "stop.fill":"play.fill") {studio.transport()}
+                        Text("\(Int(studio.session.tempo)) BPM").font(.caption.monospacedDigit())
+                        Spacer()
+                        Button(editing ? "Play controls" : "Edit controls") {studio.releasePerformance();editing.toggle()}
+                    }.buttonStyle(.bordered)
+                    if editing {
+                        Button("Add control",systemImage:"plus") {assignment=PerformanceControl("Filter",.cutoff)}
+                    }
+                    if studio.controls.isEmpty && !editing {
+                        Button("Add your first control") {editing=true;assignment=PerformanceControl("Filter",.cutoff)}
+                    }
+                    LazyVGrid(columns:[GridItem(.adaptive(minimum:130),spacing:10)],spacing:10) {
+                        ForEach(studio.controls) { c in
+                            if editing {
+                                Button {assignment=c} label:{
+                                    VStack {Image(systemName:c.hold==nil ? "dial.medium":"button.horizontal");Text(c.name);Text("Edit").font(.caption)}
+                                        .frame(maxWidth:.infinity,minHeight:100).background(Paint.panel,in:RoundedRectangle(cornerRadius:10))
+                                }.buttonStyle(.plain)
+                            } else { PerformanceTile(studio:studio,c:c) }
+                        }
+                    }
+                    if studio.sheetType != .custom {
+                        Button("Load "+studio.sheetType.rawValue+" groove",systemImage:"music.note.list") {confirmGroove=true}
+                        if studio.session.performanceSheets?[PerformanceTemplate.custom.rawValue]?.isEmpty != false {
+                            Button("Copy controls to Custom") {
+                                let controls=studio.controls;studio.selectSheet(.custom);studio.saveControls(controls);editing=true
+                            }
+                        }
+                    }
+                    Toggle("Write automation",isOn:$studio.writeAutomation)
+                }.padding()
+            }.background(Paint.ground).navigationTitle("Perform").navigationBarTitleDisplayMode(.inline)
+            .toolbar {Button("Done") {studio.releasePerformance();dismiss()}}
+            .confirmationDialog("Load an 8-beat groove at \(studio.sheetType.bpm) BPM into an empty pattern?",isPresented:$confirmGroove,titleVisibility:.visible) {
+                Button("Load groove") {Task {await studio.loadGroove(studio.sheetType)}}
+            }
+            .sheet(item:$assignment) {control in PerformanceAssignment(studio:studio,c:control)}
+            .onAppear {if studio.session.performanceSheets?[studio.sheetType.rawValue]==nil {studio.selectSheet(studio.sheetType)}}
+            .onDisappear {studio.releasePerformance()}
+        }
+    }
+}
+
+private struct PerformanceTile:View {
+    @ObservedObject var studio:Studio
+    let c:PerformanceControl
+    @State private var start:Double?
+    var body:some View {
+        let value=studio.performanceValue(c),t=c.parameter.normalised(value)
+        let active=studio.heldControls.contains {$0.id==c.id}
+        VStack(spacing:5) {
+            if c.hold==nil {
+                ZStack {
+                    Circle().trim(from:0,to:0.75).stroke(Paint.raised,style:StrokeStyle(lineWidth:6,lineCap:.round))
+                    Circle().trim(from:0,to:0.75*max(0,min(1,t))).stroke(Paint.mint,style:StrokeStyle(lineWidth:6,lineCap:.round))
+                }.rotationEffect(.degrees(135)).frame(width:46,height:46)
+                Text(c.parameter.display(value)).font(.caption.monospacedDigit())
+            } else {
+                Image(systemName:active ? "button.horizontal.fill":"button.horizontal").font(.title2)
+                Text(active ? "Held" : "Hold").font(.caption)
+            }
+            Text(c.name).font(.headline).lineLimit(1)
+            Text((c.target==64 ? "Master" : padName(c.target))+" · "+c.parameter.title).font(.caption2)
+        }.frame(maxWidth:.infinity,minHeight:115)
+        .background(active ? Paint.coral : Paint.panel,in:RoundedRectangle(cornerRadius:10))
+        .overlay {
+            if c.hold != nil {
+                PadTouch(label:c.name+", hold switch",press:{studio.hold(c)},release:{studio.lift(c)})
+            } else {
+                Color.clear.contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance:0).onChanged {g in
+                        if start==nil {start=t}
+                        studio.turn(c,c.parameter.fromNormalised((start ?? t)-g.translation.height/140))
+                    }.onEnded {_ in start=nil})
+                    .accessibilityElement().accessibilityLabel(c.name).accessibilityValue(c.parameter.display(value))
+                    .accessibilityAdjustableAction { direction in
+                        studio.turn(c,c.parameter.fromNormalised(t+(direction == .increment ? 0.025 : -0.025)))
+                    }
+            }
+        }
+    }
+}
+
+private struct PerformanceAssignment:View {
+    @ObservedObject var studio:Studio
+    @State var c:PerformanceControl
+    @Environment(\.dismiss) private var dismiss
+    var body:some View {
+        NavigationStack {
+            Form {
+                TextField("Name",text:$c.name)
+                Picker("Control type",selection:Binding(get:{c.hold != nil},set:{c.hold=$0 ? c.parameter.fromNormalised(0.75) : nil})) {
+                    Text("Knob").tag(false);Text("Momentary switch").tag(true)
+                }
+                Picker("Channel",selection:$c.target) {
+                    Text("Master").tag(64)
+                    ForEach(0..<64,id:\.self) {n in
+                        if studio.session.pads[n].instrumentNote==nil || studio.session.pads[n].hasInstrumentStrip {
+                            Text(padName(n)+" · "+studio.padTitle(n)).tag(n)
+                        }
+                    }
+                }.onChange(of:c.target) {_,target in
+                    if target==64 && c.parameter.rawValue<2 {c.parameter = .cutoff}
+                }
+                Picker("Parameter",selection:$c.parameter) {
+                    ForEach(AutoControl.allCases.filter {c.target<64 || $0.rawValue>=2},id:\.self) {p in Text(p.title).tag(p)}
+                }.onChange(of:c.parameter) {_,p in if c.hold != nil {c.hold=p.fromNormalised(0.75)}}
+                if let v=c.hold {
+                    ValueSlider(label:"Value while held",readout:c.parameter.display(v),
+                        value:Binding(get:{c.parameter.normalised(v)},set:{c.hold=c.parameter.fromNormalised($0)}),range:0...1)
+                }
+                if studio.controls.contains(where:{$0.id==c.id}) {
+                    Button("Remove control",role:.destructive) {studio.saveControls(studio.controls.filter {$0.id != c.id});dismiss()}
+                }
+            }.navigationTitle("Assign control").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) {Button("Cancel") {dismiss()}}
+                ToolbarItem(placement:.confirmationAction) {Button("Save") {
+                    var items=studio.controls
+                    if let i=items.firstIndex(where:{$0.id==c.id}) {items[i]=c} else {items.append(c)}
+                    studio.saveControls(items);dismiss()
+                }.disabled(c.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
+            }
+        }
+    }
+}

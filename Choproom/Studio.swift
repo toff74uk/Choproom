@@ -253,6 +253,102 @@ import SwiftUI
         changed()
     }
     private func syncPad(_ n: Int) { cr_pad(sound.core, Int32(n), SoundEngine.native(session.pads[n], in: session, number:n)) }
+    @Published private(set) var heldControls:[PerformanceControl]=[]
+    var sheetType:PerformanceTemplate {PerformanceTemplate(rawValue:session.selectedSheet ?? "") ?? .house}
+    var controls:[PerformanceControl] {session.performanceSheets?[sheetType.rawValue] ?? []}
+    func selectSheet(_ type:PerformanceTemplate) {
+        releasePerformance()
+        if session.performanceSheets==nil {session.performanceSheets=[:]}
+        if session.performanceSheets?[type.rawValue]==nil {session.performanceSheets?[type.rawValue]=type.controls}
+        session.selectedSheet=type.rawValue;changed()
+    }
+    func saveControls(_ items:[PerformanceControl]) {
+        releasePerformance();let key=sheetType.rawValue
+        session.performanceSheets?[key]=items;changed()
+    }
+    func performanceValue(_ c:PerformanceControl) -> Double {
+        if let held=heldControls.last(where:{$0.target==c.target && $0.parameter==c.parameter}),let value=held.hold {return value}
+        let pad=session.pads.indices.contains(c.target) ? session.pads[c.target] : nil
+        let rack=c.target==64 ? session.rack : pad?.fx ?? Rack()
+        let step=head
+        if playing, let lane=session.automation?.first(where:{$0.pattern==pattern && $0.target==c.target && $0.control==c.parameter}),
+           let key=lane.points.keys.filter({$0<=step}).max() ?? lane.points.keys.filter({$0<session.beats(pattern)*4}).max(),
+           let value=lane.points[key] {return value}
+        return c.parameter.value(pad,rack)
+    }
+    func turn(_ c:PerformanceControl,_ value:Double) {
+        guard (0...64).contains(c.target) else {return}
+        if c.parameter == .volume || c.parameter == .pan {
+            guard c.target<64 else {return}
+            if c.parameter == .volume {mixPad(c.target,\.level,value)} else {mixPad(c.target,\.pan,value)}
+        } else {
+            var rack=c.target==64 ? session.rack : session.pads[c.target].fx ?? Rack()
+            c.parameter.apply(value,to:&rack)
+            let names=["","","Low-pass filter","Low-pass filter","Compressor","Saturation","Bitcrusher","Tempo delay","Room reverb"]
+            let name=c.parameter.rawValue>=9 ? "Graphic EQ" : names[c.parameter.rawValue]
+            if rack.enabledEffects != nil && rack.enabledEffects?.contains(name)==false {rack.enabledEffects?.append(name)}
+            if c.target==64 {setMasterRack(rack)} else {setPadRack(c.target,rack)}
+        }
+    }
+    private var holdOrigins:[UUID:Double]=[:]
+    func hold(_ c:PerformanceControl) {
+        guard let value=c.hold,!heldControls.contains(where:{$0.id==c.id}) else {return}
+        holdOrigins[c.id]=performanceValue(c);heldControls.append(c)
+        cr_perform(sound.core,Int32(c.target),Int32(c.parameter.rawValue),Float(value))
+        if writeAutomation,playing,head>=0 {point(c.target,c.parameter,head,value)}
+    }
+    func lift(_ c:PerformanceControl) {
+        guard let i=heldControls.firstIndex(where:{$0.id==c.id}) else {return}
+        let latest=heldControls.last(where:{$0.target==c.target && $0.parameter==c.parameter})?.id==c.id
+        heldControls.remove(at:i)
+        let was=holdOrigins.removeValue(forKey:c.id)
+        if !latest {
+            if let next=heldControls.dropFirst(i).first(where:{$0.target==c.target && $0.parameter==c.parameter}) {holdOrigins[next.id]=was}
+            return
+        }
+        let next=heldControls.last(where:{$0.target==c.target && $0.parameter==c.parameter})?.hold
+        cr_perform(sound.core,Int32(c.target),Int32(c.parameter.rawValue),Float(next ?? .nan))
+        if writeAutomation,playing,let v=next ?? was,head>=0 {point(c.target,c.parameter,head,v)}
+    }
+    func releasePerformance() {for c in heldControls.reversed() {lift(c)}}
+    func loadGroove(_ type:PerformanceTemplate) async {
+        guard type != .custom,ready,!busy,!recording else {return}
+        guard let b=session.patterns.indices.first(where:{ index in
+            session.patterns[index].allSatisfy { $0.pages.allSatisfy { $0==0 } } &&
+                !(session.automation ?? []).contains { $0.pattern==index }
+        }) else {message="All four patterns are in use. Clear a pattern to load a starter groove.";return}
+        let kit=session.samples.first { $0.discoKit==true && $0.cuts==Sample.equal(16,frames:$0.frames) }
+        let existing=(0..<4).first { bank in
+            kit != nil && (0..<16).allSatisfy {i in let p=session.pads[bank*16+i];return p.sample==kit?.id && p.slice==i && p.instrumentNote==nil}
+        }
+        let empty=(0..<4).first { bank in (bank*16..<bank*16+16).allSatisfy {n in
+            let p=session.pads[n];return p.sample==nil && p.instrumentNote==nil && p.fx==nil && p.insert==nil &&
+                session.patterns.allSatisfy {$0[n].pages.allSatisfy {$0==0}} && session.group(n)==nil
+        }}
+        guard let bank=existing ?? empty else {message="The starter groove needs a free pad bank for its sounds.";return}
+        busy=true;defer {busy=false}
+        do {
+            if existing==nil {try await installDiscoDemo(bank:bank,pattern:b)}
+            if playing {transport()}
+            releasePerformance();clock(tempo:Double(type.bpm),swing:type == .hipHop ? 0.18 : 0.08,pattern:b)
+            selectBank(bank);setBeats(8)
+            for i in 0..<16 {session.patterns[b][bank*16+i]=Lane()}
+            let hits:[(Int,[Int])] = type == .house ? [
+                (0,[0,4,8,12,16,20,24,28]),(4,[4,12,20,28]),(3,[2,6,10,14,18,22,26,30]),
+                (7,[3,7,11,15,19,23,27,31]),(10,[2,7,10,18,23,26,30]),(9,[0,6,12,16,22,28])
+            ] : [
+                (0,[0,6,10,16,19,26,30]),(1,[4,12,20,28,31]),(2,[0,2,5,8,10,14,16,18,21,24,26,29,30]),
+                (7,[7,15,23]),(11,[0,10,16,26]),(6,[11,27])
+            ]
+            for (i,steps) in hits {for step in steps {session.patterns[b][bank*16+i].set(step,on:true)}}
+            SoundEngine.configure(sound.core,project:session,pattern:b)
+            if type == .hipHop,bank != 0,var sheet=session.performanceSheets?[type.rawValue],
+               let i=sheet.firstIndex(where:{$0.name=="Snare echo" && $0.target==1}) {
+                sheet[i].target=bank*16+1;saveControls(sheet)
+            }
+            changed();flush()
+        } catch {message=error.localizedDescription}
+    }
     @Published var writeAutomation=false
     func setGroup(_ group:MixerGroup, remove:Bool=false) {
         var groups=session.groups ?? []
@@ -272,18 +368,7 @@ import SwiftUI
         for lane in lanes where lane.target==target && lane.pattern==pattern {
             guard let key=lane.points.keys.filter({ $0<=step }).max() ?? lane.points.keys.filter({ $0<length }).max(),
                   let value=lane.points[key] else {continue}
-            switch lane.control {
-            case .cutoff:result.cutoff=value
-            case .resonance:result.resonance=value
-            case .compression:result.compression=value
-            case .drive:result.drive=value
-            case .crush:result.crush=value
-            case .delay:result.delay=value
-            case .reverb:result.reverb=value
-            case .volume,.pan:break
-            default:
-                var bands=(0..<4).map {result.band($0)};bands[lane.control.rawValue-9]=value;result.bands=bands
-            }
+            lane.control.apply(value,to:&result)
         }
         return result
     }
@@ -401,6 +486,7 @@ import SwiftUI
         playing.toggle(); cr_transport(sound.core, playing)
     }
     func suspend() {
+        releasePerformance()
         if recording { finishMic() }
         playing = false
         cr_transport(sound.core,false)

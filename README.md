@@ -27,9 +27,13 @@ Choose **Add FX → Graphic EQ** in Mixer or Master to boost or cut four fixed b
 
 Enable **Write automation**, play a pattern and move a pad volume, pan or stock FX control. Open **Steps → Automation** to select a pad or the master, choose a control, and add, adjust or remove a point at a sixteenth-note step. The pattern holds each value until its next point, including across the loop boundary. Export and resample include those moves.
 
+## Perform
+
+Open **Perform** from Pads or the studio menu. French House and Hip Hop provide ready-mapped stock controls. **Load groove** adds an eight-beat stock rhythm to an empty pattern and sets its tempo. Choosing a sheet on its own keeps the current song playing. Drag a knob up or down, or hold a switch and lift to release its effect. **Edit controls** lets you name each control, choose its pad or the master, select a parameter and set a switch’s held value. **Custom** starts empty and saves with the session.
+
 ## Build and test
 
-Open `LightStudio.xcodeproj` in Xcode 16 or later, select **LightStudio**, then choose an iPhone or iPad simulator and run. Minimum deployment target is iOS/iPadOS 17. For a personal device, select your Apple development team in Signing & Capabilities. Use Product → Test to check import, pad mapping, resampling, export and session restore.
+Open `LightStudio.xcodeproj` in Xcode 27, select **LightStudio**, then choose an iPhone or iPad simulator and run. Minimum deployment target is iOS/iPadOS 17. For a personal device, select your Apple development team in Signing & Capabilities. Use Product → Test to check import, pad mapping, resampling, export and session restore.
 
 The SwiftUI interface uses AVFoundation for device I/O, capture and decoding. A C11 stereo engine provides sample playback, the sequencer and effects. Run its checks on macOS or Linux:
 

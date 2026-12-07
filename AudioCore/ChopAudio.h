@@ -33,6 +33,8 @@ void cr_share_clips(CREngine *borrower, const CREngine *owner);
 bool cr_pad(CREngine *e, int pad, CRPad settings);
 bool cr_pad_fx(CREngine *e, int pad, CRMix fx);
 // A lane contains 128 sixteenth-note values. NaN denotes a step without a point.
+// Momentary overrides are transient. NaN releases a control back to its current lane/base.
+bool cr_perform(CREngine *e,int target,int parameter,float value);
 bool cr_automation(CREngine *e,int target,int parameter,const float *points);
 int cr_prepare_block(CREngine *e,int limit);
 bool cr_lane(CREngine *e, int pattern, int pad, int beats, const uint16_t pages[8]);
