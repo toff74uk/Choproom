@@ -66,6 +66,30 @@ int main(void) {
     cr_render(m,left,right,100); cr_host_publish(clock,m); clockTime=cr_host_time(clock);
     assert(clockTime.samplePosition==12000 && fabs(clockTime.beat-12000./22050)<1e-9);
     cr_host_clock_destroy(clock);
+    // Live fader, multiple solos across banks and mute priority on sustained voices.
+    CREngine *mix=cr_create(); assert(mix); cr_share_clips(mix,e);
+    CRPad kick={.clip=0,.end=2000,.level=.5f}, duplicate=kick;
+    cr_pad(mix,0,kick); cr_pad(mix,63,duplicate);
+    cr_hit(mix,0,1); cr_hit(mix,63,1); cr_render(mix,left,right,128);
+    assert(fabsf(left[100]-.52f)<.0001f);
+    kick.solo=true; kick.level=.25f; cr_pad(mix,0,kick); cr_render(mix,left,right,128);
+    assert(fabsf(left[100]-.13f)<.0001f);
+    duplicate.solo=true; cr_pad(mix,63,duplicate); cr_render(mix,left,right,128);
+    assert(fabsf(left[100]-.39f)<.0001f);
+    kick.muted=true; cr_pad(mix,0,kick); cr_render(mix,left,right,128);
+    assert(fabsf(left[100]-.26f)<.0001f);
+    cr_destroy(mix);
+    // An isolated delay return must follow its own fader/mute rather than another pad.
+    for (int muted=0;muted<2;muted++) {
+        mix=cr_create(); assert(mix); cr_share_clips(mix,e);
+        kick=(CRPad){.clip=0,.end=100,.level=1}; cr_pad(mix,0,kick);
+        cr_pad_fx(mix,0,(CRMix){.cutoff=18000,.delay=.5f});
+        cr_hit(mix,0,1); cr_render(mix,left,right,128);
+        kick.muted=muted!=0; kick.level=.5f; cr_pad(mix,0,kick);
+        cr_render(mix,left,right,14000);
+        assert(fabsf(left[13230-128+40]-(muted?0:.13f))<.0001f);
+        cr_destroy(mix);
+    }
     cr_destroy(m);
     cr_destroy(a); cr_destroy(b); cr_destroy(fx); cr_destroy(e);
     puts("Audio tests passed: stereo, slice limits, gate, reverse, tuning, swing, FX, render parity.");

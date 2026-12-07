@@ -183,21 +183,143 @@ struct PadSettings: View {
         }
     }
 }
-struct EffectsView: View {
+private struct MixerSelection: Identifiable {
+    let id: Int
+}
+
+struct PadMixer: View {
     @ObservedObject var studio: Studio
+    @State private var editing: MixerSelection?
     var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            HStack { Text("Master FX").font(.title2.bold()); Spacer(); Button("Reset") { studio.resetFX() } }
-            let cutoff = studio.session.rack.cutoff
-            ValueSlider(label:"Low-pass filter",readout:cutoff >= 1000 ? String(format:"%.1f kHz",cutoff/1000) : "\(Int(cutoff)) Hz",
-                        value:Binding(get:{log10(studio.session.rack.cutoff)},set:{studio.fx(\.cutoff,pow(10,$0))}),range:log10(40.0)...log10(18_000.0))
-            slider("Resonance",\.resonance); slider("Compressor",\.compression)
-            slider("Saturation",\.drive); slider("Bitcrusher",\.crush)
-            slider("Tempo delay · ⅛",\.delay); slider("Room reverb",\.reverb)
+        VStack(alignment:.leading,spacing:10) {
+            HStack {
+                Text("Pad mixer").font(.title2.bold())
+                Spacer()
+                BankSelector(selected:studio.bank,select:studio.selectBank)
+            }
+            ForEach(0..<16,id:\.self) { position in
+                let n = studio.bank * 16 + position
+                let pad = studio.session.pads[n]
+                VStack(alignment:.leading,spacing:4) {
+                    HStack {
+                        Text(padName(n)).font(.caption.monospaced().bold()).foregroundStyle(Paint.banks[studio.bank])
+                        Text(studio.padTitle(n)).font(.headline).lineLimit(1)
+                        Spacer()
+                        Button("FX") { editing = MixerSelection(id:n) }
+                            .buttonStyle(.bordered).accessibilityLabel("Effects for " + padName(n))
+                    }
+                    if pad.instrumentNote != nil && studio.sound.chain.padInstruments[n] == nil {
+                        Button("Enable instrument channel") { Task { await studio.prepareInstrumentStrip(n) } }
+                    } else {
+                        HStack {
+                            Slider(value:Binding(get:{studio.session.pads[n].level},set:{studio.mixPad(n,\.level,$0)}),in:0...1)
+                                .accessibilityLabel("Volume " + padName(n))
+                            Text("\(Int((pad.level*100).rounded()))%").font(.caption.monospacedDigit()).frame(minWidth:34)
+                            mixerSwitch("Mute",active:pad.mute,color:Paint.coral) { studio.mixPad(n,\.mute,!pad.mute) }
+                            mixerSwitch("Solo",active:pad.solo == true,color:Paint.gold) { studio.mixPad(n,\.solo,pad.solo != true) }
+                        }
+                    }
+                }.padding(10).background(Paint.panel,in:RoundedRectangle(cornerRadius:10))
+            }
+        }
+        .sheet(item:$editing) { selection in
+            NavigationStack {
+                ScrollView { EffectsView(studio:studio,pad:selection.id).padding() }
+                    .navigationTitle(padName(selection.id) + " · " + studio.padTitle(selection.id))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("Done") { editing = nil } }
+            }
         }
     }
-    private func slider(_ name: String, _ key: WritableKeyPath<Rack,Double>) -> some View {
-        let value = studio.session.rack[keyPath:key]
-        return ValueSlider(label:name,readout:"\(Int((value*100).rounded()))%",value:Binding(get:{studio.session.rack[keyPath:key]},set:{studio.fx(key,$0)}),range:0...1)
+    private func mixerSwitch(_ title: String,active: Bool,color: Color,action: @escaping () -> Void) -> some View {
+        Button(title,action:action).font(.caption.bold()).buttonStyle(.borderedProminent)
+            .tint(active ? color : Paint.raised).foregroundStyle(active ? Paint.ground : .white)
+            .accessibilityValue(active ? "On" : "Off")
+    }
+}
+
+private enum RackEffect: String, CaseIterable {
+    case compression = "Compressor", drive = "Saturation", crush = "Bitcrusher"
+    case cutoff = "Low-pass filter", delay = "Tempo delay", reverb = "Room reverb"
+    var key: WritableKeyPath<Rack,Double> {
+        switch self {
+        case .compression: return \.compression
+        case .drive: return \.drive
+        case .crush: return \.crush
+        case .cutoff: return \.cutoff
+        case .delay: return \.delay
+        case .reverb: return \.reverb
+        }
+    }
+    func active(_ rack: Rack) -> Bool {
+        if let enabled = rack.enabledEffects { return enabled.contains(rawValue) }
+        return self == .cutoff ? rack.cutoff < 18_000 || rack.resonance > 0 : rack[keyPath:key] > 0
+    }
+}
+
+struct EffectsView: View {
+    @ObservedObject var studio: Studio
+    var pad: Int? = nil
+    @State private var plugins = false
+    private var rack: Rack { pad.map { studio.session.pads[$0].fx ?? Rack() } ?? studio.session.rack }
+    private var insert: PluginState? {
+        if let pad { return studio.session.pads[pad].insert }
+        return studio.session.insert
+    }
+    private func setRack(_ updated: Rack) {
+        if let pad { studio.setPadRack(pad,updated) } else { studio.setMasterRack(updated) }
+    }
+    private func change(_ key: WritableKeyPath<Rack,Double>, _ value: Double) {
+        var next = rack; next[keyPath:key] = value; setRack(next)
+    }
+    private func enable(_ effect: RackEffect, _ on: Bool) {
+        var next = rack
+        next.enabledEffects = RackEffect.allCases.filter { $0 == effect ? on : $0.active(rack) }.map(\.rawValue)
+        if effect == .cutoff {
+            next.cutoff = on ? 8000 : 18000; next.resonance = 0
+        } else { next[keyPath:effect.key] = on ? 0.25 : 0 }
+        setRack(next)
+    }
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text(pad == nil ? "Mastering" : "Pad FX").font(.title2.bold())
+            if let pad, studio.session.pads[pad].instrumentNote != nil && studio.sound.chain.padInstruments[pad] == nil {
+                Button("Enable instrument channel") { Task { await studio.prepareInstrumentStrip(pad) } }
+            } else {
+                Menu {
+                    ForEach(RackEffect.allCases.filter { !$0.active(rack) },id:\.self) { effect in
+                        Button(effect.rawValue) { enable(effect,true) }
+                    }
+                    Button("AUv3 effect…") { plugins = true }
+                } label: { Label("Add FX",systemImage:"plus.circle.fill") }.buttonStyle(.bordered)
+                ForEach(RackEffect.allCases.filter { $0.active(rack) },id:\.self) { effect in
+                    VStack(alignment:.leading) {
+                        HStack {
+                            Text(effect.rawValue).font(.headline)
+                            Spacer()
+                            Button { enable(effect,false) } label: {
+                                Image(systemName:"minus.circle")
+                            }.accessibilityLabel("Remove " + effect.rawValue)
+                        }
+                        if effect == .cutoff {
+                            ValueSlider(label:"Cutoff",readout:String(format:"%.1f kHz",rack.cutoff/1000),
+                                        value:Binding(get:{log10(rack.cutoff)},set:{change(\.cutoff,pow(10,$0))}),
+                                        range:log10(40.0)...log10(18000.0))
+                            amount("Resonance",\.resonance)
+                        } else { amount("Amount",effect.key) }
+                    }.padding(10).background(Paint.panel,in:RoundedRectangle(cornerRadius:10))
+                }
+                if let insert {
+                    Button { plugins = true } label: { Label(insert.name,systemImage:"puzzlepiece.extension") }
+                }
+            }
+        }
+        .sheet(isPresented:$plugins,onDismiss:{ studio.savePluginStates(); studio.flush() }) {
+            PluginDesk(pad:pad,masterOnly:pad == nil,studio:studio)
+        }
+    }
+    private func amount(_ name: String,_ key: WritableKeyPath<Rack,Double>) -> some View {
+        ValueSlider(label:name,readout:"\(Int((rack[keyPath:key]*100).rounded()))%",
+                    value:Binding(get:{ rack[keyPath:key] },set:{ change(key,$0) }),range:0...1)
     }
 }

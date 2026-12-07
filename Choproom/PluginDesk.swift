@@ -3,20 +3,30 @@ import CoreAudioKit
 import AVFoundation
 
 struct PluginDesk: View {
+    var pad: Int? = nil
+    var masterOnly = false
     @ObservedObject var studio: Studio
     @Environment(\.dismiss) private var dismiss
     @State private var edit: Slot?
     @State private var destination = 3
     @State private var map = false
+    private func savedState(_ slot: Slot) -> PluginState? {
+        if let pad { return studio.session.pads[pad].insert }
+        return studio.session.plugin(slot)
+    }
+    private func currentUnit(_ slot: Slot) -> HostedUnit? {
+        if let pad { return studio.sound.chain.padInserts[pad] }
+        return studio.sound.chain.unit(slot)
+    }
     var body: some View {
         NavigationStack {
             List {
-                ForEach(Slot.allCases) { slot in
-                    Section(slot.rawValue) {
-                        if let saved = studio.session.plugin(slot) {
+                ForEach(pad == nil && !masterOnly ? Slot.allCases : [.effect]) { slot in
+                    Section(pad.map { padName($0) + " insert" } ?? slot.rawValue) {
+                        if let saved = savedState(slot) {
                             HStack {
                                 Text(saved.name); Spacer()
-                                if studio.sound.chain.unit(slot) != nil {
+                                if currentUnit(slot) != nil {
                                     Button("Open") { edit = slot }.buttonStyle(.bordered)
                                 } else { Text("Unavailable").font(.caption).foregroundStyle(Paint.coral) }
                             }
@@ -27,22 +37,22 @@ struct PluginDesk: View {
                                 Button("Map C4–D♯5 to bank " + bankLetters[destination]) { map = true }
                             }
                         }
-                        NavigationLink(studio.session.plugin(slot) == nil ? "Choose a plug-in" : "Change plug-in") {
-                            PluginBrowser(studio:studio,slot:slot)
+                        NavigationLink(savedState(slot) == nil ? "Choose a plug-in" : "Change plug-in") {
+                            PluginBrowser(studio:studio,slot:slot,pad:pad)
                         }
-                        if studio.session.plugin(slot) != nil {
-                            Button("Remove from slot",role:.destructive) { Task { await studio.choosePlugin(nil,slot:slot) } }
+                        if savedState(slot) != nil {
+                            Button("Remove from slot",role:.destructive) { Task { if let pad { await studio.padInsert(nil,on:pad) } else { await studio.choosePlugin(nil,slot:slot) } } }
                         }
                     }
                 }
             }.navigationTitle("Plug-ins").toolbar { Button("Done") { dismiss() } }
             .disabled(studio.busy || studio.recording)
             .overlay { if studio.busy { ProgressView() } }
-            .sheet(item:$edit,onDismiss:{ studio.savePluginStates(); studio.flush() }) { slot in
-                if let unit = studio.sound.chain.unit(slot) { PluginEditor(unit:unit) }
+            .sheet(item:$edit,onDismiss:{ if pad == nil && !masterOnly { studio.refreshInstrumentPatch() }; studio.savePluginStates(); studio.flush() }) { slot in
+                if let unit = currentUnit(slot) { PluginEditor(unit:unit) }
             }
             .confirmationDialog("Replace the pads in bank " + bankLetters[destination] + " with instrument notes?",isPresented:$map,titleVisibility:.visible) {
-                Button("Map instrument") { studio.mapKeys(to:destination) }; Button("Cancel",role:.cancel) {}
+                Button("Map instrument") { Task { await studio.mapKeys(to:destination) } }; Button("Cancel",role:.cancel) {}
             }
         }.tint(Paint.coral)
     }
@@ -50,6 +60,7 @@ struct PluginDesk: View {
 private struct PluginBrowser: View {
     @ObservedObject var studio: Studio
     let slot: Slot
+    let pad: Int?
     @Environment(\.dismiss) private var dismiss
     @State private var choices: [PluginChoice] = []
     @State private var query = ""
@@ -59,8 +70,13 @@ private struct PluginBrowser: View {
             ForEach(choices.filter { query.isEmpty || ($0.name+" "+$0.manufacturer).localizedCaseInsensitiveContains(query) }) { item in
                 Button {
                     Task {
-                        await studio.choosePlugin(item,slot:slot)
-                        if studio.session.plugin(slot)?.id == item.id { dismiss() }
+                        if let pad {
+                            await studio.padInsert(item,on:pad)
+                            if studio.session.pads[pad].insert?.id == item.id { dismiss() }
+                        } else {
+                            await studio.choosePlugin(item,slot:slot)
+                            if studio.session.plugin(slot)?.id == item.id { dismiss() }
+                        }
                     }
                 } label: {
                     VStack(alignment:.leading) { Text(item.name).foregroundStyle(.primary); Text(item.manufacturer).font(.caption).foregroundStyle(.secondary) }

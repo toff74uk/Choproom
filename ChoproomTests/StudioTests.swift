@@ -48,6 +48,40 @@ import AudioToolbox
         restored.suspend()
     }
 
+    func testPadMixerPrintsOneInsertAndRestoresAcrossBanks() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let studio = Studio(folder:root)
+        await studio.open()
+        studio.selectBank(1); studio.assign(all:false)
+        studio.clock(tempo:120,pattern:1)
+        studio.setRow(0,1); studio.setRow(16,1)
+        studio.mixPad(16,\.solo,true)
+        studio.mixPad(16,\.level,0.6)
+        await studio.bounce(resample:true)
+        let dry = try XCTUnwrap(studio.sample)
+        let d = AudioComponentDescription(componentType:kAudioUnitType_Effect,componentSubType:kAudioUnitSubType_LowPassFilter,
+                                         componentManufacturer:kAudioUnitManufacturer_Apple,componentFlags:0,componentFlagsMask:0)
+        await studio.padInsert(PluginChoice(id:PluginID(d),name:"Low-pass",manufacturer:"Apple"),on:16)
+        let insert = try XCTUnwrap(studio.sound.chain.padInserts[16])
+        let freq = try XCTUnwrap(insert.av.auAudioUnit.parameterTree?.parameter(withAddress:AUParameterAddress(kLowPassParam_CutoffFrequency)))
+        freq.value = 60
+        var rack = Rack(); rack.delay = 0.5; studio.setPadRack(16,rack)
+        await studio.bounce(resample:true)
+        let wet = try XCTUnwrap(studio.sample)
+        XCTAssertNotEqual(dry.id,wet.id)
+        XCTAssertNotEqual(dry.peaks,wet.peaks)
+        XCTAssertNil(studio.session.insert); XCTAssertNil(studio.session.pads[0].insert)
+        studio.mixPad(0,\.mute,true); studio.suspend()
+        let restored = Studio(folder:root); await restored.open()
+        XCTAssertEqual(restored.session.pads[16].solo,true)
+        XCTAssertEqual(restored.session.pads[16].level,0.6)
+        XCTAssertTrue(restored.session.pads[0].mute)
+        XCTAssertEqual(restored.session.pads[16].fx?.delay,0.5)
+        XCTAssertNotNil(restored.sound.chain.padInserts[16])
+        restored.suspend()
+    }
+
     func testInstrumentNotesAndMasterInsertArePrinted() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at:root) }

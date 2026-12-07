@@ -3,12 +3,12 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-enum { CR_RATE = 44100, CR_PADS = 64, CR_CLIPS = 32, CR_PATTERNS = 4 };
+enum { CR_RATE = 44100, CR_PADS = 64, CR_CLIPS = 32, CR_PATTERNS = 4, CR_BLOCK = 1024 };
 typedef struct CREngine CREngine;
 typedef struct {
     int32_t clip, start, end, semitones, choke, midiNotePlusOne;
     float level, pan;
-    bool reverse, gate, muted;
+    bool reverse, gate, muted, solo, isolated;
 } CRPad;
 typedef struct {
     float cutoff, resonance, drive, crush, compression, delay, reverb;
@@ -22,6 +22,7 @@ bool cr_load(CREngine *e, int slot, const float *samples, int frames);
 void cr_share_clips(CREngine *borrower, const CREngine *owner);
 // Controls have one producer; cr_render has one consumer per engine.
 bool cr_pad(CREngine *e, int pad, CRPad settings);
+bool cr_pad_fx(CREngine *e, int pad, CRMix fx);
 bool cr_row(CREngine *e, int pattern, int pad, uint16_t steps);
 bool cr_mix(CREngine *e, CRMix settings);
 bool cr_clock(CREngine *e, double bpm, double swing, int pattern);
@@ -31,7 +32,14 @@ bool cr_release(CREngine *e, int pad);
 bool cr_audition(CREngine *e, CRPad region);
 int cr_step(const CREngine *e);
 int cr_nearest_step(const CREngine *e);
-typedef struct { int32_t offset; uint8_t status, note, velocity; } CRMidiEvent;
+typedef struct { int32_t offset, pad; uint8_t status, note, velocity; } CRMidiEvent;
+// Begin one block (up to CR_BLOCK), process active pad buses, then sum them.
+void cr_begin_block(CREngine *e, float *left, float *right, int frames);
+float *cr_pad_buffer(CREngine *e, int pad, int channel);
+bool cr_shared_instrument_audible(const CREngine *e);
+uint64_t cr_active_buses(const CREngine *e);
+void cr_strip_fx(CREngine *e, int pad, int frames);
+void cr_sum_strip(CREngine *e, int pad, float *left, float *right, int frames);
 void cr_render_sources(CREngine *e, float *left, float *right, int frames);
 void cr_process_master(CREngine *e, float *left, float *right, int frames);
 int cr_midi_count(const CREngine *e);
