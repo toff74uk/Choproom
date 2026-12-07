@@ -89,6 +89,36 @@ struct ChopEditor: View {
     }
 }
 
+private struct HitSelection:Identifiable {
+    let pattern:Int,pad:Int,step:Int
+    var id:Int { (pattern*64+pad)*128+step }
+}
+
+private struct HitEditor:View {
+    @ObservedObject var studio:Studio
+    let hit:HitSelection
+    @State var detail:StepDetail
+    @Environment(\.dismiss) private var dismiss
+    var body:some View {
+        NavigationStack {
+            Form {
+                Stepper("Velocity · \(detail.velocity)",value:$detail.velocity,in:1...127)
+                Slider(value:Binding(get:{Double(detail.velocity)},set:{detail.velocity=Int($0.rounded())}),in:1...127,step:1)
+                    .accessibilityLabel("Hit velocity")
+                ValueSlider(label:"Chance",readout:"\(detail.chance)%",value:Binding(get:{Double(detail.chance)},set:{detail.chance=Int($0.rounded())}),range:0...100)
+                Picker("Hits per step",selection:$detail.repeats) {ForEach(1...4,id:\.self) {r in Text("\(r)×").tag(r)}}.pickerStyle(.segmented)
+                Text("Chance is checked once per visit to this step. Repeats divide its interval evenly.").font(.footnote)
+            }.navigationTitle(padName(hit.pad)+" · Step "+String(hit.step+1)).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) {Button("Cancel") {dismiss()}}
+                ToolbarItem(placement:.confirmationAction) {Button("Save hit") {
+                    studio.editHit(pattern:hit.pattern,pad:hit.pad,step:hit.step,detail:detail);dismiss()
+                }}
+            }
+        }
+    }
+}
+
 struct StepEditor:View {
     @ObservedObject var studio:Studio
     let landscape:Bool
@@ -97,6 +127,7 @@ struct StepEditor:View {
     @State private var sounds=false
     @State private var clear=false
     @State private var applyBank=false
+    @State private var editingHit:HitSelection?
     private var columns:Int {landscape ? 16 : 8}
     private var length:Int {4*studio.session.beats(studio.pattern)}
     private var lane:Lane {studio.session.patterns[studio.pattern][studio.pad]}
@@ -114,6 +145,7 @@ struct StepEditor:View {
                 }
             }
             selectedSound
+            Text("Tap a step to toggle it. Hold for velocity, chance and repeats.").font(.caption).foregroundStyle(.secondary)
             DisclosureGroup("Track timing · "+padName(studio.pad)) {
                 Picker("Step interval",selection:Binding(get:{lane.interval},set:{studio.setTrackTiming(interval:$0,gate:lane.gate)})) {
                     ForEach([1,2,4,8],id:\.self) {n in Text(note(n)).tag(n)}
@@ -142,6 +174,9 @@ struct StepEditor:View {
                 Button("Export WAV",systemImage:"square.and.arrow.up") {Task {await studio.bounce(resample:false)}}
             }.buttonStyle(.bordered)
         }.sheet(isPresented:$sounds) {TrackSoundChooser(studio:studio)}
+        .sheet(item:$editingHit) {hit in
+            HitEditor(studio:studio,hit:hit,detail:studio.session.patterns[hit.pattern][hit.pad].details?[hit.step] ?? StepDetail())
+        }
         .confirmationDialog("Clear steps on "+padName(studio.pad)+"?",isPresented:$clear,titleVisibility:.visible) {
             Button("Clear steps",role:.destructive) {studio.clearLane()}
         }
@@ -209,18 +244,25 @@ struct StepEditor:View {
                 let tick=first+i, local=tick%loop,step=local/track.interval
                 let playable=tick<length && local%track.interval==0
                 let lit=playable && track.on(step)
-                Button {
-                    studio.pad=n;studio.toggleStep(step)
-                } label:{
-                    RoundedRectangle(cornerRadius:4)
-                        .fill(lit ? tint : (tick/4)%2==0 ? Paint.raised : Paint.panel)
-                        .overlay {
-                            if !playable {Capsule().fill(.gray.opacity(0.4)).frame(width:6,height:2)}
-                        }
-                        .overlay(RoundedRectangle(cornerRadius:4).stroke(head==tick ? Color.white : Color.clear,lineWidth:2))
-                        .frame(maxWidth:.infinity,minHeight:32)
-                }.buttonStyle(.plain).disabled(!playable)
-                .accessibilityLabel(padName(n)+", beat \(tick/4+1), sixteenth \(tick%4+1), "+(lit ? "on":"off"))
+                let detail=track.details?[step] ?? StepDetail()
+                let edit={studio.pad=n;editingHit=HitSelection(pattern:studio.pattern,pad:n,step:step)}
+                let toggle={studio.pad=n;studio.toggleStep(step)}
+                RoundedRectangle(cornerRadius:4)
+                    .fill(lit ? tint.opacity(0.35+0.65*Double(detail.velocity)/127) : (tick/4)%2==0 ? Paint.raised : Paint.panel)
+                    .overlay {
+                        if !playable {Capsule().fill(.gray.opacity(0.4)).frame(width:6,height:2)}
+                        else if lit && detail.repeats>1 {Text("×"+String(detail.repeats)).font(.caption2.bold()).foregroundStyle(Paint.ground)}
+                        else if lit && detail.chance<100 {Text("%").font(.caption2.bold()).foregroundStyle(Paint.ground)}
+                    }
+                    .overlay(RoundedRectangle(cornerRadius:4).stroke(head==tick ? Color.white : Color.clear,lineWidth:2))
+                    .frame(maxWidth:.infinity,minHeight:32).contentShape(Rectangle())
+                    .gesture(LongPressGesture(minimumDuration:0.35).exclusively(before:TapGesture()).onEnded {gesture in
+                        switch gesture {case .first:edit();case .second:toggle()}
+                    }).disabled(!playable)
+                    .accessibilityElement().accessibilityAddTraits(.isButton)
+                    .accessibilityLabel(padName(n)+", beat \(tick/4+1), sixteenth \(tick%4+1), "+(lit ? "on":"off"))
+                    .accessibilityAction {if playable {toggle()}}
+                    .accessibilityAction(named:"Edit hit") {if playable {edit()}}
             }
         }
     }
@@ -333,6 +375,10 @@ struct PadSettings: View {
 private enum RackEffect: String, CaseIterable {
     case compression = "Compressor", drive = "Saturation", crush = "Bitcrusher"
     case graphic = "Graphic EQ", cutoff = "Low-pass filter", delay = "Tempo delay", reverb = "Room reverb"
+    var scopeStage:Int {
+        switch self {case .compression:return 0;case .drive:return 1;case .crush:return 2
+        case .cutoff:return 3;case .graphic:return 4;case .delay:return 5;case .reverb:return 6}
+    }
     var key: WritableKeyPath<Rack,Double> {
         switch self {
         case .graphic: return \.cutoff // Graphic EQ uses its four band gains.
@@ -357,6 +403,10 @@ struct EffectsView: View {
     var busID: UUID? = nil
     private var bus:MixerGroup? {studio.session.groups?.first {$0.id==busID}}
     @State private var plugins = false
+    private var scopeTarget:Int {
+        if let busID {return studio.session.groups?.firstIndex(where:{$0.id==busID}).map {65+$0} ?? -1}
+        return pad ?? 64
+    }
     private var rack: Rack { if busID != nil {return bus?.fx ?? Rack()}
         return pad.map { studio.session.pads[$0].fx ?? Rack() } ?? studio.session.rack }
     private var insert: PluginState? {
@@ -405,8 +455,11 @@ struct EffectsView: View {
                                 Image(systemName:"minus.circle")
                             }.accessibilityLabel("Remove " + effect.rawValue)
                         }
-                        TimelineView(.animation(minimumInterval:0.08,paused:!studio.playing || studio.session.automation?.isEmpty != false)) { _ in
-                            RackPlot(effect:effect,rack:busID != nil ? rack : studio.displayRack(rack,target:pad ?? 64),bpm:studio.session.tempo)
+                        HStack(alignment:.top,spacing:12) {
+                            TimelineView(.animation(minimumInterval:0.08,paused:!studio.playing || studio.session.automation?.isEmpty != false)) { _ in
+                                RackPlot(effect:effect,rack:busID != nil ? rack : studio.displayRack(rack,target:pad ?? 64),bpm:studio.session.tempo)
+                            }.frame(maxWidth:.infinity)
+                            EffectWaveforms(studio:studio,target:scopeTarget,stage:effect.scopeStage).frame(maxWidth:.infinity)
                         }
                         if effect == .graphic {
                             cutFilter("High-pass",frequency:\.highPassHz,enabled:\.highPassOn,initial:80)
@@ -434,6 +487,9 @@ struct EffectsView: View {
                 if pad==nil && busID==nil,let settings=studio.session.limiter {LimiterPanel(studio:studio,settings:settings)}
             }
         }
+        .onAppear {cr_scope_select(studio.sound.core,Int32(scopeTarget))}
+        .onChange(of:scopeTarget) {_,next in cr_scope_select(studio.sound.core,Int32(next))}
+        .onDisappear {cr_scope_select(studio.sound.core,-1)}
         .sheet(isPresented:$plugins,onDismiss:{ studio.savePluginStates(); studio.flush() }) {
             PluginDesk(pad:pad,masterOnly:pad == nil,studio:studio)
         }
@@ -1103,7 +1159,8 @@ private struct LimiterPanel:View {
                 var next=settings;next.reference=ref;next.ceiling=ref.ceiling;studio.setLimiter(next)
             })) {ForEach(DeliveryReference.allCases,id:\.self) {ref in Text(ref.rawValue).tag(ref)}}
             Text("Loudness reference: \(Int(settings.reference.target)) LUFS integrated").font(.caption)
-            Canvas {ctx,size in
+            HStack(alignment:.top,spacing:12) {
+                VStack {Canvas {ctx,size in
                 var diagonal=Path(),curve=Path()
                 diagonal.move(to:CGPoint(x:0,y:size.height));diagonal.addLine(to:CGPoint(x:size.width,y:0))
                 ctx.stroke(diagonal,with:.color(.white.opacity(0.22)),lineWidth:1)
@@ -1116,6 +1173,9 @@ private struct LimiterPanel:View {
                 ctx.stroke(curve,with:.color(Paint.mint),lineWidth:2)
             }.frame(height:68).padding(3).background(Paint.ground,in:RoundedRectangle(cornerRadius:6))
             Text("Input → · Output ↑ · −48 to +12 dBFS").font(.caption2)
+                }.frame(maxWidth:.infinity)
+                EffectWaveforms(studio:studio,target:64,stage:7).frame(maxWidth:.infinity)
+            }
             ValueSlider(label:"Input gain",readout:String(format:"%+.1f dB",settings.drive),value:bind(\.drive),range: -12...24)
             ValueSlider(label:"Sample ceiling",readout:String(format:"%.1f dBFS",settings.ceiling),value:bind(\.ceiling),range: -12...0)
             ValueSlider(label:"Release",readout:String(format:"%.0f ms",settings.release),value:bind(\.release),range:10...1000)
@@ -1132,5 +1192,40 @@ private struct LimiterPanel:View {
             }
             Button("Reset measurements") {_ = cr_reset_meter(studio.sound.core)}
         }.padding(10).background(Paint.panel,in:RoundedRectangle(cornerRadius:10))
+    }
+}
+
+private struct EffectWaveforms:View {
+    let studio:Studio,target:Int,stage:Int
+    var body:some View {
+        TimelineView(.animation(minimumInterval:1.0/24)) { _ in
+            var bins=Array(repeating:CRWaveBin(),count:192)
+            let count=Int(cr_scope_read(studio.sound.core,Int32(target),Int32(stage),&bins,192))
+            let scale=(0..<count).reduce(Float(1)) {m,i in
+                let b=bins[i]
+                return max(m,max(-b.inLow,b.inHigh),max(-b.outLow,b.outHigh))
+            }
+            VStack(spacing:3) {
+                ForEach(0..<2,id:\.self) {row in
+                    HStack(spacing:3) {
+                        Text(row==0 ? "IN":"OUT").font(.caption2.bold()).frame(width:25)
+                        Canvas {ctx,size in
+                            var baseline=Path();baseline.move(to:.init(x:0,y:size.height/2));baseline.addLine(to:.init(x:size.width,y:size.height/2))
+                            ctx.stroke(baseline,with:.color(.white.opacity(0.2)),lineWidth:1)
+                            var wave=Path()
+                            for i in 0..<count {
+                                let b=bins[i],lo=row==0 ? b.inLow:b.outLow,hi=row==0 ? b.inHigh:b.outHigh
+                                let x=size.width*(CGFloat(192-count+i)+0.5)/192
+                                wave.move(to:.init(x:x,y:size.height*(0.5-0.46*CGFloat(hi/scale))))
+                                wave.addLine(to:.init(x:x,y:size.height*(0.5-0.46*CGFloat(lo/scale))+0.5))
+                            }
+                            ctx.stroke(wave,with:.color(row==0 ? Paint.gold : Paint.mint),lineWidth:max(1,size.width/192))
+                        }
+                    }.frame(height:39)
+                }
+                Text("Stereo · 418 ms · shared scale").font(.caption2).foregroundStyle(.secondary)
+            }.padding(.horizontal,4).background(Paint.ground,in:RoundedRectangle(cornerRadius:6))
+            .accessibilityElement(children:.ignore).accessibilityLabel("Live input and output waveforms")
+        }
     }
 }

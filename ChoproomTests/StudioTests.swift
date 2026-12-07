@@ -117,6 +117,14 @@ import AudioToolbox
         studio.suspend()
     }
 
+    func testStudioDeclaresBothLandscapeDirections() throws {
+        let expected:Set<String>=["UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"]
+        for key in ["UISupportedInterfaceOrientations","UISupportedInterfaceOrientations~ipad"] {
+            let values=try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey:key) as? [String])
+            XCTAssertEqual(Set(values),expected)
+        }
+    }
+
     func testOddLengthExportAndOldLaneMigration() async throws {
         let old = try JSONDecoder().decode(Lane.self,from:Data("4369".utf8))
         XCTAssertEqual(old.pages,[0x1111,0,0,0,0,0,0,0])

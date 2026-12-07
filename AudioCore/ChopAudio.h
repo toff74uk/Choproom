@@ -37,11 +37,17 @@ bool cr_pad_fx(CREngine *e, int pad, CRMix fx);
 bool cr_perform(CREngine *e,int target,int parameter,float value);
 bool cr_automation(CREngine *e,int target,int parameter,const float *points);
 int cr_prepare_block(CREngine *e,int limit);
+typedef struct { uint8_t velocity, chancePlusOne, repeats; } CRStepDetail;
+bool cr_step_details(CREngine *e,int bank,int pad,const CRStepDetail details[128]);
 bool cr_timed_lane(CREngine *e,int pattern,int pad,int beats,int interval,int gate,const uint16_t pages[8]);
 bool cr_lane(CREngine *e, int pattern, int pad, int beats, const uint16_t pages[8]);
 bool cr_pattern_beats(CREngine *e, int pattern, int beats);
 bool cr_row(CREngine *e, int pattern, int pad, uint16_t steps);
 bool cr_output_level(CREngine *e,float level);
+// Target: pad 0–63, master 64, group slot 65–128; -1 disables capture.
+void cr_scope_select(CREngine *e,int target);
+typedef struct { float inLow,inHigh,outLow,outHigh; } CRWaveBin;
+int cr_scope_read(const CREngine *e,int target,int stage,CRWaveBin *bins,int capacity);
 bool cr_limiter(CREngine *e,bool enabled,float driveDB,float ceilingDB,float releaseMS);
 bool cr_reset_meter(CREngine *e);
 typedef struct { float momentary,integrated,truePeak,reduction; } CRLevels;

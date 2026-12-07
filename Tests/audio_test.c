@@ -137,6 +137,39 @@ int main(void) {
         assert(cr_midi_count(q)==2 && cr_midi_events(q)[0].offset==11025 && cr_midi_events(q)[1].offset==22050);
         cr_destroy(q);
     }
+    // A triplet roll has exact MIDI offsets, 64 velocity, and a zero-chance next step stays silent.
+    {
+        CREngine *q=cr_create();assert(q);
+        uint16_t hits[8]={3};CRStepDetail details[128]={0};
+        details[0]=(CRStepDetail){64,101,3};details[1]=(CRStepDetail){127,1,4};
+        cr_clock(q,120,0,0);cr_timed_lane(q,0,0,4,2,0,hits);cr_step_details(q,0,0,details);
+        cr_pad(q,0,(CRPad){.clip=-1,.midiNotePlusOne=61,.level=1});cr_transport(q,true);
+        cr_render(q,left,right,22050);
+        int offsets[3]={0,3675,7350},count=0;
+        for(int j=0;j<cr_midi_count(q);j++) {
+            CRMidiEvent ev=cr_midi_events(q)[j];if(ev.status!=0x90) continue;
+            assert(count<3 && ev.offset==offsets[count] && ev.velocity==64);count++;
+        }
+        assert(count==3);cr_destroy(q);
+    }
+    // Scope data comes from the chosen stage and channel, and observation never changes the samples.
+    {
+        CREngine *q=cr_create(),*ref=cr_create();assert(q && ref);
+        cr_scope_select(q,0);
+        for(int i=0;i<2;i++) {
+            CREngine *t=i?ref:q;cr_share_clips(t,e);cr_pad(t,0,(CRPad){.clip=0,.end=N,.level=1});
+            cr_pad_fx(t,0,(CRMix){.cutoff=18000,.drive=.9f});cr_hit(t,0,1);
+        }
+        cr_render(q,left,right,480);float l[480],r[480];cr_render(ref,l,r,480);
+        assert(!memcmp(l,left,sizeof(l)) && !memcmp(r,right,sizeof(r)));
+        CRWaveBin bins[192];assert(cr_scope_read(q,0,1,bins,192)==5);
+        assert(fabsf(bins[4].inHigh-.52f)<.001f && bins[4].outHigh>.9f);
+        assert(cr_scope_read(q,0,0,bins,192)==5 && bins[4].inHigh==bins[4].outHigh);
+        assert(cr_scope_read(q,64,1,bins,192)==0);
+        cr_scope_select(q,64);cr_limiter(q,true,0,-12,100);cr_render(q,left,right,480);
+        assert(cr_scope_read(q,64,7,bins,192)==5 && bins[4].outHigh<=.252f && bins[4].inHigh>.9f);
+        cr_destroy(ref);cr_destroy(q);
+    }
     CREngine *fx=cr_create(); assert(fx); cr_share_clips(fx,e);
     cr_pad(fx,0,p); cr_mix(fx,(CRMix){.cutoff=2000,.resonance=.3,.drive=.7,.crush=.5,.compression=.8,.delay=.6,.reverb=.5});
     cr_hit(fx,0,1); cr_render(fx,left,right,N);

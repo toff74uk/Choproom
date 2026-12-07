@@ -81,33 +81,44 @@ struct Rack: Codable {
     }
 }
 
+struct StepDetail:Codable,Equatable {
+    var velocity=127,chance=100,repeats=1
+    var valid:Bool {(1...127).contains(velocity) && (0...100).contains(chance) && (1...4).contains(repeats)}
+}
 struct Lane: Codable {
+    var details:[Int:StepDetail]?
     var interval=1 // Units of a sixteenth note.
     var gate=0 // Zero preserves sample tails and the original instrument gate.
     var beats: Int?
     var pages = Array(repeating:UInt16(0), count:8)
     init() {}
-    private enum CodingKeys: String, CodingKey { case beats, pages, interval, gate }
+    private enum CodingKeys: String, CodingKey { case beats, pages, interval, gate, details }
     init(from decoder: Decoder) throws {
         // Version 1 sessions stored each lane as a single 16-bit bar.
         if let old = try? decoder.singleValueContainer().decode(UInt16.self) {
             pages[0] = old; return
         }
         let box = try decoder.container(keyedBy:CodingKeys.self)
+        details=try box.decodeIfPresent([Int:StepDetail].self,forKey:.details)
         interval=try box.decodeIfPresent(Int.self,forKey:.interval) ?? 1
         gate=try box.decodeIfPresent(Int.self,forKey:.gate) ?? 0
         beats = try box.decodeIfPresent(Int.self,forKey:.beats)
         pages = try box.decode([UInt16].self,forKey:.pages)
-        guard [1,2,4,8].contains(interval),(0...128).contains(gate),pages.count == 8, beats.map({ (1...32).contains($0) }) ?? true else {
+        guard details?.allSatisfy({(0..<128).contains($0.key) && $0.value.valid}) != false,[1,2,4,8].contains(interval),(0...128).contains(gate),pages.count == 8, beats.map({ (1...32).contains($0) }) ?? true else {
             throw StudioError("This pad lane has an invalid sequence length.")
         }
     }
     func on(_ step: Int) -> Bool { pages[step/16] & (UInt16(1) << (step%16)) != 0 }
     mutating func set(_ step: Int, on: Bool) {
         let bit = UInt16(1) << (step%16)
-        if on { pages[step/16] |= bit } else { pages[step/16] &= ~bit }
+        if on { pages[step/16] |= bit } else { pages[step/16] &= ~bit; details?[step]=nil }
     }
     func sync(_ core: OpaquePointer, pattern: Int, pad: Int) {
+        var modifiers=Array(repeating:CRStepDetail(),count:128)
+        for (step,d) in details ?? [:] where (0..<128).contains(step) && d.valid {
+            modifiers[step]=CRStepDetail(velocity:UInt8(d.velocity),chancePlusOne:UInt8(d.chance+1),repeats:UInt8(d.repeats))
+        }
+        cr_step_details(core,Int32(pattern),Int32(pad),&modifiers)
         _ = pages.withUnsafeBufferPointer { cr_timed_lane(core,Int32(pattern),Int32(pad),Int32(beats ?? 0),Int32(interval),Int32(gate),$0.baseAddress) }
     }
 }
