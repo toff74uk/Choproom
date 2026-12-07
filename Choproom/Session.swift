@@ -23,6 +23,11 @@ struct Sample: Codable, Identifiable {
         return (0...n).map { frames * $0 / n }
     }
     var count: Int { cuts.count - 1 }
+    func bounds(for boundary: Int) -> ClosedRange<Int> {
+        let lo = boundary == 0 ? 0 : cuts[boundary-1]+1
+        let hi = boundary == count ? frames : cuts[boundary+1]-1
+        return lo...hi
+    }
     func title(_ slice: Int) -> String {
         demo && cuts == Self.equal(16, frames: frames) ? (discoKit == true ? discoVoices[slice] : demoVoices[slice]) : String(format: "Chop %02d", slice + 1)
     }
@@ -63,9 +68,11 @@ struct Rack: Codable {
     var compression = 0.0
     var delay = 0.0
     var reverb = 0.0
+    var bands: [Double]?
+    func band(_ i:Int) -> Double { bands?.indices.contains(i) == true ? bands![i] : 0 }
     var native: CRMix {
         CRMix(cutoff: Float(cutoff), resonance: Float(resonance), drive: Float(drive), crush: Float(crush),
-              compression: Float(compression), delay: Float(delay), reverb: Float(reverb))
+              compression: Float(compression), delay: Float(delay), reverb: Float(reverb), eq:(Float(band(0)),Float(band(1)),Float(band(2)),Float(band(3))))
     }
 }
 
@@ -124,7 +131,7 @@ struct Session: Codable {
               samples.count <= 32, ids.count == samples.count,
               samples.allSatisfy({ s in
                   s.frames > 0 && s.frames <= 120 * sampleRate && s.file == URL(fileURLWithPath: s.file).lastPathComponent &&
-                  (2...17).contains(s.cuts.count) && s.cuts.first == 0 && s.cuts.last == s.frames &&
+                  (2...17).contains(s.cuts.count) && s.cuts[0] >= 0 && s.cuts[s.count] <= s.frames &&
                   zip(s.cuts, s.cuts.dropFirst()).allSatisfy { $0.0 < $0.1 }
               }), pads.allSatisfy({ p in
                   guard let id = p.sample else { return true }

@@ -17,7 +17,6 @@ enum Page: String, CaseIterable { case pads = "Pads", chop = "Choproom", steps =
 struct Console: View {
     @ObservedObject var studio: Studio
     @State private var page = Page.pads
-    @State private var inspector = Page.chop
     @State private var library = false
     @State private var chooser = false
     @State private var padEdit = false
@@ -25,35 +24,22 @@ struct Console: View {
     @State private var plugins = false
     @State private var tempoEditor = false
     @AppStorage("leftHandLayout") private var leftHand = false
-    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         GeometryReader { geo in
-            let wide = geo.size.width >= 740 && !typeSize.isAccessibilitySize
-            Group {
-                if geo.size.width > geo.size.height {
+            let landscape = geo.size.width > geo.size.height
+            VStack(spacing:landscape ? 4 : 10) {
+                header
+                Picker("Workspace",selection:$page) {
+                    ForEach(Page.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented)
+                if landscape && page == .pads {
                     landscapeWorkspace
                 } else {
-                    VStack(alignment: .leading, spacing: 12) {
-                        header
-                        Divider()
-                        if wide {
-                            HStack(alignment: .top, spacing: 20) {
-                                if leftHand { editorColumn(showSource:false); Divider(); padColumn } else { padColumn; Divider(); editorColumn(showSource:false) }
-                            }
-                        } else {
-                            Picker("Workspace", selection: $page) {
-                                ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                            }.pickerStyle(.segmented)
-                            ScrollView {
-                                VStack(alignment: .leading, spacing: 14) {
-                                    if page == .pads { padBoard } else { editor(page) }
-                                }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, wide ? 24 : 14).padding(.top, 8)
+                    ScrollView {
+                        if page == .pads { padBoard } else { editor(page) }
+                    }.frame(maxWidth:.infinity)
                 }
-            }
+            }.padding(.horizontal,landscape ? 8 : 14).padding(.vertical,4)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Paint.ground.ignoresSafeArea())
         }
@@ -78,7 +64,7 @@ struct Console: View {
         .fileImporter(isPresented: $chooser, allowedContentTypes: [.audio]) { result in
             switch result {
             case .success(let url):
-                Task { await studio.load(url); page = .chop; inspector = .chop }
+                Task { await studio.load(url); page = .chop }
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError { studio.message = error.localizedDescription }
             }
@@ -116,17 +102,16 @@ struct Console: View {
                 Button("Add disco-house demo", systemImage: "music.note.list") { Task { await studio.addDiscoDemo() } }.disabled(studio.recording)
                 Button("Sample library", systemImage: "waveform") { library = true }
                 Button("Plug-ins", systemImage: "puzzlepiece.extension") { plugins = true }
-                Toggle("Swap pad and editor sides", isOn: $leftHand)
+                Toggle("Swap landscape pad sides", isOn: $leftHand)
             } label: { Image(systemName: "ellipsis.circle").frame(width: 36, height: 42) }.accessibilityLabel("Studio menu")
         }
     }
-    private var padColumn: some View { ScrollView { padBoard.padding(.bottom) }.frame(maxWidth: .infinity) }
     private var landscapeWorkspace: some View {
         GeometryReader { space in
             let gutter: CGFloat = 12
             let half = max(0,(space.size.width-gutter)/2)
             HStack(spacing:gutter) {
-                if leftHand { landscapeEditor.frame(width:half) }
+                if leftHand { landscapePadDetails.frame(width:half) }
                 VStack(spacing:5) {
                     HStack {
                         BankSelector(selected:studio.bank,select:studio.selectBank)
@@ -139,27 +124,23 @@ struct Console: View {
                         padGrid(rowHeight:rowHeight)
                     }
                 }.frame(width:half)
-                if !leftHand { landscapeEditor.frame(width:half) }
+                if !leftHand { landscapePadDetails.frame(width:half) }
             }
         }
-        .padding(.horizontal,8).padding(.vertical,4)
+
     }
 
-    private var landscapeEditor: some View {
-        VStack(spacing:4) {
-            header
-            editorColumn(showSource:true)
+    private var landscapePadDetails: some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:12) {
+                sampleStrip
+                if let sample = studio.sample { WaveView(sample:sample,selected:nil).frame(height:60) }
+                Text(padName(studio.pad) + " · " + studio.padTitle(studio.pad)).font(.headline)
+                Button("Edit pad",systemImage:"slider.horizontal.3") { padEdit = true }
+            }
         }
     }
 
-    private func editorColumn(showSource: Bool) -> some View {
-        VStack {
-            Picker("Editor", selection: $inspector) {
-                ForEach([Page.chop,.steps,.mixer,.fx], id: \.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented)
-            ScrollView { editor(inspector, showSource: showSource).padding(.top, 8).padding(.bottom) }
-        }.frame(maxWidth: .infinity)
-    }
     private var sampleStrip: some View {
         HStack(spacing: 10) {
             Button { library = true } label: {
@@ -172,7 +153,7 @@ struct Console: View {
             Spacer()
             Button { chooser = true } label: { Image(systemName: "folder.badge.plus").frame(width: 38, height: 42) }.accessibilityLabel("Import audio").disabled(studio.recording)
             Button {
-                Task { await studio.toggleMic(); page = .chop; inspector = .chop }
+                Task { await studio.toggleMic(); page = .chop }
             } label: {
                 Image(systemName: studio.recording ? "stop.circle.fill" : "mic.fill").foregroundStyle(studio.recording ? Color.red : Paint.coral).frame(width: 38,height: 42)
             }.accessibilityLabel(studio.recording ? "Finish microphone recording" : "Record microphone")

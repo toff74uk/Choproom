@@ -14,12 +14,19 @@ typedef struct {
 } CRPad;
 typedef struct {
     float cutoff, resonance, drive, crush, compression, delay, reverb;
+    float eq[4];
 } CRMix;
 
+// Frequency magnitude in dB, or steady-state output amplitude for a transfer plot.
+double cr_response(CRMix mix, bool graphic, double hz);
+float cr_transfer(CRMix mix, int stage, float input);
+void cr_room_envelope(float *bins,int count);
 CREngine *cr_create(void);
 void cr_destroy(CREngine *e);
 // Copies interleaved stereo data. Slots are immutable once published.
 bool cr_load(CREngine *e, int slot, const float *samples, int frames);
+// Signed stereo extrema for the visible source frames, including at single-frame zoom.
+bool cr_waveform(const CREngine *e,int slot,int start,int end,int columns,float *low,float *high);
 // The owner must outlive the borrower. Only immutable clip data is shared.
 void cr_share_clips(CREngine *borrower, const CREngine *owner);
 // Controls have one producer; cr_render has one consumer per engine.

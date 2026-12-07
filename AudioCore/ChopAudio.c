@@ -5,7 +5,8 @@
 #include <math.h>
 
 enum { VOICES = 32, QUEUE = 4096, ECHO = 44100, COMB = 2000, DIFF = 600 };
-typedef struct { float *data; int frames; bool owned; } Clip;
+enum { PEAK_STRIDE = 64 };
+typedef struct { float *data; int frames; bool owned; float *extrema; } Clip;
 typedef struct {
     CRPad pad; double cursor, rate; float left, right, envelope;
     int number, age; bool active, releasing;
@@ -17,7 +18,44 @@ typedef struct {
     uint16_t pages[8];
     Kind kind; int index, bank; double a, b; CRPad pad; CRMix mix;
 } Command;
+typedef struct { double b0,b1,b2,a1,a2; } Bell;
+static Bell bell(int band,double gain) {
+    double w=2*3.141592653589793*(100*(1<<(2*band)))/CR_RATE;
+    double alpha=sin(w)/(2*.8), a=pow(10,gain/40), norm=1+alpha/a;
+    return (Bell){(1+alpha*a)/norm,-2*cos(w)/norm,(1-alpha*a)/norm,
+                  -2*cos(w)/norm,(1-alpha/a)/norm};
+}
+double cr_response(CRMix m,bool graphic,double hz) {
+    double w=2*3.141592653589793*hz/CR_RATE;
+    if (!graphic) {
+        if(m.cutoff>=17999 && m.resonance==0) return 0;
+        double r=tan(w/2)/tan(3.141592653589793*m.cutoff/CR_RATE);
+        return -20*log10(hypot(1-r*r,r/(.707+4*m.resonance)));
+    }
+    double db=0;
+    for(int i=0;i<4;i++) if(m.eq[i]) {
+        Bell b=bell(i,m.eq[i]);
+        double num=hypot(b.b0+b.b1*cos(w)+b.b2*cos(2*w),b.b1*sin(w)+b.b2*sin(2*w));
+        double den=hypot(1+b.a1*cos(w)+b.a2*cos(2*w),b.a1*sin(w)+b.a2*sin(2*w));
+        db+=20*log10(num/den);
+    }
+    return db;
+}
+float cr_transfer(CRMix m,int stage,float x) {
+    if(stage==0) {
+        float t=powf(10,(-6-24*m.compression)/20.f);
+        return fabsf(x)>t ? x*powf(t/fabsf(x),.75f*m.compression) : x;
+    }
+    if(stage==1) {
+        float g=1+14*m.drive;
+        return x+(tanhf(x*g)/tanhf(g)-x)*m.drive;
+    }
+    float levels=powf(2,15-11*m.crush);
+    return m.crush>0 ? roundf(x*levels)/levels : x;
+}
 typedef struct {
+    Bell bells[4];
+    double z[4][2][2];
     CRMix mix;
     float filterG, filterK, filterA, s1[2], s2[2], detector, driveGain, driveNorm;
     float echo[2][ECHO], comb[2][4][COMB], diffuser[2][2][DIFF];
@@ -43,6 +81,10 @@ struct CREngine {
 
 static float clampf(float x, float lo, float hi) { return fminf(hi, fmaxf(lo, x)); }
 static void apply_mix(RackDSP *e, CRMix fx) {
+    for(int i=0;i<4;i++) if(e->mix.eq[i]!=fx.eq[i]) {
+        e->bells[i]=bell(i,fx.eq[i]);
+        if(!fx.eq[i]) memset(e->z[i],0,sizeof(e->z[i]));
+    }
     e->mix = fx;
     e->filterG = tanf(3.14159265f * clampf(fx.cutoff, 40, 18000) / CR_RATE);
     e->filterK = 1.f / (.707f + 4.f * clampf(fx.resonance, 0, 1));
@@ -63,7 +105,7 @@ CREngine *cr_create(void) {
 }
 void cr_destroy(CREngine *e) {
     if (!e) return;
-    for (int i = 0; i < CR_CLIPS; i++) if (e->clips[i].owned) free(e->clips[i].data);
+    for (int i = 0; i < CR_CLIPS; i++) if (e->clips[i].owned) { free(e->clips[i].data); free(e->clips[i].extrema); }
     free(e);
 }
 bool cr_load(CREngine *e, int slot, const float *samples, int frames) {
@@ -71,7 +113,38 @@ bool cr_load(CREngine *e, int slot, const float *samples, int frames) {
     size_t bytes = (size_t)frames * 2 * sizeof(float);
     float *copy = malloc(bytes); if (!copy) return false;
     memcpy(copy, samples, bytes);
-    e->clips[slot] = (Clip){copy, frames, true};
+    int blocks=(frames+PEAK_STRIDE-1)/PEAK_STRIDE;
+    float *extrema=malloc((size_t)blocks*2*sizeof(float));
+    if (!extrema) { free(copy); return false; }
+    for (int i=0;i<frames;i++) {
+        float low=fminf(copy[2*i],copy[2*i+1]), high=fmaxf(copy[2*i],copy[2*i+1]);
+        int bin=2*(i/PEAK_STRIDE);
+        extrema[bin]=i%PEAK_STRIDE ? fminf(extrema[bin],low) : low;
+        extrema[bin+1]=i%PEAK_STRIDE ? fmaxf(extrema[bin+1],high) : high;
+    }
+    e->clips[slot] = (Clip){copy, frames, true, extrema};
+    return true;
+}
+bool cr_waveform(const CREngine *e,int slot,int start,int end,int columns,float *low,float *high) {
+    if (!e || slot<0 || slot>=CR_CLIPS || !low || !high || columns<1) return false;
+    const Clip *clip=&e->clips[slot];
+    if (!clip->data || start<0 || end>clip->frames || end<=start) return false;
+    for (int x=0;x<columns;x++) {
+        int i=start+(int)((int64_t)(end-start)*x/columns);
+        int stop=start+(int)((int64_t)(end-start)*(x+1)/columns);
+        if (stop<=i) stop=i+1;
+        float a=clip->data[2*i], b=a;
+        while (i<stop) {
+            if (i%PEAK_STRIDE==0 && stop-i>=PEAK_STRIDE) {
+                int block=2*(i/PEAK_STRIDE);
+                a=fminf(a,clip->extrema[block]); b=fmaxf(b,clip->extrema[block+1]); i+=PEAK_STRIDE;
+            } else {
+                a=fminf(a,fminf(clip->data[2*i],clip->data[2*i+1]));
+                b=fmaxf(b,fmaxf(clip->data[2*i],clip->data[2*i+1])); i++;
+            }
+        }
+        low[x]=a; high[x]=b;
+    }
     return true;
 }
 void cr_share_clips(CREngine *borrower, const CREngine *owner) {
@@ -219,7 +292,7 @@ static void consume(CREngine *e) {
             case PAD_FX: {
                 uint64_t bit=UINT64_C(1)<<c.index;
                 CRMix m=c.mix;
-                if (m.cutoff<17999 || m.resonance || m.drive || m.crush || m.delay || m.reverb || m.compression) {
+                if (m.cutoff<17999 || m.resonance || m.drive || m.crush || m.delay || m.reverb || m.compression || m.eq[0] || m.eq[1] || m.eq[2] || m.eq[3]) {
                     apply_mix(&e->strips[c.index],m); e->wet |= bit;
                 } else if (e->wet & bit) {
                     memset(&e->strips[c.index],0,sizeof(RackDSP)); e->wet &= ~bit;
@@ -276,6 +349,18 @@ static float room(RackDSP *e,int ch,float input) {
         if (++*pos>=diffLengths[j]+ch*17) *pos=0;
     }
     return sum;
+}
+void cr_room_envelope(float *bins,int count) {
+    if(!bins || count<=0) return;
+    memset(bins,0,(size_t)count*sizeof(float));
+    RackDSP *rack=calloc(1,sizeof(*rack));
+    if(!rack) return;
+    for(int i=0;i<CR_RATE;i++) {
+        int k=(int)((int64_t)i*count/CR_RATE);
+        float a=room(rack,0,i==0), b=room(rack,1,i==0);
+        bins[k]=fmaxf(bins[k],.65f*fmaxf(fabsf(a),fabsf(b)));
+    }
+    free(rack);
 }
 // Overlap-add uses the same grain positions in both channels, including reverse playback.
 static double source_position(const Voice *v,double offset) {
@@ -391,6 +476,10 @@ static void process_rack(RackDSP *e,double bpm,float *left,float *right,int fram
             float band=e->filterG*hp+e->s1[ch], low=e->filterG*band+e->s2[ch];
             e->s1[ch]=e->filterG*hp+band; e->s2[ch]=e->filterG*band+low;
             if (e->mix.cutoff<17999 || e->mix.resonance>0) x=low;
+            for(int i=0;i<4;i++) if(e->mix.eq[i]) {
+                Bell b=e->bells[i]; double *z=e->z[i][ch], y=b.b0*x+z[0];
+                z[0]=b.b1*x-b.a1*y+z[1]; z[1]=b.b2*x-b.a2*y; x=(float)y;
+            }
             float wet=e->echo[ch][read]; e->echo[ch][e->echoPos]=x*e->mix.delay+wet*.38f;
             x+=wet;
             x+=room(e,ch,x*e->mix.reverb)*.65f;

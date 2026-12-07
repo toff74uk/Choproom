@@ -218,9 +218,11 @@ import SwiftUI
         if persist { changed() }
     }
     func move(_ boundary: Int, to frame: Int) {
-        guard let s = sample, boundary > 0, boundary < s.count else { return }
+        guard let s = sample, s.cuts.indices.contains(boundary) else { return }
         var cuts = s.cuts
-        cuts[boundary] = min(cuts[boundary+1]-1, max(cuts[boundary-1]+1, frame))
+        let range = s.bounds(for:boundary)
+        cuts[boundary] = min(range.upperBound,max(range.lowerBound,frame))
+        guard cuts[boundary] != s.cuts[boundary] else { return }
         setCuts(cuts, for: s.id)
     }
     func split() {
