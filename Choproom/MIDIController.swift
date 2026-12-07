@@ -55,24 +55,25 @@ final class MIDIController {
         let result=MIDIInputPortCreateWithProtocol(client,"Controller input" as CFString,._1_0,&port) { list,context in
             guard let context else {return}
             let source=Int32(truncatingIfNeeded:Int(bitPattern:context))
-            let start=MemoryLayout<MIDIEventList>.offset(of:\.packet)!
-            var packet=UnsafeRawPointer(list).advanced(by:start).assumingMemoryBound(to:MIDIEventPacket.self)
-            var events=[MIDIInputEvent]()
-            for _ in 0..<list.pointee.numPackets {
-                let words=UnsafeRawPointer(packet).advanced(by:MemoryLayout<MIDIEventPacket>.offset(of:\.words)!).assumingMemoryBound(to:UInt32.self)
-                var i=0
-                while i<Int(packet.pointee.wordCount) {
-                    let word=words[i]
-                    if let event=MIDIInputEvent(source:source,word:word) {events.append(event)}
-                    i += [1,1,1,2,2,4,1,1,2,2,2,3,3,4,4,4][Int(word>>28)]
-                }
-                packet=UnsafePointer(MIDIEventPacketNext(packet))
-            }
-            let batch=events
+            let batch=Self.decode(list,source:source)
             if !batch.isEmpty {DispatchQueue.main.async {onEvents(batch)}}
         }
         guard result==0 else {onError("MIDI input unavailable (\(result)).");return}
         refresh()
+    }
+    static func decode(_ list:UnsafePointer<MIDIEventList>,source:Int32)->[MIDIInputEvent] {
+        var packet=cr_first_packet(list)!
+        var events=[MIDIInputEvent]()
+        for _ in 0..<list.pointee.numPackets {
+            var i=0
+            while i<Int(packet.pointee.wordCount) {
+                let word=cr_packet_word(packet,UInt32(i))
+                if let event=MIDIInputEvent(source:source,word:word) {events.append(event)}
+                i += [1,1,1,2,2,4,1,1,2,2,2,3,3,4,4,4][Int(word>>28)]
+            }
+            packet=UnsafePointer(MIDIEventPacketNext(packet))
+        }
+        return events
     }
     private func refresh() {
         guard port != 0 else {return}
@@ -161,10 +162,11 @@ extension Studio {
         midiPickup=midiPickup.filter {source != nil && $0.key.source != source}
     }
     func receiveMIDI(_ events:[MIDIInputEvent]) {
-        guard midiActive,ready,!busy else {return}
+        guard midiActive,ready else {return}
         for event in events {
             let key=event.address,v=event.value
             if !key.cc && v==0 {endNote(key)}
+            if busy && v>0 {continue}
             if midiLearning,let target=midiTarget {
                 guard key.cc || (button(target) && v>0) else {continue}
                 if button(target) && v==0 {continue}
@@ -204,7 +206,7 @@ extension Studio {
 }
 
 extension View {
-    func midiAssignment(_ studio:Studio,_ target:MIDITarget)->some View {
+    @MainActor func midiAssignment(_ studio:Studio,_ target:MIDITarget)->some View {
         overlay {
             if studio.midiLearning {
                 Button {studio.midiTarget=target} label:{

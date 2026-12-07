@@ -50,6 +50,8 @@ import SwiftUI
             let value = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             if value == AVAudioSession.InterruptionType.began.rawValue {
                 Task { @MainActor in self?.suspend() }
+            } else if value == AVAudioSession.InterruptionType.ended.rawValue {
+                Task { @MainActor in self?.midiActive = UIApplication.shared.applicationState == .active }
             }
         }
     }
