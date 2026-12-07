@@ -22,6 +22,7 @@ struct Console: View {
     @State private var padEdit = false
     @State private var share = false
     @State private var plugins = false
+    @State private var midiSettings=false
     @State private var perform = false
     @State private var tempoEditor = false
     @AppStorage("leftHandLayout") private var leftHand = false
@@ -52,6 +53,7 @@ struct Console: View {
         }
         .disabled(!studio.ready || studio.busy)
         .sheet(isPresented: $plugins, onDismiss: { studio.savePluginStates(); studio.flush() }) { PluginDesk(studio:studio) }
+        .sheet(isPresented:$midiSettings) {MIDISettings(studio:studio)}
         .sheet(isPresented:$perform) { PerformanceSheet(studio:studio) }
         .sheet(isPresented: $tempoEditor) {
             TempoEditor(studio:studio).presentationDetents([.medium,.large])
@@ -106,6 +108,7 @@ struct Console: View {
                 Button("Import audio", systemImage: "folder") { chooser = true }.disabled(studio.recording)
                 Button("Add disco-house demo", systemImage: "music.note.list") { Task { await studio.addDiscoDemo() } }.disabled(studio.recording)
                 Button("Sample library", systemImage: "waveform") { library = true }
+                Button("MIDI",systemImage:"pianokeys") {midiSettings=true}
                 Button("Plug-ins", systemImage: "puzzlepiece.extension") { plugins = true }
                 Toggle("Swap landscape pad sides", isOn: $leftHand)
             } label: { Image(systemName: "ellipsis.circle").frame(width: 36, height: 42) }.accessibilityLabel("Studio menu")

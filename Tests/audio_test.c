@@ -196,6 +196,12 @@ int main(void) {
     assert(events[0].status==0x90 && events[0].note==62 && events[0].velocity==64);
     cr_release(m,48); cr_render(m,left,right,128);
     assert(cr_midi_count(m)==1 && events[0].status==0x80);
+    assert(cr_keyboard(m,48,3,57,70) && cr_keyboard(m,48,3,64,110));
+    cr_render(m,left,right,128);
+    assert(cr_midi_count(m)==2 && events[0].status==0x93 && events[0].note==57 && events[0].velocity==70 && events[1].note==64);
+    assert(cr_keyboard(m,48,3,57,0) && cr_keyboard(m,48,3,64,0));
+    cr_render(m,left,right,128);
+    assert(cr_midi_count(m)==2 && events[0].status==0x83 && events[1].status==0x83);
     cr_row(m,0,48,2); cr_clock(m,120,.4,0); cr_transport(m,true);
     cr_render(m,left,right,12000);
     assert(cr_midi_count(m)==2 && events[0].offset==7718 && events[1].offset==11025);

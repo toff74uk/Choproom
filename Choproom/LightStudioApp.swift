@@ -9,6 +9,7 @@ import SwiftUI
                 .preferredColorScheme(.dark)
                 .task { await studio.open() }
                 .onChange(of: phase) { next in
+                    if next == .active { studio.midiActive=true }
                     if next == .background { studio.suspend() }
                 }
         }

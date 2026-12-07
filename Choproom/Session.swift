@@ -124,6 +124,9 @@ struct Lane: Codable {
 }
 
 struct Session: Codable {
+    var midiMappings:[MIDIBinding]?
+    var keyboardMode:KeyboardMode?
+    var firstMIDINote:Int?
     var version = 1
     var samples: [Sample] = []
     var pads = Array(repeating: Pad(), count: 64)

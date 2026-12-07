@@ -56,6 +56,7 @@ void cr_scale_output(CREngine *e,float *left,float *right,int frames);
 bool cr_mix(CREngine *e, CRMix settings);
 bool cr_clock(CREngine *e, double bpm, double swing, int pattern);
 bool cr_transport(CREngine *e, bool playing);
+bool cr_keyboard(CREngine *e, int pad, int channel, int note, int velocity);
 bool cr_hit(CREngine *e, int pad, float velocity);
 bool cr_release(CREngine *e, int pad);
 bool cr_audition(CREngine *e, CRPad region);

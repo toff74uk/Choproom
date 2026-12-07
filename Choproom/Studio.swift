@@ -5,7 +5,28 @@ import SwiftUI
     @Published private(set) var session = Session()
     @Published var selectedSample: UUID?
     @Published var slice = 0
-    @Published var pad = 0
+    @Published var pad = 0 { didSet { if oldValue/16 != pad/16 { midiPickup.removeAll() } } }
+    @Published var midiLearning=false { didSet { if !midiLearning { midiTarget=nil } } }
+    @Published var midiTarget:MIDITarget?
+    @Published var midiDevices:[String]=[]
+    @Published var midiHint=""
+    var midiPickup:[MIDIAddress:Pickup]=[:]
+    var midiNotes:[MIDIAddress:KeyboardVoice]=[:]
+    var midiButtons:Set<MIDIAddress>=[]
+    var midiActive=true
+    var midiPage=0 { didSet { if oldValue != midiPage { midiPickup.removeAll() } } }
+    var input:MIDIController?
+    func setKeyboard(_ mode:KeyboardMode) { releaseMIDI();session.keyboardMode=mode;changed() }
+    func setFirstNote(_ note:Int) { releaseMIDI();session.firstMIDINote=min(112,max(0,note));changed() }
+    func learn(_ address:MIDIAddress,_ target:MIDITarget) {
+        var list=session.midiMappings ?? []
+        list.removeAll { $0.address==address || $0.target==target }
+        list.append(MIDIBinding(address:address,target:target));session.midiMappings=list
+        midiPickup.removeAll();changed()
+    }
+    func forget(_ binding:MIDIBinding) {
+        releaseMIDI();session.midiMappings?.removeAll {$0.address==binding.address};changed()
+    }
     @Published var pattern = 0
     @Published var playing = false
     @Published var overdub = false
@@ -80,6 +101,12 @@ import SwiftUI
                 } catch { missing.append(padName(n) + ": " + error.localizedDescription) }
             }
             ready = true; flush()
+            let controller=MIDIController()
+            input=controller
+            controller.start(onEvents:{ [weak self] events in self?.receiveMIDI(events) }, onSources:{ [weak self] names,removed in
+                self?.midiDevices=names
+                for source in removed {self?.releaseMIDI(source:source)}
+            }, onError:{[weak self] reason in self?.midiHint=reason})
             if !missing.isEmpty { message = "Couldn’t restore " + missing.joined(separator:", ") + ". Its saved settings are in Plug-ins." }
             // Prewarm for immediate first-pad response. Capture stays off until Record Mic is pressed.
             try sound.start()
@@ -210,7 +237,12 @@ import SwiftUI
             let tick=Int(cr_nearest_step(sound.core)) % session.laneTicks(pattern,n)
             let spacing=session.patterns[pattern][n].interval
             let step=((tick+spacing/2)/spacing) % session.laneSteps(pattern,n)
-            session.patterns[pattern][n].set(step,on:true); syncLane(n)
+            session.patterns[pattern][n].set(step,on:true)
+            var details=session.patterns[pattern][n].details ?? [:]
+            var detail=details[step] ?? StepDetail()
+            detail.velocity=max(1,min(127,Int((velocity*127).rounded())))
+            details[step]=detail;session.patterns[pattern][n].details=details
+            syncLane(n)
         }
     }
     func release(_ n: Int) { cr_release(sound.core, Int32(n)) }
@@ -265,12 +297,14 @@ import SwiftUI
     var sheetType:PerformanceTemplate {PerformanceTemplate(rawValue:session.selectedSheet ?? "") ?? .house}
     var controls:[PerformanceControl] {session.performanceSheets?[sheetType.rawValue] ?? []}
     func selectSheet(_ type:PerformanceTemplate) {
+        releaseMIDI()
         releasePerformance()
         if session.performanceSheets==nil {session.performanceSheets=[:]}
         if session.performanceSheets?[type.rawValue]==nil {session.performanceSheets?[type.rawValue]=type.controls}
         session.selectedSheet=type.rawValue;changed()
     }
     func saveControls(_ items:[PerformanceControl]) {
+        releaseMIDI()
         releasePerformance();let key=sheetType.rawValue
         session.performanceSheets?[key]=items;changed()
     }
@@ -571,6 +605,7 @@ import SwiftUI
         playing.toggle(); cr_transport(sound.core, playing)
     }
     func suspend() {
+        midiActive=false;releaseMIDI()
         releasePerformance()
         if recording { finishMic() }
         playing = false
@@ -695,6 +730,7 @@ import SwiftUI
                     routed[n] = try await HostedUnit.open(state,in:.instrument)
                 }
             }
+            releaseMIDI()
             try sound.replace(unit,in:slot)
             if slot == .instrument { try sound.updateRouting { sound.chain.padInstruments = routed } }
             session.setPlugin(state,in:slot)

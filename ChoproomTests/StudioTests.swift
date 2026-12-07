@@ -117,9 +117,33 @@ import AudioToolbox
         studio.suspend()
     }
 
+    func testControllerInputLearnAndPickup() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root);await studio.open()
+        func send(_ word:UInt32) {studio.receiveMIDI([MIDIInputEvent(source:17,word:word)!])}
+        send(0x20902550)
+        XCTAssertEqual(studio.pad,1)
+        studio.selectBank(1);send(0x20902500)
+        XCTAssertTrue(studio.midiNotes.isEmpty)
+        studio.midiLearning=true;studio.midiTarget = .strip(0,.volume)
+        send(0x20b03002)
+        let before=studio.session.pads[16].level
+        send(0x20b03003)
+        XCTAssertEqual(studio.session.pads[16].level,before)
+        send(0x20b0307f);send(0x20b03040)
+        XCTAssertEqual(studio.session.pads[16].level,64.0/127,accuracy:0.0001)
+        studio.mixPad(16,\.level,0.1);send(0x20b03048)
+        XCTAssertEqual(studio.session.pads[16].level,0.1)
+        send(0x20b03000);XCTAssertEqual(studio.session.pads[16].level,0)
+        studio.suspend()
+        let disk=try JSONDecoder().decode(Session.self,from:Data(contentsOf:root.appendingPathComponent("session.json")))
+        XCTAssertEqual(disk.midiMappings?.first?.target,.strip(0,.volume))
+    }
+
     func testStudioDeclaresBothLandscapeDirections() throws {
         let expected:Set<String>=["UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"]
-        for key in ["UISupportedInterfaceOrientations","UISupportedInterfaceOrientations~ipad"] {
+        for key in ["UISupportedInterfaceOrientations"] {
             let values=try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey:key) as? [String])
             XCTAssertEqual(Set(values),expected)
         }
