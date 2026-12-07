@@ -37,6 +37,7 @@ bool cr_pad_fx(CREngine *e, int pad, CRMix fx);
 bool cr_perform(CREngine *e,int target,int parameter,float value);
 bool cr_automation(CREngine *e,int target,int parameter,const float *points);
 int cr_prepare_block(CREngine *e,int limit);
+bool cr_timed_lane(CREngine *e,int pattern,int pad,int beats,int interval,int gate,const uint16_t pages[8]);
 bool cr_lane(CREngine *e, int pattern, int pad, int beats, const uint16_t pages[8]);
 bool cr_pattern_beats(CREngine *e, int pattern, int beats);
 bool cr_row(CREngine *e, int pattern, int pad, uint16_t steps);
