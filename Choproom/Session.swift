@@ -82,19 +82,23 @@ struct Rack: Codable {
 }
 
 struct Lane: Codable {
+    var interval=1 // Units of a sixteenth note.
+    var gate=0 // Zero preserves sample tails and the original instrument gate.
     var beats: Int?
     var pages = Array(repeating:UInt16(0), count:8)
     init() {}
-    private enum CodingKeys: String, CodingKey { case beats, pages }
+    private enum CodingKeys: String, CodingKey { case beats, pages, interval, gate }
     init(from decoder: Decoder) throws {
         // Version 1 sessions stored each lane as a single 16-bit bar.
         if let old = try? decoder.singleValueContainer().decode(UInt16.self) {
             pages[0] = old; return
         }
         let box = try decoder.container(keyedBy:CodingKeys.self)
+        interval=try box.decodeIfPresent(Int.self,forKey:.interval) ?? 1
+        gate=try box.decodeIfPresent(Int.self,forKey:.gate) ?? 0
         beats = try box.decodeIfPresent(Int.self,forKey:.beats)
         pages = try box.decode([UInt16].self,forKey:.pages)
-        guard pages.count == 8, beats.map({ (1...32).contains($0) }) ?? true else {
+        guard [1,2,4,8].contains(interval),(0...128).contains(gate),pages.count == 8, beats.map({ (1...32).contains($0) }) ?? true else {
             throw StudioError("This pad lane has an invalid sequence length.")
         }
     }
@@ -104,7 +108,7 @@ struct Lane: Codable {
         if on { pages[step/16] |= bit } else { pages[step/16] &= ~bit }
     }
     func sync(_ core: OpaquePointer, pattern: Int, pad: Int) {
-        _ = pages.withUnsafeBufferPointer { cr_lane(core,Int32(pattern),Int32(pad),Int32(beats ?? 0),$0.baseAddress) }
+        _ = pages.withUnsafeBufferPointer { cr_timed_lane(core,Int32(pattern),Int32(pad),Int32(beats ?? 0),Int32(interval),Int32(gate),$0.baseAddress) }
     }
 }
 
@@ -115,7 +119,11 @@ struct Session: Codable {
     var patterns = Array(repeating: Array(repeating: Lane(), count: 64), count: 4)
     var patternLengths: [Int]?
     func beats(_ pattern: Int) -> Int { patternLengths?[pattern] ?? 4 }
-    func laneSteps(_ pattern: Int, _ pad: Int) -> Int { 4 * min(beats(pattern), patterns[pattern][pad].beats ?? beats(pattern)) }
+    func laneTicks(_ pattern: Int, _ pad: Int) -> Int { 4 * min(beats(pattern), patterns[pattern][pad].beats ?? beats(pattern)) }
+    func laneSteps(_ pattern:Int,_ pad:Int) -> Int {
+        let spacing=patterns[pattern][pad].interval
+        return (laneTicks(pattern,pad)+spacing-1)/spacing
+    }
     var tempo = 100.0
     var swing = 0.0
     var limiter:MasterLimit?

@@ -39,7 +39,7 @@ struct Console: View {
                     StripMixer(studio:studio,landscape:landscape)
                 } else {
                     ScrollView {
-                        if page == .pads { padBoard } else { editor(page) }
+                        if page == .pads { padBoard } else { editor(page,landscape:landscape) }
                     }.frame(maxWidth:.infinity)
                 }
             }.padding(.horizontal,landscape ? 8 : 14).padding(.vertical,4)
@@ -189,11 +189,11 @@ struct Console: View {
             }
         }
     }
-    @ViewBuilder private func editor(_ p: Page, showSource: Bool = true) -> some View {
+    @ViewBuilder private func editor(_ p: Page, landscape:Bool, showSource: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             switch p {
             case .chop: if showSource { sampleStrip }; ChopEditor(studio: studio)
-            case .steps: StepEditor(studio: studio)
+            case .steps: StepEditor(studio:studio,landscape:landscape)
             case .mixer: EmptyView()
             case .fx: EffectsView(studio: studio)
             case .pads: EmptyView()

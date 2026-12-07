@@ -201,13 +201,15 @@ import SwiftUI
     func startAudio() -> Bool {
         do { try sound.start(); return true } catch { message = error.localizedDescription; return false }
     }
-    func hit(_ n: Int, velocity: Float = 1) {
+    func hit(_ n: Int, velocity: Float = 1, record:Bool=true) {
         pad = n
         if session.pads[n].instrumentNote != nil && sound.chain.instrument == nil { message = "Load an instrument in Plug-ins to play this pad."; return }
         guard (session.pads[n].sample != nil || session.pads[n].instrumentNote != nil), startAudio() else { return }
         cr_hit(sound.core, Int32(n), velocity)
-        if playing && overdub {
-            let step = Int(cr_nearest_step(sound.core)) % session.laneSteps(pattern,n)
+        if playing && overdub && record {
+            let tick=Int(cr_nearest_step(sound.core)) % session.laneTicks(pattern,n)
+            let spacing=session.patterns[pattern][n].interval
+            let step=((tick+spacing/2)/spacing) % session.laneSteps(pattern,n)
             session.patterns[pattern][n].set(step,on:true); syncLane(n)
         }
     }
@@ -538,6 +540,14 @@ import SwiftUI
             if beats > session.beats(pattern) { setBeats(beats) }
         }
         session.patterns[pattern][pad].beats = beats; syncLane(pad)
+    }
+    func setTrackTiming(interval:Int,gate:Int,bankWide:Bool=false) {
+        guard [1,2,4,8].contains(interval),(0...128).contains(gate) else {return}
+        for n in (bankWide ? bank*16..<bank*16+16 : pad..<pad+1) {
+            session.patterns[pattern][n].interval=interval
+            session.patterns[pattern][n].gate=gate
+            syncLane(n)
+        }
     }
     func toggleStep(_ step: Int) {
         guard (0..<session.laneSteps(pattern,pad)).contains(step) else { return }

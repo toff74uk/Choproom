@@ -89,74 +89,190 @@ struct ChopEditor: View {
     }
 }
 
-struct StepEditor: View {
-    @ObservedObject var studio: Studio
-    @State private var clear = false
-    @State private var page = 0
-    var body: some View {
-        VStack(alignment:.leading,spacing:16) {
-            HStack { Text("Pattern").font(.title2.bold()); Spacer(); BankSelector(selected:studio.pattern) { studio.clock(pattern:$0) } }
-            Stepper("Sequence length · \(studio.session.beats(studio.pattern)) beats",value:Binding(
-                get:{studio.session.beats(studio.pattern)},set:{studio.setBeats($0)}),in:1...32)
-            Stepper(value:Binding(get:{Int(studio.session.tempo)},set:{studio.clock(tempo:Double($0))}),in:40...240) {
-                Text("\(Int(studio.session.tempo)) BPM").font(.title3.monospacedDigit())
-            }
-            ValueSlider(label:"Swing", readout:"\(Int((50+studio.session.swing*50).rounded()))%", value:Binding(get:{studio.session.swing},set:{studio.clock(swing:$0)}),range:0...0.5)
+struct StepEditor:View {
+    @ObservedObject var studio:Studio
+    let landscape:Bool
+    @State private var page=0
+    @State private var follow=true
+    @State private var sounds=false
+    @State private var clear=false
+    @State private var applyBank=false
+    private var columns:Int {landscape ? 16 : 8}
+    private var length:Int {4*studio.session.beats(studio.pattern)}
+    private var lane:Lane {studio.session.patterns[studio.pattern][studio.pad]}
+    private func note(_ ticks:Int)->String {
+        switch ticks {case 0:return "Natural";case 1:return "1/16";case 2:return "1/8";case 4:return "1/4";case 8:return "1/2";case 16:return "1 bar";default:return "\(ticks)/16"}
+    }
+    var body:some View {
+        VStack(alignment:.leading,spacing:10) {
             HStack {
-                Text("Pad lane").foregroundStyle(.secondary); Spacer()
-                Picker("Pad lane",selection:$studio.pad) { ForEach(0..<64,id:\.self) { i in Text(padName(i)+" · "+studio.padTitle(i)).tag(i) } }
+                Text("Pattern").font(.headline)
+                BankSelector(selected:studio.pattern) {studio.clock(pattern:$0);page=0}
+                Spacer()
+                Menu("Bank "+bankLetters[studio.bank]) {
+                    ForEach(0..<4,id:\.self) {b in Button("Bank "+bankLetters[b]) {studio.selectBank(b)}}
+                }
+            }
+            selectedSound
+            DisclosureGroup("Track timing · "+padName(studio.pad)) {
+                Picker("Step interval",selection:Binding(get:{lane.interval},set:{studio.setTrackTiming(interval:$0,gate:lane.gate)})) {
+                    ForEach([1,2,4,8],id:\.self) {n in Text(note(n)).tag(n)}
+                }
+                Picker("Note length",selection:Binding(get:{lane.gate},set:{studio.setTrackTiming(interval:lane.interval,gate:$0)})) {
+                    Text("Natural").tag(0)
+                    ForEach(1...128,id:\.self) {n in Text(note(n)).tag(n)}
+                }
+                Picker("Track loop",selection:Binding(get:{lane.beats ?? 0},set:{studio.setLaneBeats($0==0 ? nil : $0)})) {
+                    Text("Follow pattern").tag(0)
+                    ForEach(1...32,id:\.self) {n in Text("\(n) beats").tag(n)}
+                }
+                Button("Use this interval and note length for bank "+bankLetters[studio.bank]) {applyBank=true}
+                Button("Clear track steps",role:.destructive) {clear=true}
+            }
+            timeline
+            DisclosureGroup("Pattern settings") {
+                Stepper("Length · \(studio.session.beats(studio.pattern)) beats",value:Binding(get:{studio.session.beats(studio.pattern)},set:studio.setBeats),in:1...32)
+                Stepper("\(Int(studio.session.tempo)) BPM",value:Binding(get:{Int(studio.session.tempo)},set:{studio.clock(tempo:Double($0))}),in:40...240)
+                ValueSlider(label:"Swing",readout:"\(Int((50+studio.session.swing*50).rounded()))%",value:Binding(get:{studio.session.swing},set:{studio.clock(swing:$0)}),range:0...0.5)
             }
             AutomationEditor(studio:studio)
-            let lane = studio.session.patterns[studio.pattern][studio.pad]
-            let steps = studio.session.laneSteps(studio.pattern,studio.pad)
-            let lastPage = (steps-1)/16
-            let visiblePage = min(page,lastPage)
-            Picker("Pad loop",selection:Binding(get:{lane.beats ?? 0},set:{studio.setLaneBeats($0 == 0 ? nil : $0)})) {
-                Text("Follow sequence").tag(0)
-                ForEach(1...32,id:\.self) { Text("\($0) beats").tag($0) }
-            }.pickerStyle(.menu)
-            if lastPage > 0 {
-                HStack {
-                    Button { page = visiblePage-1 } label: { Image(systemName:"chevron.left") }
-                        .disabled(visiblePage == 0).accessibilityLabel("Previous beats")
-                    Spacer()
-                    Text("Beats \(visiblePage*4+1)–\(min(visiblePage*4+4,steps/4))").monospacedDigit()
-                    Spacer()
-                    Button { page = visiblePage+1 } label: { Image(systemName:"chevron.right") }
-                        .disabled(visiblePage == lastPage).accessibilityLabel("Next beats")
+            HStack {
+                Button("Resample",systemImage:"waveform.badge.plus") {Task {await studio.bounce(resample:true)}}
+                Spacer()
+                Button("Export WAV",systemImage:"square.and.arrow.up") {Task {await studio.bounce(resample:false)}}
+            }.buttonStyle(.bordered)
+        }.sheet(isPresented:$sounds) {TrackSoundChooser(studio:studio)}
+        .confirmationDialog("Clear steps on "+padName(studio.pad)+"?",isPresented:$clear,titleVisibility:.visible) {
+            Button("Clear steps",role:.destructive) {studio.clearLane()}
+        }
+        .confirmationDialog("Apply this timing to all 16 tracks in bank "+bankLetters[studio.bank]+"?",isPresented:$applyBank,titleVisibility:.visible) {
+            Button("Apply to bank") {studio.setTrackTiming(interval:lane.interval,gate:lane.gate,bankWide:true)}
+        }
+    }
+    private var selectedSound:some View {
+        let p=studio.session.pads[studio.pad]
+        return HStack {
+            VStack(alignment:.leading) {
+                Text(padName(studio.pad)+" · "+studio.padTitle(studio.pad)).font(.headline).lineLimit(1)
+                if let s=studio.session.samples.first(where:{$0.id==p.sample}) {
+                    Text(s.name+" · "+s.title(p.slice)).font(.caption2).lineLimit(1)
                 }
             }
-            TimelineView(.periodic(from:.now,by:0.05)) { _ in
-                let current = studio.playing ? studio.head : -1
-                LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:6),count:4),spacing:6) {
-                    ForEach(visiblePage*16..<min(visiblePage*16+16,steps),id:\.self) { step in
-                        let active = lane.on(step)
-                        Button { studio.toggleStep(step) } label: {
-                            Text(String(format:"%02d",step+1)).font(.system(.body,design:.monospaced,weight:.bold))
-                                .foregroundStyle(active ? Paint.ground : .white)
-                                .frame(maxWidth:.infinity,minHeight:42)
-                                .background(active ? Paint.mint : Paint.raised,in:RoundedRectangle(cornerRadius:6))
-                                .overlay(RoundedRectangle(cornerRadius:6).stroke(current >= 0 && current % steps == step ? .white : .clear,lineWidth:2))
-                        }.buttonStyle(.plain).accessibilityLabel("Step \(step+1), \(active ? "on" : "off")")
+            if let s=studio.session.samples.first(where:{$0.id==p.sample}) {
+                TrackWave(studio:studio,s:s,slice:p.slice).frame(maxWidth:.infinity).frame(height:35)
+            } else {Spacer()}
+            Button("Sound…") {sounds=true}
+        }
+    }
+    private var timeline:some View {
+        TimelineView(.animation(minimumInterval:0.05,paused:!studio.playing)) {_ in
+            let head=studio.playing ? studio.head : -1
+            let current=min((length-1)/columns,follow && head>=0 ? head/columns : page)
+            let first=current*columns
+            VStack(spacing:4) {
+                HStack {
+                    Button {follow=false;page=max(0,current-1)} label:{Image(systemName:"chevron.left")}
+                        .disabled(current==0).accessibilityLabel("Previous beats")
+                    Text("Beats \(first/4+1)–\(min(length,first+columns)/4)").font(.subheadline.monospacedDigit())
+                    Button {follow=false;page=current+1} label:{Image(systemName:"chevron.right")}
+                        .disabled(first+columns>=length).accessibilityLabel("Next beats")
+                    Spacer()
+                    Toggle("Follow",isOn:$follow).fixedSize().font(.caption)
+                }
+                HStack(spacing:3) {
+                    Color.clear.frame(width:30,height:14)
+                    Text("Track").font(.caption2).frame(width:landscape ? 86 : 65,alignment:.leading)
+                    ForEach(0..<columns,id:\.self) {i in
+                        Text(i%4==0 && first+i<length ? String((first+i)/4+1) : "·")
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).frame(maxWidth:.infinity)
                     }
                 }
+                ForEach(studio.bank*16..<studio.bank*16+16,id:\.self) {n in
+                    row(n,first:first,head:head)
+                }
             }
-            HStack {
-                Button("Clear lane") { clear = true }.disabled(lane.pages.allSatisfy { $0 == 0 })
-                Spacer()
-                Text("1/16 steps").font(.caption.monospaced()).foregroundStyle(.secondary)
+        }
+    }
+    private func row(_ n:Int,first:Int,head:Int)->some View {
+        let track=studio.session.patterns[studio.pattern][n], loop=studio.session.laneTicks(studio.pattern,n)
+        let tint=Paint.banks[n/16]
+        return HStack(spacing:3) {
+            ZStack {
+                Image(systemName:"speaker.wave.2.fill").font(.caption).foregroundStyle(tint)
+                PadTouch(label:"Preview "+studio.padTitle(n),press:{studio.hit(n,record:false)},release:{studio.release(n)})
+            }.frame(width:30,height:34)
+            Button {studio.pad=n} label:{
+                VStack(alignment:.leading,spacing:0) {Text(padName(n)).font(.caption2.monospaced());Text(studio.padTitle(n)).font(.caption.bold()).lineLimit(1)}
+                    .frame(width:landscape ? 86 : 65,alignment:.leading)
+            }.buttonStyle(.plain).foregroundStyle(n==studio.pad ? tint : .primary)
+            ForEach(0..<columns,id:\.self) {i in
+                let tick=first+i, local=tick%loop,step=local/track.interval
+                let playable=tick<length && local%track.interval==0
+                let lit=playable && track.on(step)
+                Button {
+                    studio.pad=n;studio.toggleStep(step)
+                } label:{
+                    RoundedRectangle(cornerRadius:4)
+                        .fill(lit ? tint : (tick/4)%2==0 ? Paint.raised : Paint.panel)
+                        .overlay {
+                            if !playable {Capsule().fill(.gray.opacity(0.4)).frame(width:6,height:2)}
+                        }
+                        .overlay(RoundedRectangle(cornerRadius:4).stroke(head==tick ? Color.white : Color.clear,lineWidth:2))
+                        .frame(maxWidth:.infinity,minHeight:32)
+                }.buttonStyle(.plain).disabled(!playable)
+                .accessibilityLabel(padName(n)+", beat \(tick/4+1), sixteenth \(tick%4+1), "+(lit ? "on":"off"))
             }
-            Divider()
-            HStack {
-                Button("Resample",systemImage:"waveform.badge.plus") { Task { await studio.bounce(resample:true) } }
-                Spacer()
-                Button("Export WAV",systemImage:"square.and.arrow.up") { Task { await studio.bounce(resample:false) } }
-            }.buttonStyle(.bordered)
-        }.confirmationDialog("Clear this pad’s steps?",isPresented:$clear,titleVisibility:.visible) {
-            Button("Clear lane",role:.destructive) { studio.clearLane() }; Button("Cancel",role:.cancel) {}
         }
     }
 }
+
+private struct TrackWave:View {
+    let studio:Studio,s:Sample,slice:Int
+    var body:some View {
+        let core=studio.sound.core, slot=studio.session.samples.firstIndex {$0.id==s.id} ?? -1
+        return Canvas {ctx,size in
+            guard s.cuts.indices.contains(slice),s.cuts.indices.contains(slice+1) else {return}
+            let count=max(1,Int(size.width));var lo=Array(repeating:Float(0),count:count),hi=lo
+            guard cr_waveform(core,Int32(slot),Int32(s.cuts[slice]),Int32(s.cuts[slice+1]),Int32(count),&lo,&hi) else {return}
+            var line=Path()
+            for i in 0..<count {
+                line.move(to:CGPoint(x:CGFloat(i),y:size.height*(0.5-0.48*Double(hi[i]))))
+                line.addLine(to:CGPoint(x:CGFloat(i),y:size.height*(0.5-0.48*Double(lo[i]))+0.6))
+            }
+            ctx.stroke(line,with:.color(Paint.mint),lineWidth:1)
+        }.background(Paint.panel).accessibilityLabel("Waveform for "+s.name)
+    }
+}
+
+private struct TrackSoundChooser:View {
+    @ObservedObject var studio:Studio
+    @Environment(\.dismiss) private var dismiss
+    @State private var selected:UUID?
+    @State private var part=0
+    private var sample:Sample? {studio.session.samples.first {$0.id==selected} ?? studio.session.samples.first}
+    var body:some View {
+        NavigationStack {
+            Form {
+                Picker("Sample",selection:Binding(get:{sample?.id},set:{selected=$0;part=0})) {
+                    ForEach(studio.session.samples) {s in Text(s.name).tag(Optional(s.id))}
+                }
+                if let s=sample {
+                    Picker("Chop",selection:$part) {ForEach(0..<s.count,id:\.self) {n in Text(s.title(n)).tag(n)}}
+                    TrackWave(studio:studio,s:s,slice:part).frame(height:84)
+                    Button("Preview sound",systemImage:"speaker.wave.2") {
+                        if studio.startAudio() {cr_audition(studio.sound.core,SoundEngine.native(Pad(sample:s.id,slice:part),in:studio.session))}
+                    }
+                    Button("Assign to "+padName(studio.pad)) {
+                        studio.selectSample(s.id);studio.slice=part;studio.assign(all:false);dismiss()
+                    }
+                }
+            }.navigationTitle("Track sound").navigationBarTitleDisplayMode(.inline)
+            .toolbar {Button("Cancel") {dismiss()}}
+            .onAppear {let p=studio.session.pads[studio.pad];selected=p.sample;part=p.sample==nil ? 0 : p.slice}
+        }
+    }
+}
+
 struct ValueSlider: View {
     let label: String, readout: String
     @Binding var value: Double

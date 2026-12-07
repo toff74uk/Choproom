@@ -93,6 +93,7 @@ struct CREngine {
     CRMidiEvent events[1024];
     int eventCount, offset, held[CR_PADS];
     bool sequenced[CR_PADS];
+    uint8_t spacing[CR_PATTERNS][CR_PADS], duration[CR_PATTERNS][CR_PADS], remainingGate[CR_PADS];
     int blockStart; double bpm, swing, position; int pattern, step; bool playing;
     Submix *allocatedGroups[64]; // Written by the control producer; freed after rendering stops.
     Submix *groups[64]; // Published to the renderer through a GROUP command.
@@ -222,8 +223,12 @@ bool cr_pattern_beats(CREngine *e,int b,int beats) {
         send(e,(Command){.kind=PATTERN_LENGTH,.bank=b,.a=beats});
 }
 bool cr_lane(CREngine *e,int b,int n,int beats,const uint16_t pages[8]) {
-    if (b<0 || b>=CR_PATTERNS || n<0 || n>=CR_PADS || beats<0 || beats>32 || !pages) return false;
-    Command c={.kind=LANE,.index=n,.bank=b,.a=beats};
+    return cr_timed_lane(e,b,n,beats,1,0,pages);
+}
+bool cr_timed_lane(CREngine *e,int b,int n,int beats,int interval,int gate,const uint16_t pages[8]) {
+    if (b<0 || b>=CR_PATTERNS || n<0 || n>=CR_PADS || beats<0 || beats>32 || !pages ||
+        (interval!=1 && interval!=2 && interval!=4 && interval!=8) || gate<0 || gate>128) return false;
+    Command c={.kind=LANE,.index=n,.bank=b,.a=beats,.b=interval,.points={gate}};
     memcpy(c.pages,pages,sizeof(c.pages));
     return send(e,c);
 }
@@ -377,13 +382,20 @@ static void recall_all(CREngine *e) {
 static void step_on(CREngine *e) {
     recall_all(e);
     atomic_store_explicit(&e->visibleStep,e->step,memory_order_relaxed);
-    for (int i=0;i<CR_PADS;i++) if (e->sequenced[i]) note_off(e,i);
+    for(int i=0;i<CR_PADS;i++) if(e->remainingGate[i] && --e->remainingGate[i]==0) {
+        if(e->sequenced[i]) note_off(e,i);
+        for(int j=0;j<VOICES;j++) if(e->voices[j].active && e->voices[j].number==i) e->voices[j].releasing=true;
+    }
     for (int i=0;i<CR_PADS;i++) {
         int beats=e->laneBeats[e->pattern][i];
         int local=beats ? e->step%(4*beats) : e->step;
+        int spacing=e->spacing[e->pattern][i];
+        if(spacing>1) {if(local%spacing) continue;local/=spacing;}
         if (!(e->rows[e->pattern][i][local/16] & (1u<<(local%16)))) continue;
         trigger(e,i,e->pads[i],1);
         e->sequenced[i]=e->held[i]!=0;
+        int gate=e->duration[e->pattern][i];
+        e->remainingGate[i]=gate ? gate : (e->sequenced[i] ? 1 : 0);
     }
 }
 static void consume(CREngine *e) {
@@ -432,6 +444,7 @@ static void consume(CREngine *e) {
             case LANE:
                 memcpy(e->rows[c.bank][c.index],c.pages,sizeof(c.pages));
                 e->laneBeats[c.bank][c.index]=(int)c.a;
+                e->spacing[c.bank][c.index]=(int)c.b;e->duration[c.bank][c.index]=(int)c.points[0];
                 break;
             case PATTERN_LENGTH:
                 e->patternBeats[c.bank]=(int)c.a;
@@ -455,6 +468,7 @@ static void consume(CREngine *e) {
                 e->position=phase*step_length(e); recall_all(e); break;
             }
             case TRANSPORT:
+                memset(e->remainingGate,0,sizeof(e->remainingGate));
                 e->playing=c.a!=0; e->step=0; e->position=0;
                 if (e->playing) step_on(e);
                 else {
@@ -463,7 +477,7 @@ static void consume(CREngine *e) {
                     recall_all(e); atomic_store(&e->visibleStep,-1);
                 }
                 break;
-            case HIT: trigger(e,c.index,e->pads[c.index],c.a); break;
+            case HIT: e->remainingGate[c.index]=0;trigger(e,c.index,e->pads[c.index],c.a); break;
             case AUDITION: trigger(e,-1,c.pad,1); break;
             case RELEASE:
                 if (!e->sequenced[c.index]) note_off(e,c.index);

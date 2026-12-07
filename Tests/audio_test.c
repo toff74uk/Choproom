@@ -123,6 +123,20 @@ int main(void) {
         assert(fabs(levels.reduction-8)<.05 && levels.truePeak>0.8f);
         cr_destroy(q);
     }
+    // XOX eighth-note intervals place the second hit on tick two; its gate lasts two ticks.
+    {
+        CREngine *q=cr_create();assert(q);cr_share_clips(q,e);
+        uint16_t steps[8]={2};
+        cr_clock(q,120,0,0);
+        cr_pad(q,0,(CRPad){.clip=0,.end=N,.level=1});
+        cr_pad(q,1,(CRPad){.clip=-1,.midiNotePlusOne=61,.level=1});
+        for(int pad=0;pad<2;pad++) assert(cr_timed_lane(q,0,pad,4,2,2,steps));
+        cr_transport(q,true);cr_render(q,left,right,28000);
+        assert(energy(left,0,11025)==0 && energy(left,11100,22050)>0);
+        assert(energy(left,22600,27999)==0);
+        assert(cr_midi_count(q)==2 && cr_midi_events(q)[0].offset==11025 && cr_midi_events(q)[1].offset==22050);
+        cr_destroy(q);
+    }
     CREngine *fx=cr_create(); assert(fx); cr_share_clips(fx,e);
     cr_pad(fx,0,p); cr_mix(fx,(CRMix){.cutoff=2000,.resonance=.3,.drive=.7,.crush=.5,.compression=.8,.delay=.6,.reverb=.5});
     cr_hit(fx,0,1); cr_render(fx,left,right,N);
