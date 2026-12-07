@@ -74,8 +74,8 @@ sourceTree = "<group>";
 };
 D845754C6B29AB1A25EDD318 = {
 isa = PBXFileReference;
-lastKnownFileType = audio.wav;
-path = DustCircuit.wav;
+lastKnownFileType = file;
+path = DiscoHouse.flac;
 sourceTree = "<group>";
 };
 69F8D45498D7E20DA99BB780 = {

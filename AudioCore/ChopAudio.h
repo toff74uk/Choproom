@@ -23,6 +23,8 @@ void cr_share_clips(CREngine *borrower, const CREngine *owner);
 // Controls have one producer; cr_render has one consumer per engine.
 bool cr_pad(CREngine *e, int pad, CRPad settings);
 bool cr_pad_fx(CREngine *e, int pad, CRMix fx);
+bool cr_lane(CREngine *e, int pattern, int pad, int beats, const uint16_t pages[8]);
+bool cr_pattern_beats(CREngine *e, int pattern, int beats);
 bool cr_row(CREngine *e, int pattern, int pad, uint16_t steps);
 bool cr_mix(CREngine *e, CRMix settings);
 bool cr_clock(CREngine *e, double bpm, double swing, int pattern);
@@ -46,7 +48,7 @@ int cr_midi_count(const CREngine *e);
 const CRMidiEvent *cr_midi_events(const CREngine *e);
 // AU callbacks may query tempo from a different thread than the audio renderer.
 typedef struct CRHostClock CRHostClock;
-typedef struct { double bpm, beat, samplePosition; bool playing; } CRTime;
+typedef struct { double bpm, beat, samplePosition; int loopBeats; bool playing; } CRTime;
 CRHostClock *cr_host_clock_create(void);
 void cr_host_clock_destroy(CRHostClock *clock);
 void cr_host_publish(CRHostClock *clock, const CREngine *e);

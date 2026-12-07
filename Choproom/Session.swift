@@ -3,6 +3,8 @@ import Foundation
 let bankLetters = ["A", "B", "C", "D"]
 let sampleRate = 44_100
 let demoVoices = ["Kick", "Snare", "Closed hat", "Open hat", "Low tom", "Clap", "Rim", "Shaker", "Sub kick", "High tom", "Tick", "Conga", "Zap", "Ride", "Woodblock", "Noise"]
+let discoVoices = ["Kick", "Snare", "Closed hat", "Open hat", "Handclap", "Tambourine", "Rim", "Shaker",
+                   "Conga", "Bass pluck", "Disco stab", "Octave bass", "Low tom", "Ride", "Filter riser", "Downsweep"]
 func padName(_ index: Int) -> String { String(format: "%@%02d", bankLetters[index / 16], index % 16 + 1) }
 
 struct Sample: Codable, Identifiable {
@@ -14,6 +16,7 @@ struct Sample: Codable, Identifiable {
     let attacks: [Int]
     var cuts: [Int]
     var demo = false
+    var discoKit: Bool?
 
     static func equal(_ count: Int, frames: Int) -> [Int] {
         let n = min(frames, max(1, count))
@@ -21,7 +24,7 @@ struct Sample: Codable, Identifiable {
     }
     var count: Int { cuts.count - 1 }
     func title(_ slice: Int) -> String {
-        demo && cuts == Self.equal(16, frames: frames) ? demoVoices[slice] : String(format: "Chop %02d", slice + 1)
+        demo && cuts == Self.equal(16, frames: frames) ? (discoKit == true ? discoVoices[slice] : demoVoices[slice]) : String(format: "Chop %02d", slice + 1)
     }
 }
 
@@ -59,11 +62,41 @@ struct Rack: Codable {
     }
 }
 
+struct Lane: Codable {
+    var beats: Int?
+    var pages = Array(repeating:UInt16(0), count:8)
+    init() {}
+    private enum CodingKeys: String, CodingKey { case beats, pages }
+    init(from decoder: Decoder) throws {
+        // Version 1 sessions stored each lane as a single 16-bit bar.
+        if let old = try? decoder.singleValueContainer().decode(UInt16.self) {
+            pages[0] = old; return
+        }
+        let box = try decoder.container(keyedBy:CodingKeys.self)
+        beats = try box.decodeIfPresent(Int.self,forKey:.beats)
+        pages = try box.decode([UInt16].self,forKey:.pages)
+        guard pages.count == 8, beats.map({ (1...32).contains($0) }) ?? true else {
+            throw StudioError("This pad lane has an invalid sequence length.")
+        }
+    }
+    func on(_ step: Int) -> Bool { pages[step/16] & (UInt16(1) << (step%16)) != 0 }
+    mutating func set(_ step: Int, on: Bool) {
+        let bit = UInt16(1) << (step%16)
+        if on { pages[step/16] |= bit } else { pages[step/16] &= ~bit }
+    }
+    func sync(_ core: OpaquePointer, pattern: Int, pad: Int) {
+        _ = pages.withUnsafeBufferPointer { cr_lane(core,Int32(pattern),Int32(pad),Int32(beats ?? 0),$0.baseAddress) }
+    }
+}
+
 struct Session: Codable {
     var version = 1
     var samples: [Sample] = []
     var pads = Array(repeating: Pad(), count: 64)
-    var patterns = Array(repeating: Array(repeating: UInt16(0), count: 64), count: 4)
+    var patterns = Array(repeating: Array(repeating: Lane(), count: 64), count: 4)
+    var patternLengths: [Int]?
+    func beats(_ pattern: Int) -> Int { patternLengths?[pattern] ?? 4 }
+    func laneSteps(_ pattern: Int, _ pad: Int) -> Int { 4 * min(beats(pattern), patterns[pattern][pad].beats ?? beats(pattern)) }
     var tempo = 100.0
     var swing = 0.0
     var rack = Rack()
@@ -80,7 +113,7 @@ struct Session: Codable {
 
     func validated() throws -> Self {
         let ids = Set(samples.map(\.id))
-        guard version == 1, pads.count == 64, patterns.count == 4, patterns.allSatisfy({ $0.count == 64 }),
+        guard patternLengths.map({ $0.count == 4 && $0.allSatisfy { (1...32).contains($0) } }) ?? true, version == 1, pads.count == 64, patterns.count == 4, patterns.allSatisfy({ $0.count == 64 }),
               samples.count <= 32, ids.count == samples.count,
               samples.allSatisfy({ s in
                   s.frames > 0 && s.frames <= 120 * sampleRate && s.file == URL(fileURLWithPath: s.file).lastPathComponent &&

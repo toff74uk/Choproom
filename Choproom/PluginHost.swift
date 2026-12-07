@@ -50,14 +50,14 @@ final class HostedUnit {
         au.musicalContextBlock = { tempo, numerator, denominator, beat, toNext, bar in
             let t = cr_host_time(timeline.handle)
             tempo?.pointee = t.bpm; numerator?.pointee = 4; denominator?.pointee = 4
-            beat?.pointee = t.beat; bar?.pointee = 0
+            beat?.pointee = t.beat; bar?.pointee = floor(t.beat/4)*4
             toNext?.pointee = Int(((ceil(t.beat)-t.beat)*60*Double(sampleRate)/t.bpm).rounded())
             return true
         }
         au.transportStateBlock = { flags, position, start, end in
             let t = cr_host_time(timeline.handle)
             flags?.pointee = t.playing ? [.moving,.cycling] : []
-            position?.pointee = t.samplePosition; start?.pointee = 0; end?.pointee = 4
+            position?.pointee = t.samplePosition; start?.pointee = 0; end?.pointee = Double(t.loopBeats)
             return true
         }
         if let data = state.document {

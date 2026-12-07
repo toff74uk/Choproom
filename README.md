@@ -1,6 +1,8 @@
 # Light Studio
 
-A native iPhone and iPad sampler and beat maker. **Choproom** is the waveform editor. Open the app and tap the bottom-left pad for a kick, or press Play to hear the original Dust Circuit kit.
+A native iPhone and iPad sampler and beat maker. **Choproom** is the waveform editor. Open the app and tap the bottom-left pad for a kick, or press Play to hear the original 124 BPM disco-house kit.
+
+Existing sessions can add the demo from **Studio menu → Add disco-house demo**. It uses a free bank and pattern at the current session tempo.
 
 ## Make a beat
 
@@ -8,10 +10,10 @@ A native iPhone and iPad sampler and beat maker. **Choproom** is the waveform ed
 2. In Choproom, choose equal regions or transient detection. Tap a region to select it, audition it, drag a boundary, or split the selected region. The start and end sliders provide finer control.
 3. Choose a destination pad, or map all chops to the current bank. Four 4×4 banks provide 64 assignments. Several pads can share a sample with different tuning and playback settings.
 4. Choose **Edit pad** for level, pan, semitone tuning, reverse, hold-to-play, mute and choke groups.
-5. Open **Steps** to program the selected pad on a 16-step grid. Switch among four one-bar patterns, set 40–240 BPM, and add swing. The record-circle button overdubs live pad hits onto the nearest sixteenth. The mic button records audio.
+5. Open **Steps** to program the selected pad at sixteenth-note resolution. Each of the four patterns accepts any whole length from 1 to 32 beats. A pad can follow the sequence or repeat on its own beat count. Use the arrows to edit later beats. Switch between patterns, set 40–240 BPM, and add swing. The record-circle button overdubs live pad hits onto the nearest sixteenth. The mic button records audio.
 6. Use **Mixer** to set each pad’s volume, mute or solo across all four banks. Open a pad’s **FX → Add FX** for its own built-in processors and one stereo AUv3 insert. Choose **Enable instrument channel** on a mapped instrument pad to give its note an independent audio path. Use **Master → Add FX** to set resonant low-pass filtering, compression, saturation, bitcrushing, tempo delay and room reverb on the master bus.
 7. Open **Studio menu → Plug-ins** or **Master → Add FX → AUv3 effect** for the master insert. Choose one installed AUv3 instrument and one stereo master insert. Loading the first instrument maps 16 chromatic notes to the last empty bank. Use the slot’s mapping control to choose another bank. The pads play notes on touch and release them on lift. Recorded step notes last one sixteenth including swing. **Open** shows the plug-in’s editor, or its published parameters and presets when a custom editor is unavailable.
-8. **Export WAV** shares one bar of stereo 44.1 kHz, 16-bit audio with the effects printed. **Resample** puts the same bar back in the library to chop again. Both use the live audio engine and end on the loop boundary.
+8. **Export WAV** shares the full pattern of stereo 44.1 kHz, 16-bit audio with the effects printed. **Resample** puts the same pattern back in the library to chop again. Both use the live audio engine and end on the loop boundary.
 
 Each mixer channel runs through its built-in FX, its AUv3 insert and its fader. Channels sum into the master rack and master AUv3 insert. Mute takes priority over solo; soloed pads in different banks play together. Export and resampling pause transport and render the full chain through the loaded plug-ins, preserving the active sound. Plug-ins receive the session tempo and loop position. The host supports stereo main-bus units at 44.1 kHz. Missing plug-ins are identified on restore and must be restored or removed before bouncing. The current session, plug-in state and audio files save locally. Playback uses up to 32 voices. A session holds up to 32 mono or stereo files, with a limit of two minutes per file and five minutes of decoded stereo audio in total. On iPad, the studio menu can move the pads to the other side of the editor.
 
@@ -32,6 +34,6 @@ GitHub Actions runs the engine checks and the app integration tests on both simu
 
 | Reference | In this build | Next candidates |
 | --- | --- | --- |
-| [Akai MPC](https://support.akaipro.com/en/support/solutions/articles/69000859300-mpc-series-convert-your-chopped-samples-into-a-drum-program) | 4×4 banks, waveform chops, auto-slice, pad conversion, choke groups and swing | Note repeat, 16 Levels, longer patterns and song arrangement |
+| [Akai MPC](https://support.akaipro.com/en/support/solutions/articles/69000859300-mpc-series-convert-your-chopped-samples-into-a-drum-program) | 4×4 banks, waveform chops, auto-slice, pad conversion, choke groups and swing | Note repeat, 16 Levels and song arrangement |
 | [Koala Sampler](https://koalasampler.com/) | Mic capture, beat overdubbing, master effects, resampling and WAV sharing | Momentary performance effects and time-stretch |
 | [BeatMaker 3](https://intua.net/beatmaker3) | Per-pad tune, reverse, level and pan, AUv3 instrument and insert hosting | MIDI controller input and CC learn, multi-instrument tracks and per-pad effect sends |

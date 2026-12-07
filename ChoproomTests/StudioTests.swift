@@ -38,6 +38,28 @@ import AudioToolbox
         }
     }
 
+    func testOddLengthExportAndOldLaneMigration() async throws {
+        let old = try JSONDecoder().decode(Lane.self,from:Data("4369".utf8))
+        XCTAssertEqual(old.pages,[0x1111,0,0,0,0,0,0,0])
+        XCTAssertNil(old.beats)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let studio = Studio(folder:root); await studio.open()
+        XCTAssertEqual(studio.session.beats(0),32); XCTAssertEqual(studio.padTitle(14),"Filter riser")
+        studio.clock(tempo:120,pattern:1); studio.setBeats(7)
+        studio.pad = 0; studio.toggleStep(27)
+        await studio.bounce(resample:true)
+        XCTAssertEqual(studio.sample?.frames,154350)
+        studio.setLaneBeats(32); studio.toggleStep(127)
+        studio.setBeats(5); studio.setBeats(32)
+        XCTAssertTrue(studio.session.patterns[1][0].on(127))
+        studio.suspend()
+        let loaded = Studio(folder:root); await loaded.open()
+        XCTAssertEqual(loaded.session.beats(1),32)
+        XCTAssertTrue(loaded.session.patterns[1][0].on(127))
+        loaded.suspend()
+    }
+
     func testDemoEditBounceAndRestore() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -70,7 +92,7 @@ import AudioToolbox
         XCTAssertEqual(restored.session.samples.count, 2)
         XCTAssertEqual(restored.session.pads[16].slice, 7)
         XCTAssertTrue(restored.session.pads[16].reverse)
-        XCTAssertEqual(restored.session.patterns[1][16], 1)
+        XCTAssertEqual(restored.session.patterns[1][16].pages[0], 1)
         XCTAssertEqual(restored.session.samples[0].cuts[7], source.cuts[7] + 100)
         // Import a separate file and check that existing banks still play their own sources.
         await restored.load(export)
@@ -143,7 +165,7 @@ import AudioToolbox
         XCTAssertEqual(studio.bank,3)
         XCTAssertEqual(studio.padTitle(48),"C4")
         studio.pad = 48; studio.clock(tempo:120,pattern:1); studio.toggleStep(0)
-        XCTAssertEqual(studio.session.patterns[1][48],1)
+        XCTAssertEqual(studio.session.patterns[1][48].pages[0],1)
         await studio.bounce(resample:true)
         XCTAssertNil(studio.message, studio.message ?? "")
         let dry = try XCTUnwrap(studio.sample)
@@ -153,7 +175,7 @@ import AudioToolbox
         let insert = try XCTUnwrap(studio.sound.chain.effect)
         let cutoff = try XCTUnwrap(insert.av.auAudioUnit.parameterTree?.parameter(withAddress:AUParameterAddress(kLowPassParam_CutoffFrequency)))
         cutoff.value = 60
-        XCTAssertEqual(studio.session.patterns[1][48],1)
+        XCTAssertEqual(studio.session.patterns[1][48].pages[0],1)
         await studio.bounce(resample:true)
         XCTAssertNil(studio.message, studio.message ?? "")
         let wet = try XCTUnwrap(studio.sample)

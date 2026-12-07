@@ -90,6 +90,36 @@ int main(void) {
         assert(fabsf(left[13230-128+40]-(muted?0:.13f))<.0001f);
         cr_destroy(mix);
     }
+    // Exercise the last sixteenth and wrap for every whole-beat length, not just complete bars.
+    CREngine *seq=cr_create(); assert(seq);
+    CRPad note={.clip=-1,.midiNotePlusOne=61,.level=1};
+    cr_pad(seq,0,note); cr_clock(seq,240,0,0);
+    for (int beats=1;beats<=32;beats++) {
+        uint16_t pages[8]={0}; int last=beats*4-1;
+        pages[last/16]=(uint16_t)(1u<<(last%16));
+        assert(cr_pattern_beats(seq,0,beats) && cr_lane(seq,0,0,0,pages));
+        cr_transport(seq,true);
+        int duration=(int)ceil((double)CR_RATE*60/240*beats), starts=0;
+        for (int frame=0;frame<duration+32;) {
+            int chunk=duration+32-frame; if (chunk>239) chunk=239;
+            cr_render(seq,l,r,chunk);
+            for (int i=0;i<cr_midi_count(seq);i++) {
+                const CRMidiEvent event=cr_midi_events(seq)[i];
+                if (event.status==0x90) {
+                    assert(frame+event.offset==(int)ceil((double)last*CR_RATE*15/240));
+                    starts++;
+                }
+            }
+            frame+=chunk;
+        }
+        assert(starts==1 && cr_step(seq)==0);
+    }
+    uint16_t shortLane[8]={1};
+    cr_pattern_beats(seq,0,5); cr_lane(seq,0,0,3,shortLane); cr_transport(seq,true);
+    cr_render(seq,left,right,55126);
+    int onsets=0; for(int i=0;i<cr_midi_count(seq);i++) if(cr_midi_events(seq)[i].status==0x90) onsets++;
+    assert(onsets==3); // beats 1, 4, and the start of the following five-beat cycle
+    cr_destroy(seq);
     cr_destroy(m);
     cr_destroy(a); cr_destroy(b); cr_destroy(fx); cr_destroy(e);
     puts("Audio tests passed: stereo, slice limits, gate, reverse, tuning, swing, FX, render parity.");
