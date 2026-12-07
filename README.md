@@ -21,15 +21,19 @@ Each mixer channel runs through its built-in FX, its AUv3 insert and its fader. 
 
 ## Mixer and effects
 
-Choose **Mixer → Group pads…**, name a group and select pads from any bank. Its volume, mute and solo work across its members while their own fader balances are preserved. Enable an independent instrument channel before grouping an AUv3 instrument pad.
+Choose **Mixer → Create bus**, name it Drums or Instruments, and select pads across banks. You can also save an empty bus and add pads later. A grouped pad feeds its bus exclusively. The bus applies stock FX and its fader before sending the mix to Master. Ungrouped pads feed Master directly. Instrument pads gain an independent audio channel when assigned. Each pad shows its destination in the mixer.
 
 Choose **Add FX → Graphic EQ** in Mixer or Master to boost or cut four fixed bands by up to 12 dB. The EQ and filter draw their frequency response. Compressor, saturation and bitcrusher show their input/output curves. Delay shows the repeats at the current tempo. Reverb shows the peak envelope of its wet impulse response.
 
 Enable **Write automation**, play a pattern and move a pad volume, pan or stock FX control. Open **Steps → Automation** to select a pad or the master, choose a control, and add, adjust or remove a point at a sixteenth-note step. The pattern holds each value until its next point, including across the loop boundary. Export and resample include those moves.
 
+## Perform
+
+Open **Perform** from Pads or the studio menu. French House and Hip Hop provide ready-mapped stock controls. **Load groove** adds an eight-beat stock rhythm to an empty pattern and sets its tempo. Choosing a sheet on its own keeps the current song playing. Drag a knob up or down, move a fader, or hold a switch and lift to release its effect. **Edit controls** lets you name each control, choose its pad or the master, select a parameter and set a switch’s held value. Set each control’s **Minimum** and **Maximum** by hand or capture either from the current mix. Rename pads in **Edit pad → Pad name**. **Custom** starts empty and saves with the session.
+
 ## Build and test
 
-Open `LightStudio.xcodeproj` in Xcode 16 or later, select **LightStudio**, then choose an iPhone or iPad simulator and run. Minimum deployment target is iOS/iPadOS 17. For a personal device, select your Apple development team in Signing & Capabilities. Use Product → Test to check import, pad mapping, resampling, export and session restore.
+Open `LightStudio.xcodeproj` in Xcode 27, select **LightStudio**, then choose an iPhone or iPad simulator and run. Minimum deployment target is iOS/iPadOS 17. For a personal device, select your Apple development team in Signing & Capabilities. Use Product → Test to check import, pad mapping, resampling, export and session restore.
 
 The SwiftUI interface uses AVFoundation for device I/O, capture and decoding. A C11 stereo engine provides sample playback, the sequencer and effects. Run its checks on macOS or Linux:
 

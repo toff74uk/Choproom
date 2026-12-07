@@ -46,12 +46,36 @@ int main(void) {
         double dry=0;for(int i=2048;i<4000;i++) dry+=tone[2*i]*tone[2*i];
         assert(fabs(10*log10(energy(left,2048,4000)/dry)-cr_response(eq,true,400))<.03);
         cr_pad_fx(q,0,(CRMix){.cutoff=18000});
-        cr_pad(q,0,(CRPad){.clip=0,.end=N,.level=1,.groupAttenuation=.5f});
+        cr_group(q,0,true,true,.5f,(CRMix){.cutoff=18000},true);
+        cr_pad(q,0,(CRPad){.clip=0,.end=N,.level=1,.busPlusOne=1});
         float points[128];for(int i=0;i<128;i++) points[i]=NAN;
         points[0]=1;points[1]=0;
         assert(cr_automation(q,0,0,points));cr_clock(q,120,0,0);cr_transport(q,true);cr_hit(q,0,1);
         cr_render(q,left,right,9000);
         assert(fabsf(left[5512]-.26f)<.0001f && left[5513]==0 && left[8999]==0);
+        cr_perform(q,0,0,0.8f);cr_render(q,left,right,256);
+        assert(fabsf(left[50]-.208f)<.0001f);
+        cr_perform(q,0,0,NAN);cr_render(q,left,right,64);assert(left[50]==0);
+        cr_destroy(q);
+    }
+    // Two assigned strips feed one nonlinear processor. The ungrouped strip bypasses it.
+    {
+        CREngine *q=cr_create();assert(q);cr_share_clips(q,e);
+        CRMix overdrive={.cutoff=18000,.drive=0.6f};
+        assert(cr_group(q,0,true,true,.5f,overdrive,true));
+        for(int n=0;n<3;n++) {
+            cr_pad(q,n,(CRPad){.clip=0,.end=N,.level=.2f,.busPlusOne=n==2?0:1});
+            cr_hit(q,n,1);
+        }
+        cr_render(q,left,right,256);
+        float dry=.52f*.2f;
+        assert(fabsf(left[200]-(dry+.5f*cr_transfer(overdrive,1,2*dry)))<.0001f);
+        cr_group(q,0,true,false,.5f,overdrive,false);cr_render(q,left,right,64);
+        assert(fabsf(left[32]-dry)<.0001f);
+        cr_group(q,0,true,true,0,overdrive,false);cr_render(q,left,right,64);
+        assert(fabsf(left[32]-dry)<.0001f);
+        cr_pad(q,1,(CRPad){.clip=0,.end=N,.level=.2f});cr_render(q,left,right,64);
+        assert(fabsf(left[32]-2*dry)<.0001f);
         cr_destroy(q);
     }
     CREngine *fx=cr_create(); assert(fx); cr_share_clips(fx,e);

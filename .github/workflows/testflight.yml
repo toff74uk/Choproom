@@ -12,7 +12,7 @@ concurrency:
 jobs:
   release:
     if: github.ref == 'refs/heads/release/testflight'
-    runs-on: macos-latest
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
       BUNDLE_ID: uk.toff74.lightstudio
@@ -40,13 +40,15 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-version
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "Device SDK $sdk"; test "${sdk%%.*}" = 27
           archive="$RUNNER_TEMP/LightStudio.xcarchive"
           xcodebuild archive -project LightStudio.xcodeproj -scheme LightStudio -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$archive" \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" CODE_SIGN_STYLE=Automatic \
             CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES
           app="$archive/Products/Applications/LightStudio.app"
+          [[ "$(plutil -extract DTSDKName raw "$app/Info.plist")" == iphoneos27.* ]]
           test "$(plutil -extract CFBundleIcons.CFBundlePrimaryIcon.CFBundleIconName raw "$app/Info.plist")" = AppIcon
           test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "$BUNDLE_ID"
           test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$BUILD_NUMBER"

@@ -44,7 +44,13 @@ import AudioToolbox
         let studio=Studio(folder:root); await studio.open()
         let sample=try XCTUnwrap(studio.sample)
         studio.move(0,to:5);studio.move(sample.count,to:sample.frames-8)
-        studio.setGroup(MixerGroup(name:"Drums",members:[0,1],volume:0.6,mute:false,solo:true))
+        var drums=MixerGroup(name:"Drums",members:[])
+        let emptySaved=await studio.commitBus(drums);XCTAssertTrue(emptySaved)
+        var fx=Rack();fx.drive=0.5
+        drums.members=[0,1];drums.fx=fx;drums.volume=0.6;drums.solo=true
+        let saved=await studio.commitBus(drums);XCTAssertTrue(saved)
+        let disk=try JSONDecoder().decode(Session.self,from:Data(contentsOf:root.appendingPathComponent("session.json")))
+        XCTAssertEqual(disk.group(0)?.fx?.drive,0.5);XCTAssertEqual(disk.group(1)?.id,drums.id)
         XCTAssertFalse(studio.session.audible(2))
         XCTAssertEqual(studio.session.pads[0].level,0.56,accuracy:0.0001)
         studio.point(0,.pan,2,-0.5);studio.point(64,.high,16,6)
@@ -56,6 +62,35 @@ import AudioToolbox
         XCTAssertEqual(restored.session.group(1)?.name,"Drums")
         XCTAssertEqual(restored.session.automation?.first(where:{$0.control == .pan})?.points,[2:-0.5])
         XCTAssertEqual(restored.session.automation?.first(where:{$0.control == .high})?.points,[16:6])
+        restored.suspend()
+    }
+
+    func testPerformanceSwitchAndStarterGroove() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root);await studio.open()
+        studio.selectSheet(.hipHop)
+        let control=try XCTUnwrap(studio.controls.first(where:{$0.hold != nil}))
+        let original=studio.performanceValue(control)
+        studio.hold(control);XCTAssertEqual(studio.performanceValue(control),try XCTUnwrap(control.hold))
+        studio.lift(control);XCTAssertEqual(studio.performanceValue(control),original)
+        let before=studio.session.patterns[0][0].pages
+        await studio.loadGroove(.hipHop)
+        XCTAssertEqual(studio.session.patterns[0][0].pages,before)
+        XCTAssertEqual(studio.session.tempo,92);XCTAssertEqual(studio.session.beats(studio.pattern),8)
+        XCTAssertTrue(studio.session.patterns[studio.pattern][0].on(6))
+        var knob=PerformanceControl("Hat pan",.pan,target:2)
+        studio.selectSheet(.custom);studio.saveControls([knob]);studio.turn(knob,0.4)
+        knob.minimum = -0.3;knob.maximum = 0.5;knob.fader=true
+        studio.turn(knob,1);XCTAssertEqual(studio.session.pads[2].pan,0.5)
+        studio.turn(knob,-1);XCTAssertEqual(studio.session.pads[2].pan,-0.3)
+        studio.turn(knob,0.4);studio.renamePad(2,"Tin hats")
+        knob.hold = -1;studio.saveControls([knob]);studio.hold(knob)
+        XCTAssertEqual(studio.performanceValue(knob),-0.3);studio.suspend()
+        let restored=Studio(folder:root);await restored.open()
+        XCTAssertEqual(restored.sheetType,.custom);XCTAssertEqual(restored.controls.first?.name,"Hat pan")
+        XCTAssertEqual(restored.padTitle(2),"Tin hats");XCTAssertEqual(restored.controls.first?.maximum,0.5)
+        XCTAssertEqual(restored.session.pads[2].pan,0.4);XCTAssertTrue(restored.heldControls.isEmpty)
         restored.suspend()
     }
 

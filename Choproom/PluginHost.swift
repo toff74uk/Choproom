@@ -174,7 +174,7 @@ final class PluginChain {
                     if e.pad < 0 {
                         for unit in padInstruments.values { MusicDeviceMIDIEvent(unit.midiUnit,UInt32(e.status),UInt32(e.note),0,UInt32(e.offset)) }
                     }
-                    let target = padInstruments[Int(e.pad)] ?? instrument
+                    let target = padInstruments[Int(e.pad)] ?? (cr_pad_isolated(core,e.pad) ? nil : instrument)
                     if let target {
                         let status = MusicDeviceMIDIEvent(target.midiUnit,UInt32(e.status),UInt32(e.note),UInt32(e.velocity),UInt32(e.offset))
                         if status != noErr { return status }
@@ -211,6 +211,7 @@ final class PluginChain {
                 }
                 cr_sum_strip(core,pad,l,r,Int32(n))
             }
+            cr_sum_groups(core,l,r,Int32(n))
             cr_process_master(core,l,r,Int32(n))
             if let effect {
                 let status = insertAudio(effect,core,l,r,n)

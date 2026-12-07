@@ -176,6 +176,10 @@ struct PadSettings: View {
     var body: some View {
         let p = studio.session.pads[studio.pad]
         Form {
+            Section("Pad name") {
+                TextField("Use sample or note name",text:Binding(get:{p.customName ?? ""},set:{studio.renamePad(studio.pad,$0)}))
+                if p.customName != nil {Button("Use original name") {studio.renamePad(studio.pad,"")}}
+            }
             Section(studio.padTitle(studio.pad)) {
                 ValueSlider(label:"Level",readout:"\(Int(p.level*100))%",value:bind(\.level),range:0...1)
                 if p.instrumentNote == nil { ValueSlider(label:"Pan",readout:p.pan == 0 ? "Centre" : String(format:"%+.0f",p.pan*100),value:bind(\.pan),range: -1...1) }
@@ -232,7 +236,10 @@ struct PadMixer: View {
                 VStack(alignment:.leading,spacing:4) {
                     HStack {
                         Text(padName(n)).font(.caption.monospaced().bold()).foregroundStyle(Paint.banks[studio.bank])
-                        Text(studio.padTitle(n)).font(.headline).lineLimit(1)
+                        VStack(alignment:.leading) {
+                            Text(studio.padTitle(n)).font(.headline).lineLimit(1)
+                            Text("→ "+(studio.session.group(n)?.name ?? "Master")).font(.caption2).foregroundStyle(.secondary)
+                        }
                         Spacer()
                         Button("FX") { editing = MixerSelection(id:n) }
                             .buttonStyle(.bordered).accessibilityLabel("Effects for " + padName(n))
@@ -293,14 +300,18 @@ private enum RackEffect: String, CaseIterable {
 struct EffectsView: View {
     @ObservedObject var studio: Studio
     var pad: Int? = nil
+    var busID: UUID? = nil
+    private var bus:MixerGroup? {studio.session.groups?.first {$0.id==busID}}
     @State private var plugins = false
-    private var rack: Rack { pad.map { studio.session.pads[$0].fx ?? Rack() } ?? studio.session.rack }
+    private var rack: Rack { if busID != nil {return bus?.fx ?? Rack()}
+        return pad.map { studio.session.pads[$0].fx ?? Rack() } ?? studio.session.rack }
     private var insert: PluginState? {
+        if busID != nil {return nil}
         if let pad { return studio.session.pads[pad].insert }
         return studio.session.insert
     }
     private func setRack(_ updated: Rack) {
-        if let pad { studio.setPadRack(pad,updated) } else { studio.setMasterRack(updated) }
+        if var group=bus {group.fx=updated;studio.setGroup(group)} else if let pad { studio.setPadRack(pad,updated) } else { studio.setMasterRack(updated) }
     }
     private func change(_ key: WritableKeyPath<Rack,Double>, _ value: Double) {
         var next = rack; next[keyPath:key] = value; setRack(next)
@@ -315,8 +326,8 @@ struct EffectsView: View {
     }
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
-            Text(pad == nil ? "Mastering" : "Pad FX").font(.title2.bold())
-            Toggle("Write automation",isOn:$studio.writeAutomation)
+            Text(busID != nil ? "Bus FX" : (pad == nil ? "Mastering" : "Pad FX")).font(.title2.bold())
+            if busID==nil {Toggle("Write automation",isOn:$studio.writeAutomation)}
             if let pad, studio.session.pads[pad].instrumentNote != nil && studio.sound.chain.padInstruments[pad] == nil {
                 Button("Enable instrument channel") { Task { await studio.prepareInstrumentStrip(pad) } }
             } else {
@@ -324,7 +335,7 @@ struct EffectsView: View {
                     ForEach(RackEffect.allCases.filter { !$0.active(rack) },id:\.self) { effect in
                         Button(effect.rawValue) { enable(effect,true) }
                     }
-                    Button("AUv3 effect…") { plugins = true }
+                    if busID==nil {Button("AUv3 effect…") { plugins = true }}
                 } label: { Label("Add FX",systemImage:"plus.circle.fill") }.buttonStyle(.bordered)
                 ForEach(RackEffect.allCases.filter { $0.active(rack) },id:\.self) { effect in
                     VStack(alignment:.leading) {
@@ -336,7 +347,7 @@ struct EffectsView: View {
                             }.accessibilityLabel("Remove " + effect.rawValue)
                         }
                         TimelineView(.animation(minimumInterval:0.08,paused:!studio.playing || studio.session.automation?.isEmpty != false)) { _ in
-                            RackPlot(effect:effect,rack:studio.displayRack(rack,target:pad ?? 64),bpm:studio.session.tempo)
+                            RackPlot(effect:effect,rack:busID != nil ? rack : studio.displayRack(rack,target:pad ?? 64),bpm:studio.session.tempo)
                         }
                         if effect == .graphic {
                             ForEach(0..<4,id:\.self) { i in
@@ -570,22 +581,29 @@ private struct AutomationEditor: View {
 private struct GroupMixer: View {
     @ObservedObject var studio:Studio
     @State private var edit:MixerGroup?
+    @State private var fx:MixerGroup?
     var body: some View {
         VStack(alignment:.leading) {
-            Button("Group pads…",systemImage:"square.stack.3d.up") { edit=MixerGroup(name:"",members:[]) }
+            Button("Create bus",systemImage:"square.stack.3d.up") { edit=MixerGroup(name:"Bus "+String((studio.session.groups?.count ?? 0)+1),members:[]) }
             ForEach(studio.session.groups ?? []) { group in
-                DisclosureGroup(group.name+" · "+String(group.members.count)+" pads") {
+                DisclosureGroup(group.name+" → Master · "+String(group.members.count)+" pads") {
                     ValueSlider(label:"Group volume",readout:AutoControl.volume.display(group.volume),
                         value:Binding(get:{group.volume},set:{ var g=group;g.volume=$0;studio.setGroup(g) }),range:0...1)
                     HStack {
                         Button(group.mute ? "Unmute" : "Mute") {var g=group;g.mute.toggle();studio.setGroup(g)}
                         Button(group.solo ? "Unsolo" : "Solo") {var g=group;g.solo.toggle();studio.setGroup(g)}
-                        Spacer();Button("Edit pads") {edit=group}
+                        Button("Bus FX") {fx=group};Spacer();Button("Edit pads") {edit=group}
                     }.buttonStyle(.bordered)
                 }
             }
         }.sheet(item:$edit) { group in
             GroupEditor(studio:studio,group:group)
+        }.sheet(item:$fx) {g in
+            NavigationStack {
+                ScrollView {EffectsView(studio:studio,busID:g.id).padding()}
+                    .navigationTitle(g.name+" → Master").navigationBarTitleDisplayMode(.inline)
+                    .toolbar {Button("Done") {studio.flush();fx=nil}}
+            }
         }
     }
 }
@@ -593,29 +611,213 @@ private struct GroupMixer: View {
 private struct GroupEditor:View {
     @ObservedObject var studio:Studio
     @State var group:MixerGroup
+    @State private var saving=false
+    @State private var error:String?
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         NavigationStack {
             Form {
-                TextField("Group name",text:$group.name)
+                Section("Bus name") {
+                    TextField("Bus name",text:$group.name)
+                    HStack {ForEach(["Drums","Instruments","FX"],id:\.self) {name in
+                        Button(name) {group.name=name}.buttonStyle(.bordered)
+                    }}
+                }
+                Text("Output → Master · "+String(group.members.count)+" pads selected").font(.subheadline)
                 ForEach(0..<4,id:\.self) { bank in
                     DisclosureGroup("Bank "+bankLetters[bank]) {
                         ForEach(bank*16..<bank*16+16,id:\.self) { n in
                             Toggle(padName(n)+" · "+studio.padTitle(n),isOn:Binding(get:{group.members.contains(n)},set:{ on in
                                 if on {group.members.insert(n)} else {group.members.remove(n)}
-                            })).disabled(studio.session.pads[n].instrumentNote != nil && !studio.session.pads[n].hasInstrumentStrip)
+                            }))
                         }
                     }
                 }
                 if studio.session.groups?.contains(where:{$0.id==group.id})==true {
-                    Button("Ungroup pads") {studio.setGroup(group,remove:true);dismiss()}
+                    Button("Remove bus and route pads to Master") {studio.setGroup(group,remove:true);studio.flush();dismiss()}
                 }
-            }.navigationTitle("Group pads").navigationBarTitleDisplayMode(.inline)
+            }.navigationTitle("Mixer bus").navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(saving)
+            .alert("Mixer bus",isPresented:Binding(get:{error != nil},set:{if !$0 {error=nil}})) {Button("OK") {error=nil}} message:{Text(error ?? "")}
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) {Button("Cancel") {dismiss()}}
                 ToolbarItem(placement:.confirmationAction) {
-                    Button("Save") {studio.setGroup(group);dismiss()}.disabled(group.members.isEmpty || group.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    Button(saving ? "Saving…" : "Save") {
+                        saving=true
+                        Task {
+                            group.name=group.name.trimmingCharacters(in:.whitespacesAndNewlines)
+                            if await studio.commitBus(group) {dismiss()} else {error=studio.message ?? "The bus could not be saved.";studio.message=nil}
+                            saving=false
+                        }
+                    }.disabled(saving || group.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
+            }
+        }
+    }
+}
+
+struct PerformanceSheet:View {
+    @ObservedObject var studio:Studio
+    @Environment(\.dismiss) private var dismiss
+    @State private var editing=false
+    @State private var assignment:PerformanceControl?
+    @State private var confirmGroove=false
+    var body:some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment:.leading,spacing:14) {
+                    Picker("Performance sheet",selection:Binding(get:{studio.sheetType},set:{studio.selectSheet($0)})) {
+                        ForEach(PerformanceTemplate.allCases,id:\.self) {t in Text(t.rawValue).tag(t)}
+                    }.pickerStyle(.segmented)
+                    HStack {
+                        Button(studio.playing ? "Stop" : "Play",systemImage:studio.playing ? "stop.fill":"play.fill") {studio.transport()}
+                        Text("\(Int(studio.session.tempo)) BPM").font(.caption.monospacedDigit())
+                        Spacer()
+                        Button(editing ? "Play controls" : "Edit controls") {studio.releasePerformance();editing.toggle()}
+                    }.buttonStyle(.bordered)
+                    if editing {
+                        Button("Add control",systemImage:"plus") {assignment=PerformanceControl("Filter",.cutoff)}
+                    }
+                    if studio.controls.isEmpty && !editing {
+                        Button("Add your first control") {editing=true;assignment=PerformanceControl("Filter",.cutoff)}
+                    }
+                    LazyVGrid(columns:[GridItem(.adaptive(minimum:130),spacing:10)],spacing:10) {
+                        ForEach(studio.controls) { c in
+                            if editing {
+                                Button {assignment=c} label:{
+                                    VStack {Image(systemName:c.hold==nil ? "dial.medium":"button.horizontal");Text(c.name);Text("Edit").font(.caption)}
+                                        .frame(maxWidth:.infinity,minHeight:100).background(Paint.panel,in:RoundedRectangle(cornerRadius:10))
+                                }.buttonStyle(.plain)
+                            } else { PerformanceTile(studio:studio,c:c) }
+                        }
+                    }
+                    if studio.sheetType != .custom {
+                        Button("Load "+studio.sheetType.rawValue+" groove",systemImage:"music.note.list") {confirmGroove=true}
+                        if studio.session.performanceSheets?[PerformanceTemplate.custom.rawValue]?.isEmpty != false {
+                            Button("Copy controls to Custom") {
+                                let controls=studio.controls;studio.selectSheet(.custom);studio.saveControls(controls);editing=true
+                            }
+                        }
+                    }
+                    Toggle("Write automation",isOn:$studio.writeAutomation)
+                }.padding()
+            }.background(Paint.ground).navigationTitle("Perform").navigationBarTitleDisplayMode(.inline)
+            .toolbar {Button("Done") {studio.releasePerformance();dismiss()}}
+            .confirmationDialog("Load an 8-beat groove at \(studio.sheetType.bpm) BPM into an empty pattern?",isPresented:$confirmGroove,titleVisibility:.visible) {
+                Button("Load groove") {Task {await studio.loadGroove(studio.sheetType)}}
+            }
+            .sheet(item:$assignment) {control in PerformanceAssignment(studio:studio,c:control)}
+            .onAppear {if studio.session.performanceSheets?[studio.sheetType.rawValue]==nil {studio.selectSheet(studio.sheetType)}}
+            .onDisappear {studio.releasePerformance()}
+        }
+    }
+}
+
+private struct PerformanceTile:View {
+    @ObservedObject var studio:Studio
+    let c:PerformanceControl
+    @State private var start:Double?
+    var body:some View {
+        let value=studio.performanceValue(c),t=c.fraction(value)
+        let active=studio.heldControls.contains {$0.id==c.id}
+        VStack(spacing:5) {
+            if c.hold==nil && c.fader==true {
+                Slider(value:Binding(get:{c.fraction(studio.performanceValue(c))},set:{studio.turn(c,c.mapped($0))}),in:0...1)
+                    .padding(.horizontal,10).tint(Paint.mint).accessibilityLabel(c.name)
+                Text(c.parameter.display(value)).font(.caption.monospacedDigit())
+            } else if c.hold==nil {
+                ZStack {
+                    Circle().trim(from:0,to:0.75).stroke(Paint.raised,style:StrokeStyle(lineWidth:6,lineCap:.round))
+                    Circle().trim(from:0,to:0.75*max(0,min(1,t))).stroke(Paint.mint,style:StrokeStyle(lineWidth:6,lineCap:.round))
+                }.rotationEffect(.degrees(135)).frame(width:46,height:46)
+                Text(c.parameter.display(value)).font(.caption.monospacedDigit())
+            } else {
+                Image(systemName:active ? "button.horizontal.fill":"button.horizontal").font(.title2)
+                Text(active ? "Held" : "Hold").font(.caption)
+            }
+            Text(c.name).font(.headline).lineLimit(1)
+            Text((c.target==64 ? "Master" : padName(c.target))+" · "+c.parameter.title).font(.caption2)
+        }.frame(maxWidth:.infinity,minHeight:115)
+        .background(active ? Paint.coral : Paint.panel,in:RoundedRectangle(cornerRadius:10))
+        .overlay {
+            if c.hold != nil {
+                PadTouch(label:c.name+", hold switch",press:{studio.hold(c)},release:{studio.lift(c)})
+            } else if c.fader != true {
+                Color.clear.contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance:0).onChanged {g in
+                        if start==nil {start=t}
+                        studio.turn(c,c.mapped((start ?? t)-g.translation.height/140))
+                    }.onEnded {_ in start=nil})
+                    .accessibilityElement().accessibilityLabel(c.name).accessibilityValue(c.parameter.display(value))
+                    .accessibilityAdjustableAction { direction in
+                        studio.turn(c,c.mapped(t+(direction == .increment ? 0.025 : -0.025)))
+                    }
+            }
+        }
+    }
+}
+
+private struct PerformanceAssignment:View {
+    @ObservedObject var studio:Studio
+    @State var c:PerformanceControl
+    private func limitRow(_ lower:Bool) -> some View {
+        let current=lower ? c.limits.lowerBound : c.limits.upperBound
+        let label=lower ? "Minimum" : "Maximum"
+        func assign(_ value:Double) {
+            if lower {c.minimum=min(c.limits.upperBound,value)} else {c.maximum=max(c.limits.lowerBound,value)}
+        }
+        return VStack(alignment:.leading) {
+            ValueSlider(label:label,readout:c.parameter.display(current),
+                value:Binding(get:{c.parameter.normalised(current)},set:{assign(c.parameter.fromNormalised($0))}),range:0...1)
+            Button("Use current mix as "+label.lowercased()) {assign(studio.performanceValue(c))}
+        }
+    }
+    @Environment(\.dismiss) private var dismiss
+    var body:some View {
+        NavigationStack {
+            Form {
+                TextField("Name",text:$c.name)
+                Picker("Control type",selection:Binding(get:{c.hold != nil ? 2 : (c.fader==true ? 1 : 0)},set:{ kind in
+                    c.fader=kind==1; c.hold=kind==2 ? c.mapped(0.75) : nil
+                })) {
+                    Text("Knob").tag(0);Text("Fader").tag(1);Text("Momentary switch").tag(2)
+                }
+                Picker("Channel",selection:$c.target) {
+                    Text("Master").tag(64)
+                    ForEach(0..<64,id:\.self) {n in
+                        if studio.session.pads[n].instrumentNote==nil || studio.session.pads[n].hasInstrumentStrip {
+                            Text(padName(n)+" · "+studio.padTitle(n)).tag(n)
+                        }
+                    }
+                }.onChange(of:c.target) {_,target in
+                    if target==64 && c.parameter.rawValue<2 {c.parameter = .cutoff}
+                }
+                Picker("Parameter",selection:$c.parameter) {
+                    ForEach(AutoControl.allCases.filter {c.target<64 || $0.rawValue>=2},id:\.self) {p in Text(p.title).tag(p)}
+                }.onChange(of:c.parameter) {_,p in
+                    c.minimum=nil;c.maximum=nil
+                    if c.hold != nil {c.hold=p.fromNormalised(0.75)}
+                }
+                Section("Performance range") {
+                    limitRow(true);limitRow(false)
+                    Button("Reset full range") {c.minimum=nil;c.maximum=nil}
+                }
+                if let v=c.hold {
+                    ValueSlider(label:"Value while held",readout:c.parameter.display(c.clamp(v)),
+                        value:Binding(get:{c.fraction(v)},set:{c.hold=c.mapped($0)}),range:0...1)
+                }
+                if studio.controls.contains(where:{$0.id==c.id}) {
+                    Button("Remove control",role:.destructive) {studio.saveControls(studio.controls.filter {$0.id != c.id});dismiss()}
+                }
+            }.navigationTitle("Assign control").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) {Button("Cancel") {dismiss()}}
+                ToolbarItem(placement:.confirmationAction) {Button("Save") {
+                    if let v=c.hold {c.hold=c.clamp(v)}
+                    var items=studio.controls
+                    if let i=items.firstIndex(where:{$0.id==c.id}) {items[i]=c} else {items.append(c)}
+                    studio.saveControls(items);dismiss()
+                }.disabled(c.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
             }
         }
     }
