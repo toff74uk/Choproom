@@ -2,11 +2,20 @@ import SwiftUI
 import UIKit
 
 struct DrumPad: View {
+    var rowHeight: CGFloat? = nil
     let number: Int, title: String
     let filled: Bool, muted: Bool, selected: Bool
     let down: () -> Void, up: () -> Void
     @State private var held = false
     var body: some View {
+        if let rowHeight {
+            surface.frame(maxWidth:.infinity).frame(height:rowHeight).clipped()
+        } else {
+            surface.aspectRatio(1.15,contentMode:.fit)
+        }
+    }
+    private var surface: some View {
+        let compact = (rowHeight ?? 100) < 65
         let tint = Paint.banks[number/16]
         ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 10)
@@ -20,10 +29,10 @@ struct DrumPad: View {
                     Capsule().fill(filled ? tint : Paint.line).frame(width: 14,height: 3)
                 }
                 Spacer(minLength: 2)
-                Text(muted ? "Muted" : title).font(.system(.caption,design:.rounded,weight:.semibold)).lineLimit(2).minimumScaleFactor(0.72)
-            }.foregroundStyle(held ? Paint.ground : (filled ? Color.white : .secondary)).padding(8)
+                Text(muted ? "Muted" : title).font(.system(.caption,design:.rounded,weight:.semibold)).lineLimit(compact ? 1 : 2).minimumScaleFactor(0.72)
+            }.foregroundStyle(held ? Paint.ground : (filled ? Color.white : .secondary)).padding(compact ? 4 : 8)
             PadTouch(label: padName(number) + ", " + title, press: { held = true; down() }, release: { held = false; up() })
-        }.aspectRatio(1.15,contentMode:.fit)
+        }
     }
 }
 

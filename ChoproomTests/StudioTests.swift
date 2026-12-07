@@ -1,9 +1,43 @@
 import XCTest
+import SwiftUI
 import AVFoundation
 import AudioToolbox
 @testable import LightStudio
 
 @MainActor final class StudioTests: XCTestCase {
+    func testLandscapeKeepsAllPadTouchTargetsInOneHalf() async throws {
+        let studio = Studio()
+        let host = UIHostingController(rootView: Console(studio:studio))
+        let window = UIWindow(frame:CGRect(x:0,y:0,width:667,height:375))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        func targets(in view: UIView) -> [UIView] {
+            if view is UIControl, let label = view.accessibilityLabel, label.hasPrefix("A"), label.contains(", ") { return [view] }
+            return view.subviews.flatMap { targets(in:$0) }
+        }
+        for size in [CGSize(width:667,height:375), CGSize(width:932,height:430), CGSize(width:1024,height:768)] {
+            window.frame = CGRect(origin:.zero,size:size)
+            host.view.frame = window.bounds
+            window.setNeedsLayout(); window.layoutIfNeeded()
+            try await Task.sleep(nanoseconds:150_000_000)
+            host.view.layoutIfNeeded()
+            let frames = targets(in:host.view).map { $0.convert($0.bounds,to:host.view) }
+            XCTAssertEqual(frames.count,16)
+            let area = frames.reduce(CGRect.null) { $0.union($1) }
+            let safe = host.view.safeAreaLayoutGuide.layoutFrame
+            XCTAssertTrue(safe.insetBy(dx:-1,dy:-1).contains(area))
+            XCTAssertEqual(area.width,(safe.width-28)/2,accuracy:2)
+            for frame in frames {
+                XCTAssertGreaterThanOrEqual(frame.height,44)
+                XCTAssertGreaterThanOrEqual(frame.width,44)
+            }
+            for (index, frame) in frames.enumerated() {
+                for other in frames.dropFirst(index+1) { XCTAssertFalse(frame.intersects(other)) }
+            }
+        }
+    }
+
     func testDemoEditBounceAndRestore() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

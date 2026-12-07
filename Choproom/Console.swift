@@ -28,25 +28,31 @@ struct Console: View {
     var body: some View {
         GeometryReader { geo in
             let wide = geo.size.width >= 740 && !typeSize.isAccessibilitySize
-            VStack(alignment: .leading, spacing: 12) {
-                header
-                Divider()
-                if wide {
-                    HStack(alignment: .top, spacing: 20) {
-                        if leftHand { editorColumn; Divider(); padColumn } else { padColumn; Divider(); editorColumn }
-                    }
+            Group {
+                if geo.size.width > geo.size.height {
+                    landscapeWorkspace
                 } else {
-                    Picker("Workspace", selection: $page) {
-                        ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }.pickerStyle(.segmented)
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            if page == .pads { padBoard } else { editor(page) }
-                        }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom)
+                    VStack(alignment: .leading, spacing: 12) {
+                        header
+                        Divider()
+                        if wide {
+                            HStack(alignment: .top, spacing: 20) {
+                                if leftHand { editorColumn(showSource:false); Divider(); padColumn } else { padColumn; Divider(); editorColumn(showSource:false) }
+                            }
+                        } else {
+                            Picker("Workspace", selection: $page) {
+                                ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            }.pickerStyle(.segmented)
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 14) {
+                                    if page == .pads { padBoard } else { editor(page) }
+                                }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom)
+                            }
+                        }
                     }
+                    .padding(.horizontal, wide ? 24 : 14).padding(.top, 8)
                 }
             }
-            .padding(.horizontal, wide ? 24 : 14).padding(.top, 8)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(Paint.ground.ignoresSafeArea())
         }
@@ -93,17 +99,48 @@ struct Console: View {
                 Button("Import audio", systemImage: "folder") { chooser = true }.disabled(studio.recording)
                 Button("Sample library", systemImage: "waveform") { library = true }
                 Button("Plug-ins", systemImage: "puzzlepiece.extension") { plugins = true }
-                Toggle("Left-handed iPad layout", isOn: $leftHand)
+                Toggle("Swap pad and editor sides", isOn: $leftHand)
             } label: { Image(systemName: "ellipsis.circle").frame(width: 36, height: 42) }.accessibilityLabel("Studio menu")
         }
     }
     private var padColumn: some View { ScrollView { padBoard.padding(.bottom) }.frame(maxWidth: .infinity) }
-    private var editorColumn: some View {
+    private var landscapeWorkspace: some View {
+        GeometryReader { space in
+            let gutter: CGFloat = 12
+            let half = max(0,(space.size.width-gutter)/2)
+            HStack(spacing:gutter) {
+                if leftHand { landscapeEditor.frame(width:half) }
+                VStack(spacing:5) {
+                    HStack {
+                        BankSelector(selected:studio.bank,select:studio.selectBank)
+                        Spacer()
+                        Button("Edit pad",systemImage:"slider.horizontal.3") { padEdit = true }
+                            .labelStyle(.iconOnly)
+                    }
+                    GeometryReader { grid in
+                        let rowHeight = max(0,(grid.size.height - 15)/4)
+                        padGrid(rowHeight:rowHeight)
+                    }
+                }.frame(width:half)
+                if !leftHand { landscapeEditor.frame(width:half) }
+            }
+        }
+        .padding(.horizontal,8).padding(.vertical,4)
+    }
+
+    private var landscapeEditor: some View {
+        VStack(spacing:4) {
+            header
+            editorColumn(showSource:true)
+        }
+    }
+
+    private func editorColumn(showSource: Bool) -> some View {
         VStack {
             Picker("Editor", selection: $inspector) {
                 ForEach([Page.chop,.steps,.mixer,.fx], id: \.self) { Text($0.rawValue).tag($0) }
             }.pickerStyle(.segmented)
-            ScrollView { editor(inspector, showSource: false).padding(.top, 8).padding(.bottom) }
+            ScrollView { editor(inspector, showSource: showSource).padding(.top, 8).padding(.bottom) }
         }.frame(maxWidth: .infinity)
     }
     private var sampleStrip: some View {
@@ -133,23 +170,26 @@ struct Console: View {
                 Spacer()
                 BankSelector(selected: studio.bank, select: studio.selectBank)
             }
-            VStack(spacing: 7) {
-                ForEach((0..<4).reversed(), id: \.self) { row in
-                    HStack(spacing: 7) {
-                        ForEach(0..<4, id: \.self) { col in
-                            let n = studio.bank*16 + row*4 + col
-                            DrumPad(number: n, title: studio.padTitle(n), filled: studio.session.pads[n].sample != nil || studio.session.pads[n].instrumentNote != nil, muted: !studio.session.audible(n),
-                                    selected: studio.pad == n, down: { studio.hit(n) }, up: { studio.release(n) })
-                        }
-                    }
-                }
-            }
+            padGrid()
             HStack {
                 Text(padName(studio.pad)).font(.system(.subheadline,design:.monospaced,weight:.bold)).foregroundStyle(Paint.banks[studio.bank])
                 Text(studio.padTitle(studio.pad)).font(.subheadline).lineLimit(1)
                 Spacer()
                 Button("Edit pad", systemImage: "slider.horizontal.3") { padEdit = true }.font(.subheadline)
             }.padding(.horizontal, 5).frame(minHeight: 40)
+        }
+    }
+    private func padGrid(rowHeight: CGFloat? = nil) -> some View {
+        VStack(spacing: rowHeight == nil ? 7 : 5) {
+            ForEach((0..<4).reversed(), id: \.self) { row in
+                HStack(spacing: rowHeight == nil ? 7 : 5) {
+                    ForEach(0..<4, id: \.self) { col in
+                        let n = studio.bank*16 + row*4 + col
+                        DrumPad(rowHeight:rowHeight, number: n, title: studio.padTitle(n), filled: studio.session.pads[n].sample != nil || studio.session.pads[n].instrumentNote != nil, muted: !studio.session.audible(n),
+                                selected: studio.pad == n, down: { studio.hit(n) }, up: { studio.release(n) })
+                    }
+                }
+            }
         }
     }
     @ViewBuilder private func editor(_ p: Page, showSource: Bool = true) -> some View {
