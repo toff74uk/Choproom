@@ -32,6 +32,8 @@ private struct ChopDesk: View {
     @State private var previewWhole = false
     @State private var confirmSend = false
     @State private var sendBank = true
+    @State private var sendTarget = 0
+    @State private var sendPart = 0
     @State private var sent: String?
     @State private var span = 1.0
     @State private var origin = 0.0
@@ -42,7 +44,7 @@ private struct ChopDesk: View {
     private var region: ChopRegion { source.region(part) }
     private var voice: ChopVoice { source.voice(part) }
     private var destination: String {
-        sendBank ? padName(studio.bank*16) + "–" + padName(studio.bank*16+source.count-1) : padName(studio.pad)
+        sendBank ? padName(sendTarget) + "–" + padName(sendTarget+source.count-1) : padName(sendTarget)
     }
 
     var body: some View {
@@ -77,7 +79,7 @@ private struct ChopDesk: View {
             .onChange(of: source.chopOptions) { _, _ in sent = nil }
             .onChange(of: studio.bank) { _, _ in sent = nil }
             .confirmationDialog("Replace the sounds on " + destination + "?", isPresented: $confirmSend, titleVisibility: .visible) {
-                Button("Send to " + destination) { send() }
+                Button("Send to " + destination) { send(all: sendBank, target: sendTarget, part: sendPart) }
                 Button("Cancel", role: .cancel) {}
             }
     }
@@ -169,7 +171,7 @@ private struct ChopDesk: View {
             }
         case .manual:
             tab("Snap 1/16", active: options.snap) { studio.editChops { $0.options.snap.toggle() } }
-            ViewThatFits { Text("Tap wave to chop").foregroundStyle(.secondary); EmptyView() }
+            ViewThatFits { Text(source.count < 16 ? "Tap wave to chop" : "16 of 16 slices").foregroundStyle(.secondary); EmptyView() }
         }
     }
 
@@ -312,18 +314,18 @@ private struct ChopDesk: View {
     }
 
     private func requestSend(all: Bool) {
-        sendBank = all
         let first = all ? studio.bank*16 : studio.pad
+        sendBank = all; sendTarget = first; sendPart = part
         let count = all ? source.count : 1
         if studio.session.pads[first..<first+count].contains(where: { $0.sample != nil || $0.instrumentNote != nil }) {
             confirmSend = true
-        } else { send(all: all) }
+        } else { send(all: all, target: first, part: part) }
     }
 
-    private func send(all: Bool? = nil) {
-        studio.assign(all: all ?? sendBank)
+    private func send(all: Bool, target: Int, part: Int) {
+        studio.assign(all: all, to: target, selected: part)
         sent = "Sent"
-        UIAccessibility.post(notification: .announcement, argument: "Slices sent to " + destination)
+        UIAccessibility.post(notification: .announcement, argument: "Sent to " + padName(target))
     }
 }
 

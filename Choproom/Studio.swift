@@ -331,9 +331,13 @@ import SwiftUI
         guard let frames = sample?.frames else { return }
         editChops { $0.move(boundary, to: frame, frames: frames) }
     }
-    func assign(all: Bool) {
+    func assign(all: Bool, to destination: Int? = nil, selected: Int? = nil) {
         guard let s = sample else { return }
-        let targets = all ? Array(0..<s.count).map { (bank*16+$0, $0) } : [(pad, slice)]
+        let first = destination ?? (all ? bank*16 : pad)
+        let part = selected ?? slice
+        guard session.pads.indices.contains(first), (0..<s.count).contains(part),
+              !all || (first % 16 == 0 && first+s.count <= session.pads.count) else { return }
+        let targets = all ? (0..<s.count).map { (first+$0, $0) } : [(first, part)]
         for (n, part) in targets {
             let voice = s.voice(part)
             session.pads[n].instrumentNote = nil
