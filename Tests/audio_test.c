@@ -58,6 +58,22 @@ int main(void) {
         cr_perform(q,0,0,NAN);cr_render(q,left,right,64);assert(left[50]==0);
         cr_destroy(q);
     }
+    // Post-fader stereo peaks follow routing, pan and mute, including a silent window.
+    {
+        CREngine *q=cr_create(); assert(q); cr_share_clips(q,e);
+        cr_monitor_peaks(q,true);
+        CRPad pad={.clip=0,.end=N,.pan=1,.level=.5f,.busPlusOne=1};
+        cr_group(q,0,true,true,.5f,(CRMix){.cutoff=18000},true);
+        cr_pad(q,2,pad); cr_output_level(q,.5f); cr_hit(q,2,1);
+        cr_render(q,left,right,4096);
+        CRPeak strip=cr_channel_peak(q,2), group=cr_channel_peak(q,65), out=cr_channel_peak(q,64);
+        assert(strip.left==0 && fabsf(strip.right-.12f)<.0001f);
+        assert(group.left==0 && fabsf(group.right-.06f)<.0001f);
+        assert(out.left==0 && fabsf(out.right-.03f)<.0001f);
+        pad.muted=true; cr_pad(q,2,pad); cr_render(q,left,right,8192);
+        assert(cr_channel_peak(q,2).right==0 && cr_channel_peak(q,65).right==0 && cr_channel_peak(q,64).right==0);
+        cr_destroy(q);
+    }
     // Two assigned strips feed one nonlinear processor. The ungrouped strip bypasses it.
     {
         CREngine *q=cr_create();assert(q);cr_share_clips(q,e);
