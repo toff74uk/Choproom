@@ -4,7 +4,7 @@
 #include <string.h>
 #include <math.h>
 
-enum { VOICES = 32, QUEUE = 4096, ECHO = 44100, COMB = 2000, DIFF = 600 };
+enum { VOICES = 32, QUEUE = 4096, ECHO = 44100, COMB = 2000, DIFF = 600, PREDELAY = 8821 };
 enum { PEAK_STRIDE = 64 };
 typedef struct { float *data; int frames; bool owned; float *extrema; } Clip;
 typedef struct {
@@ -55,14 +55,31 @@ double cr_response(CRMix m,bool graphic,double hz) {
     }
     return db;
 }
+static float clampf(float x, float lo, float hi) { return fminf(hi, fmaxf(lo, x)); }
+static float compression_db(CRCompressor c,float db) {
+    float over=db-clampf(c.threshold,-60,0), knee=clampf(c.kneeDB,0,24);
+    float slope=1.f/clampf(c.ratio,1,20)-1;
+    if(knee>0 && fabsf(over)<knee*.5f) return slope*(over+knee*.5f)*(over+knee*.5f)/(2*knee);
+    return over>0 ? slope*over : 0;
+}
 float cr_transfer(CRMix m,int stage,float x) {
     if(stage==0) {
+        if(m.compressor.enabled) {
+            float db=20*log10f(fmaxf(1e-10f,fabsf(x)));
+            float gain=powf(10,(compression_db(m.compressor,db)+clampf(m.compressor.makeupDB,-12,24))/20);
+            return x*(1+clampf(m.compression,0,1)*(gain-1));
+        }
         float t=powf(10,(-6-24*m.compression)/20.f);
         return fabsf(x)>t ? x*powf(t/fabsf(x),.75f*m.compression) : x;
     }
     if(stage==1) {
         float g=1+14*m.drive;
         return x+(tanhf(x*g)/tanhf(g)-x)*m.drive;
+    }
+    if(m.crusher.enabled) {
+        float levels=powf(2,clampf(m.crusher.bits,2,24)-1);
+        float wet=clampf(x*powf(10,clampf(m.crusher.driveDB,0,24)/20),-1,1);
+        return x+(roundf(wet*levels)/levels-x)*clampf(m.crush,0,1);
     }
     float levels=powf(2,15-11*m.crush);
     return m.crush>0 ? roundf(x*levels)/levels : x;
@@ -74,6 +91,10 @@ typedef struct {
     float filterG, filterK, filterA, s1[2], s2[2], detector, driveGain, driveNorm;
     float echo[2][ECHO], comb[2][4][COMB], diffuser[2][2][DIFF];
     int echoPos, combPos[2][4], diffPos[2][2];
+    float attack, release, makeup, crushLevels, crushDrive, crushFilter, crushState[2], held[2], phase;
+    float predelay[2][PREDELAY], dampingState[2][4], roomHighPass[2];
+    float roomFeedback[2][4], roomDamping, roomLowCut;
+    int prePos, preFrames, roomLength[2][4];
 } RackDSP;
 typedef struct {
     RackDSP rack;
@@ -124,7 +145,6 @@ struct CREngine {
 
 };
 
-static float clampf(float x, float lo, float hi) { return fminf(hi, fmaxf(lo, x)); }
 static void apply_mix(RackDSP *e, CRMix fx) {
     for(int i=0;i<6;i++) if(eq_setting(e->mix,i)!=eq_setting(fx,i)) {
         double value=eq_setting(fx,i);
@@ -137,6 +157,23 @@ static void apply_mix(RackDSP *e, CRMix fx) {
     e->filterA = 1.f / (1.f + e->filterG * (e->filterG + e->filterK));
     e->driveGain = 1 + fx.drive * 14;
     e->driveNorm = 1.f / tanhf(e->driveGain);
+    e->attack=1-expf(-1/(CR_RATE*clampf(fx.compressor.attackMS,.1f,200)/1000));
+    e->release=1-expf(-1/(CR_RATE*clampf(fx.compressor.releaseMS,10,2000)/1000));
+    e->makeup=powf(10,clampf(fx.compressor.makeupDB,-12,24)/20);
+    e->crushLevels=powf(2,clampf(fx.crusher.bits,2,24)-1);
+    e->crushDrive=powf(10,clampf(fx.crusher.driveDB,0,24)/20);
+    e->crushFilter=1-expf(-2*3.14159265f*clampf(fx.crusher.cutoff,200,20000)/CR_RATE);
+    e->preFrames=(int)(clampf(fx.room.preDelayMS,0,200)*CR_RATE/1000);
+    e->roomDamping=1-expf(-2*3.14159265f*clampf(fx.room.damping,500,18000)/CR_RATE);
+    e->roomLowCut=1-expf(-2*3.14159265f*clampf(fx.room.lowCut,20,1000)/CR_RATE);
+    static const int lengths[4]={1116,1188,1277,1356};
+    for(int ch=0;ch<2;ch++) for(int i=0;i<4;i++) {
+        int n=(int)(lengths[i]*clampf(fx.room.size,.5f,1.4f))+ch*23;
+        e->roomLength[ch][i]=n;
+        e->roomFeedback[ch][i]=powf(.001f,(float)n/(CR_RATE*clampf(fx.room.decay,.2f,12)));
+        int limit=fx.room.enabled ? n : lengths[i]+ch*23;
+        if(e->combPos[ch][i]>=limit) e->combPos[ch][i]=0;
+    }
 }
 CREngine *cr_create(void) {
     CREngine *e = calloc(1, sizeof(*e));
@@ -596,11 +633,20 @@ static void consume(CREngine *e) {
 static float room(RackDSP *e,int ch,float input) {
     static const int lengths[4]={1116,1188,1277,1356};
     static const int diffLengths[2]={556,441};
+    bool advanced=e->mix.room.enabled;
+    if(advanced) {
+        e->roomHighPass[ch]+=e->roomLowCut*(input-e->roomHighPass[ch]);
+        input-=e->roomHighPass[ch];
+        e->predelay[ch][e->prePos]=input;
+        input=e->predelay[ch][(e->prePos+PREDELAY-e->preFrames)%PREDELAY];
+    }
     float sum=0;
     for (int j=0;j<4;j++) {
         int *pos=&e->combPos[ch][j]; float *cell=&e->comb[ch][j][*pos];
-        float tap=*cell; *cell=input+tap*.76f; sum+=tap*.25f;
-        if (++*pos>=lengths[j]+ch*23) *pos=0;
+        float tap=*cell;
+        e->dampingState[ch][j]+=e->roomDamping*(tap-e->dampingState[ch][j]);
+        *cell=input+(advanced ? e->dampingState[ch][j]*e->roomFeedback[ch][j] : tap*.76f); sum+=tap*.25f;
+        if (++*pos>=(advanced ? e->roomLength[ch][j] : lengths[j]+ch*23)) *pos=0;
     }
     for (int j=0;j<2;j++) {
         int *pos=&e->diffPos[ch][j]; float *cell=&e->diffuser[ch][j][*pos];
@@ -747,11 +793,21 @@ static void process_rack(RackDSP *e,double bpm,float *left,float *right,int fram
     for (int f=0;f<frames;f++) {
         float taps[8][2];
         float pair[2]={left[f],right[f]};
+        float reverberated[2];
         float peak=fmaxf(fabsf(pair[0]),fabsf(pair[1]));
-        e->detector+=(peak-e->detector)*(peak>e->detector?.005f:.00035f);
+        bool compressor=e->mix.compressor.enabled;
+        e->detector+=(peak-e->detector)*(peak>e->detector ? (compressor ? e->attack : .005f) : (compressor ? e->release : .00035f));
         float gain=1;
-        if (e->mix.compression>0 && e->detector>threshold)
-            gain=powf(threshold/e->detector,.75f*e->mix.compression);
+        if(e->mix.compression>0) {
+            if(compressor) {
+                float db=20*log10f(fmaxf(1e-10f,e->detector));
+                float wet=powf(10,compression_db(e->mix.compressor,db)/20)*e->makeup;
+                gain=1+clampf(e->mix.compression,0,1)*(wet-1);
+            } else if(e->detector>threshold) gain=powf(threshold/e->detector,.75f*e->mix.compression);
+        }
+        bool capture=e->phase<=0;
+        if(capture) e->phase+=1;
+        e->phase-=clampf(e->mix.crusher.rate,200,CR_RATE)/CR_RATE;
         int read=(e->echoPos+ECHO-echoFrames)%ECHO;
         for (int ch=0;ch<2;ch++) {
             if(scope) taps[0][ch]=pair[ch];
@@ -759,7 +815,13 @@ static void process_rack(RackDSP *e,double bpm,float *left,float *right,int fram
             if(scope) taps[1][ch]=x;
             if (e->mix.drive>0) x+=(tanhf(x*e->driveGain)*e->driveNorm-x)*e->mix.drive;
             if(scope) taps[2][ch]=x;
-            if (e->mix.crush>0) x=roundf(x*levels)/levels;
+            if (e->mix.crush>0) {
+                if(e->mix.crusher.enabled) {
+                    if(capture) e->held[ch]=roundf(clampf(x*e->crushDrive,-1,1)*e->crushLevels)/e->crushLevels;
+                    e->crushState[ch]+=e->crushFilter*(e->held[ch]-e->crushState[ch]);
+                    x+=(e->crushState[ch]-x)*clampf(e->mix.crush,0,1);
+                } else x=roundf(x*levels)/levels;
+            }
             if(scope) taps[3][ch]=x;
             float hp=(x-(e->filterK+e->filterG)*e->s1[ch]-e->s2[ch])*e->filterA;
             float band=e->filterG*hp+e->s1[ch], low=e->filterG*band+e->s2[ch];
@@ -774,12 +836,22 @@ static void process_rack(RackDSP *e,double bpm,float *left,float *right,int fram
             float wet=e->echo[ch][read]; e->echo[ch][e->echoPos]=x*e->mix.delay+wet*.38f;
             x+=wet;
             if(scope) taps[6][ch]=x;
-            x+=room(e,ch,x*e->mix.reverb)*.65f;
+            reverberated[ch]=room(e,ch,e->mix.room.enabled ? x : x*e->mix.reverb)*.65f;
+            pair[ch]=x;
+        }
+        for(int ch=0;ch<2;ch++) {
+            float x=pair[ch];
+            if(e->mix.room.enabled) {
+                float mid=(reverberated[0]+reverberated[1])*.5f;
+                float wet=mid+(reverberated[ch]-mid)*clampf(e->mix.room.width,0,1);
+                x+=(wet-x)*clampf(e->mix.reverb,0,1);
+            } else x+=reverberated[ch];
             if(scope) taps[7][ch]=x;
             (ch?right:left)[f]=master?clampf(x,-1,1):x;
         }
         if(scope) for(int i=0;i<8;i++) scope_sample(scope+i,taps[i][0],taps[i][1]);
         e->echoPos=(e->echoPos+1)%ECHO;
+        e->prePos=(e->prePos+1)%PREDELAY;
     }
 }
 float *cr_pad_buffer(CREngine *e,int n,int ch) { return e->bus[n][ch]; }

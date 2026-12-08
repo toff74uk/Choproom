@@ -19,8 +19,23 @@ typedef struct {
     int32_t fitBeats, busPlusOne;
 } CRPad;
 typedef struct {
+    bool enabled;
+    float threshold, ratio, attackMS, releaseMS, kneeDB, makeupDB;
+} CRCompressor;
+typedef struct {
+    bool enabled;
+    float bits, rate, driveDB, cutoff;
+} CRCrusher;
+typedef struct {
+    bool enabled;
+    float decay, preDelayMS, size, damping, lowCut, width;
+} CRReverb;
+typedef struct {
     float cutoff, resonance, drive, crush, compression, delay, reverb;
     float eq[4],highPass,lowPass; // zero bypasses an EQ cut filter
+    CRCompressor compressor;
+    CRCrusher crusher;
+    CRReverb room;
 } CRMix;
 
 // Frequency magnitude in dB, or steady-state output amplitude for a transfer plot.

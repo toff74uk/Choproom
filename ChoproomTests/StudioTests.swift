@@ -6,6 +6,64 @@ import CoreMIDI
 @testable import LightStudio
 
 @MainActor final class StudioTests: XCTestCase {
+    func testAdvancedEffectSettingsRestoreAndLegacyProjectsRemainDry() throws {
+        var session = Session()
+        session.rack.compressor = CompressorSettings(threshold: -24, ratio: 6, attack: 3, release: 240, knee: 9, makeup: 2)
+        session.rack.compression = 0.7
+        session.pads[3].fx = Rack()
+        session.pads[3].fx?.crusher = CrusherSettings(bits: 7, rate: 8000, drive: 4, cutoff: 6000)
+        session.pads[3].fx?.crush = 0.6
+        session.rack.room = ReverbSettings(decay: 3, preDelay: 42, size: 0.8, damping: 4000, lowCut: 200, width: 0.6)
+        session.rack.reverb = 0.2
+        let data = try JSONEncoder().encode(session)
+        let restored = try JSONDecoder().decode(Session.self, from: data).validated()
+        XCTAssertEqual(restored.rack.compressor, session.rack.compressor)
+        XCTAssertEqual(restored.rack.room, session.rack.room)
+        XCTAssertEqual(restored.pads[3].fx?.crusher, session.pads[3].fx?.crusher)
+        XCTAssertEqual(restored.rack.native.compressor.attackMS, 3)
+        XCTAssertEqual(restored.rack.native.room.preDelayMS, 42)
+        XCTAssertEqual(restored.pads[3].fx?.native.crusher.rate, 8000)
+        let legacyData = Data(#"{"cutoff":18000,"resonance":0,"drive":0,"crush":0.4,"compression":0.2,"delay":0,"reverb":0.3}"#.utf8)
+        let legacy = try JSONDecoder().decode(Rack.self, from: legacyData)
+        XCTAssertNil(legacy.compressor); XCTAssertNil(legacy.crusher); XCTAssertNil(legacy.room)
+        XCTAssertFalse(legacy.native.compressor.enabled)
+        XCTAssertFalse(legacy.native.crusher.enabled)
+        XCTAssertFalse(legacy.native.room.enabled)
+        var invalid = restored; invalid.rack.room?.decay = -1
+        XCTAssertThrowsError(try invalid.validated())
+    }
+
+    func testMasteringControlsAndLiveWaveformCaptures() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let studio = Studio(folder: root); await studio.open()
+        defer { studio.suspend() }
+        var rack = Rack()
+        rack.compressor = CompressorSettings(); rack.compression = 1
+        rack.crusher = CrusherSettings(); rack.crush = 0.4
+        rack.room = ReverbSettings(); rack.reverb = 0.15
+        rack.bands = [3, -2, 1, 2]
+        rack.enabledEffects = [RackEffect.graphic.rawValue, RackEffect.compression.rawValue, RackEffect.crush.rawValue, RackEffect.reverb.rawValue]
+        studio.setMasterRack(rack); studio.setLimiter(MasterLimit())
+        studio.transport()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 820, height: 315))
+        defer { window.isHidden = true }
+        for size in [CGSize(width: 580, height: 260), CGSize(width: 820, height: 315), CGSize(width: 1194, height: 680)] {
+            for effect in [RackEffect.graphic, .compression, .crush, .reverb] {
+                let host = UIHostingController(rootView: EffectsView(studio: studio, masteringDesk: true, initialEffect: effect).preferredColorScheme(.dark))
+                window.frame = CGRect(origin: .zero, size: size); window.rootViewController = host; window.isHidden = false
+                host.view.frame = window.bounds; window.layoutIfNeeded()
+                try await Task.sleep(nanoseconds: 500_000_000)
+                host.view.layoutIfNeeded()
+                let renderer = UIGraphicsImageRenderer(bounds: host.view.bounds)
+                let image = renderer.image { _ in host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) }
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "Master-\(effect.rawValue)-\(Int(size.width))"
+                attachment.lifetime = .keepAlways; add(attachment)
+            }
+        }
+    }
+
     func testSequencerMapsPatternTimeToRepeatingTracksAndPersistsEdits() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

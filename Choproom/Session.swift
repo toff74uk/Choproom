@@ -60,7 +60,26 @@ struct Pad: Codable {
     var hasInstrumentStrip: Bool { instrumentNote != nil && isolatedInstrument == true }
 }
 
+struct CompressorSettings: Codable, Equatable {
+    var threshold = -18.0, ratio = 4.0, attack = 10.0, release = 120.0, knee = 6.0, makeup = 0.0
+    var native: CRCompressor { CRCompressor(enabled: true, threshold: Float(threshold), ratio: Float(ratio), attackMS: Float(attack), releaseMS: Float(release), kneeDB: Float(knee), makeupDB: Float(makeup)) }
+    var valid: Bool { (-60...0).contains(threshold) && (1...20).contains(ratio) && (0.1...200).contains(attack) && (10...2000).contains(release) && (0...24).contains(knee) && (-12...24).contains(makeup) }
+}
+struct CrusherSettings: Codable, Equatable {
+    var bits = 12.0, rate = 22050.0, drive = 0.0, cutoff = 18000.0
+    var native: CRCrusher { CRCrusher(enabled: true, bits: Float(bits), rate: Float(rate), driveDB: Float(drive), cutoff: Float(cutoff)) }
+    var valid: Bool { (2...24).contains(bits) && (200...44100).contains(rate) && (0...24).contains(drive) && (200...20000).contains(cutoff) }
+}
+struct ReverbSettings: Codable, Equatable {
+    var decay = 1.2, preDelay = 15.0, size = 1.0, damping = 6500.0, lowCut = 150.0, width = 1.0
+    var native: CRReverb { CRReverb(enabled: true, decay: Float(decay), preDelayMS: Float(preDelay), size: Float(size), damping: Float(damping), lowCut: Float(lowCut), width: Float(width)) }
+    var valid: Bool { (0.2...12).contains(decay) && (0...200).contains(preDelay) && (0.5...1.4).contains(size) && (500...18000).contains(damping) && (20...1000).contains(lowCut) && (0...1).contains(width) }
+}
 struct Rack: Codable {
+    // Nil retains the original DSP and sound of saved projects.
+    var compressor: CompressorSettings?
+    var crusher: CrusherSettings?
+    var room: ReverbSettings?
     var enabledEffects: [String]?
     var cutoff = 18_000.0
     var resonance = 0.0
@@ -77,7 +96,8 @@ struct Rack: Codable {
         CRMix(cutoff: Float(cutoff), resonance: Float(resonance), drive: Float(drive), crush: Float(crush),
               compression: Float(compression), delay: Float(delay), reverb: Float(reverb), eq:(Float(band(0)),Float(band(1)),Float(band(2)),Float(band(3))),
               highPass:highPassOn == true ? Float(highPassHz ?? 80) : 0,
-              lowPass:lowPassOn == true ? Float(lowPassHz ?? 12000) : 0)
+              lowPass:lowPassOn == true ? Float(lowPassHz ?? 12000) : 0,
+              compressor: compressor?.native ?? CRCompressor(), crusher: crusher?.native ?? CRCrusher(), room: room?.native ?? CRReverb())
     }
 }
 
@@ -174,6 +194,9 @@ struct Session: Codable {
     }
 
     func validated() throws -> Self {
+        let racks = [rack] + pads.compactMap(\.fx) + (groups ?? []).map(\.fx)
+        guard racks.allSatisfy({ ($0.compressor?.valid ?? true) && ($0.crusher?.valid ?? true) && ($0.room?.valid ?? true) })
+        else { throw StudioError("An effect contains an invalid parameter value.") }
         let mixerGroups=groups ?? []
         guard mixerGroups.count<=64, Set(mixerGroups.map(\.id)).count==mixerGroups.count else {throw StudioError("Invalid mixer bus list.")}
         for sheet in (performanceSheets ?? [:]).values {
