@@ -2,24 +2,26 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum Paint {
-    static let ground = Color(red: 0.054, green: 0.058, blue: 0.066)
-    static let panel = Color(red: 0.095, green: 0.100, blue: 0.119)
-    static let raised = Color(red: 0.135, green: 0.143, blue: 0.169)
+    static let ground = Color(white: 0.075)
+    static let panel = Color(white: 0.145)
+    static let raised = Color(white: 0.19)
     static let line = Color.white.opacity(0.12)
-    static let amber = Color(red: 1, green: 0.64, blue: 0.10)
+    static let accent = Color(red: 0.15, green: 0.60, blue: 0.74)
     static let coral = Color(red: 1, green: 0.39, blue: 0.26)
     static let mint = Color(red: 0.27, green: 0.85, blue: 0.63)
     static let gold = Color(red: 1, green: 0.78, blue: 0.25)
     static let lilac = Color(red: 0.66, green: 0.55, blue: 0.98)
     static let cyan = Color(red: 0.27, green: 0.81, blue: 0.89)
     static let pink = Color(red: 0.94, green: 0.48, blue: 0.71)
-    static let banks = [amber, lilac, cyan, mint]
-    static let padColors = [coral, amber, gold, gold, cyan, cyan, mint, mint,
-                            lilac, lilac, cyan, cyan, pink, pink, pink, lilac]
-    static func pad(_ index: Int) -> Color { padColors[index % 16] }
+    static let banks = [accent, accent, accent, accent]
+    static func pad(_ index: Int) -> Color { accent }
+    static func track(_ index: Int) -> Color {
+        [accent, Color(red: 0.45, green: 0.65, blue: 0.67),
+         Color(red: 0.48, green: 0.55, blue: 0.69), Color(red: 0.56, green: 0.65, blue: 0.58)][index % 4]
+    }
 }
 enum Page: String {
-    case pads = "Pads", chop = "Sample", steps = "Steps", mixer = "Mix", fx = "Master"
+    case pads = "Pads", chop = "Sample", steps = "Seq", mixer = "Mix", fx = "Master"
     var icon: String {
         switch self {
         case .pads: return "square.grid.2x2"
@@ -34,22 +36,26 @@ enum Page: String {
 extension View {
     func deskPanel(_ inset: CGFloat = 8) -> some View {
         padding(inset)
-            .background(Paint.panel, in: RoundedRectangle(cornerRadius: 8))
-            .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Paint.line, lineWidth: 0.7).allowsHitTesting(false) }
+            .background(Paint.panel, in: RoundedRectangle(cornerRadius: 2))
+            .overlay { RoundedRectangle(cornerRadius: 2).strokeBorder(Paint.line, lineWidth: 0.7).allowsHitTesting(false) }
     }
 }
 struct DeskCaption: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
-        Text(text.uppercased()).font(.system(size: 10, weight: .semibold, design: .monospaced))
-            .tracking(0.7).foregroundStyle(.secondary).lineLimit(1)
+        Text(text.uppercased()).font(.system(size: 10, weight: .medium))
+            .tracking(0.3).foregroundStyle(.secondary).lineLimit(1)
     }
 }
 
 struct Console: View {
     @ObservedObject var studio: Studio
-    @State private var page = Page.pads
+    @State private var page: Page
+    init(studio: Studio, initialPage: Page = .pads) {
+        self.studio = studio
+        _page = State(initialValue: initialPage)
+    }
     @State private var library = false
     @State private var chooser = false
     @State private var padEdit = false
@@ -68,6 +74,8 @@ struct Console: View {
                 Group {
                     if landscape && page == .pads {
                         landscapeWorkspace
+                    } else if page == .steps {
+                        StepEditor(studio: studio, landscape: landscape)
                     } else if page == .mixer {
                         StripMixer(studio: studio, landscape: landscape)
                     } else {
@@ -80,14 +88,15 @@ struct Console: View {
                 .padding(.horizontal, landscape && page == .pads ? 8 : 6)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 HStack(spacing: 0) {
-                    ForEach([Page.pads, .chop, .mixer, .fx], id: \.self) { destination in
-                        let current = page == destination || (page == .steps && destination == .pads)
+                    ForEach([Page.pads, .steps, .chop, .mixer, .fx], id: \.self) { destination in
+                        let current = page == destination
                         Button { page = destination } label: {
-                            Label(destination.rawValue, systemImage: destination.icon)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(current ? Paint.amber : Color.secondary)
-                                .frame(maxWidth: .infinity, minHeight: 40)
-                                .overlay(alignment: .top) { Rectangle().fill(current ? Paint.amber : Paint.line).frame(height: current ? 2 : 1) }
+                            Text(destination.rawValue.uppercased())
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(current ? Color.white : Color(white: 0.8))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(current ? Paint.accent : Paint.panel)
+                                .overlay(alignment: .trailing) { Rectangle().fill(Paint.line).frame(width: 1) }
                         }.buttonStyle(.plain).accessibilityAddTraits(current ? .isSelected : [])
                     }
                 }.background(Paint.panel)
@@ -96,7 +105,8 @@ struct Console: View {
         .onAppear { cr_monitor_peaks(studio.sound.core, page == .mixer || page == .fx) }
         .onChange(of: page) { _, next in cr_monitor_peaks(studio.sound.core, next == .mixer || next == .fx) }
         .onDisappear { cr_monitor_peaks(studio.sound.core, false) }
-        .tint(Paint.amber)
+        .tint(Paint.accent)
+        .buttonBorderShape(.roundedRectangle(radius: 2))
         .overlay(alignment: .bottom) {
             if studio.busy { ProgressView("Preparing audio…").padding(12).background(.regularMaterial, in: Capsule()).allowsHitTesting(false) }
         }
@@ -131,7 +141,7 @@ struct Console: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            Image(systemName: "square.grid.2x2.fill").foregroundStyle(Paint.amber)
+            Image(systemName: "square.grid.2x2.fill").foregroundStyle(Paint.accent)
             VStack(alignment: .leading, spacing: 0) {
                 Text("Light Studio").font(.headline)
                 DeskCaption("SEQ " + bankLetters[studio.pattern] + " · BANK " + bankLetters[studio.bank])
@@ -143,21 +153,21 @@ struct Console: View {
             } label: {
                 Image(systemName: studio.overdub ? "record.circle.fill" : "circle.fill")
                     .foregroundStyle(studio.overdub ? .white : .red)
-                    .frame(width: 38, height: 36).background(studio.overdub ? Color.red : Paint.raised, in: RoundedRectangle(cornerRadius: 6))
+                    .frame(width: 38, height: 36).background(studio.overdub ? Color.red : Paint.raised, in: RoundedRectangle(cornerRadius: 2))
             }.buttonStyle(.plain).accessibilityLabel(studio.overdub ? "Disarm overdub" : "Record pad hits into pattern")
             Button { if studio.playing { studio.transport() } } label: {
                 Image(systemName: "stop.fill").foregroundStyle(.white)
             }.buttonStyle(ConsoleKey()).accessibilityLabel("Stop pattern")
             Button { if !studio.playing { studio.transport() } } label: {
-                Image(systemName: "play.fill").foregroundStyle(Paint.ground).frame(width: 38, height: 36)
-                    .background(studio.playing ? Paint.gold : Paint.amber, in: RoundedRectangle(cornerRadius: 6))
+                Image(systemName: "play.fill").foregroundStyle(.white).frame(width: 38, height: 36)
+                    .background(studio.playing ? Paint.accent : Paint.raised, in: RoundedRectangle(cornerRadius: 2))
             }.buttonStyle(.plain).accessibilityLabel("Play pattern").accessibilityValue(studio.playing ? "Playing" : "Stopped")
             TimelineView(.periodic(from: .now, by: 0.1)) { _ in
                 let step = studio.playing ? max(0, studio.head) : 0
                 transportValue("Position", String(format: "%02d.%d.%d", step / 16 + 1, step / 4 % 4 + 1, step % 4 + 1))
             }
             Button { tempoEditor = true } label: {
-                transportValue("BPM", String(Int(studio.session.tempo.rounded()))).foregroundStyle(Paint.amber)
+                transportValue("BPM", String(Int(studio.session.tempo.rounded()))).foregroundStyle(Paint.accent)
             }.buttonStyle(.plain).accessibilityLabel("Set tempo").accessibilityValue("\(Int(studio.session.tempo)) BPM")
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) {
@@ -209,7 +219,7 @@ struct Console: View {
                     Text(bankLetters[bank]).font(.subheadline.bold())
                         .foregroundStyle(studio.bank == bank ? Paint.ground : Color.secondary)
                         .frame(width: 36).frame(maxHeight: .infinity)
-                        .background(studio.bank == bank ? Paint.amber : Paint.panel, in: RoundedRectangle(cornerRadius: 6))
+                        .background(studio.bank == bank ? Paint.accent : Paint.panel, in: RoundedRectangle(cornerRadius: 2))
                 }.buttonStyle(.plain).accessibilityLabel("Bank " + bankLetters[bank])
                     .accessibilityAddTraits(studio.bank == bank ? .isSelected : [])
             }
@@ -235,7 +245,7 @@ struct Console: View {
             } label: {
                 Image(systemName: studio.recording ? "stop.circle.fill" : "mic.fill").foregroundStyle(studio.recording ? Color.red : Paint.coral).frame(width: 38,height: 42)
             }.accessibilityLabel(studio.recording ? "Finish microphone recording" : "Record microphone")
-        }.padding(.horizontal, 12).background(Paint.panel, in: RoundedRectangle(cornerRadius: 10))
+        }.padding(.horizontal, 12).background(Paint.panel, in: RoundedRectangle(cornerRadius: 2))
     }
     private var padBoard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -337,7 +347,7 @@ private struct TempoEditor: View {
 struct ConsoleKey: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.frame(width: 38, height: 36)
-            .background(configuration.isPressed ? Paint.line : Paint.raised, in: RoundedRectangle(cornerRadius: 9))
+            .background(configuration.isPressed ? Paint.line : Paint.raised, in: RoundedRectangle(cornerRadius: 2))
     }
 }
 struct BankSelector: View {
@@ -349,7 +359,7 @@ struct BankSelector: View {
                 Button { select(i) } label: {
                     Text(bankLetters[i]).font(.system(.subheadline, design: .monospaced, weight: .bold))
                         .frame(minWidth: 31, minHeight: 36).foregroundStyle(selected == i ? Paint.ground : Color.secondary)
-                        .background(selected == i ? Paint.banks[i] : Paint.panel, in: RoundedRectangle(cornerRadius: 6))
+                        .background(selected == i ? Paint.banks[i] : Paint.panel, in: RoundedRectangle(cornerRadius: 2))
                 }.buttonStyle(.plain).accessibilityLabel(bankLetters[i]).accessibilityAddTraits(selected == i ? .isSelected : [])
             }
         }

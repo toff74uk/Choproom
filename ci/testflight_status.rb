@@ -53,10 +53,11 @@ number = ENV.fetch('BUILD_NUMBER')
     abort "Apple marked build #{number} #{state}." if %w[FAILED INVALID].include?(state)
     if state == 'VALID'
       detail = apple_get("builds/#{build.fetch('id')}/buildBetaDetail")
-      puts "Internal testing: #{detail.fetch('attributes')['internalBuildState']}"
-      exit
+      internal = detail.fetch('attributes')['internalBuildState']
+      puts "Internal testing: #{internal}"
+      exit if internal == 'IN_BETA_TESTING'
     end
   end
   sleep 30 unless attempt == 39
 end
-abort "Upload succeeded. Apple has not confirmed processing for build #{number} yet."
+abort "Upload succeeded. Apple has not confirmed internal testing for build #{number} yet. Check this build in App Store Connect before uploading again."

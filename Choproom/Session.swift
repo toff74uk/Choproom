@@ -138,6 +138,14 @@ struct Session: Codable {
         let spacing=patterns[pattern][pad].interval
         return (laneTicks(pattern,pad)+spacing-1)/spacing
     }
+    // The grid and value lane show pattern time; short track loops repeat within it.
+    func sequencerStep(pattern: Int, pad: Int, tick: Int) -> Int? {
+        guard patterns.indices.contains(pattern), patterns[pattern].indices.contains(pad),
+              (0..<beats(pattern)*4).contains(tick) else { return nil }
+        let local = tick % laneTicks(pattern, pad)
+        let interval = patterns[pattern][pad].interval
+        return local % interval == 0 ? local / interval : nil
+    }
     var tempo = 100.0
     var swing = 0.0
     var limiter:MasterLimit?

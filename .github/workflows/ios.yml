@@ -48,3 +48,12 @@ jobs:
         with:
           name: test-result-${{ matrix.family }}
           path: ${{ runner.temp }}/StudioTests.xcresult
+      - name: Export workspace screenshots
+        if: always()
+        run: |
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/StudioTests.xcresult" --output-path "$RUNNER_TEMP/screenshots"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workspace-screenshots-${{ matrix.family }}
+          path: ${{ runner.temp }}/screenshots
