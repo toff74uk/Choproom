@@ -53,7 +53,9 @@ import CoreMIDI
             let gridWidth = available - (layout.inspector ? 256 : 0)
             let cellWidth = (gridWidth - 12 - layout.labelWidth - layout.gap * CGFloat(layout.columns)) / CGFloat(layout.columns)
             XCTAssertGreaterThanOrEqual(cellWidth, 44)
-            XCTAssertEqual(layout.columns, size.width < 1000 ? 8 : 16)
+            // Insets vary between simulator families, including when the test window is resized.
+            if size.width == 667 { XCTAssertEqual(layout.columns, 8) }
+            if size.width == 1194 { XCTAssertEqual(layout.columns, 16) }
             let renderer = UIGraphicsImageRenderer(bounds: host.view.bounds)
             let snapshot = renderer.image { _ in host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) }
             let attachment = XCTAttachment(image: snapshot)

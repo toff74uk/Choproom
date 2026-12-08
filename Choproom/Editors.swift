@@ -219,6 +219,9 @@ struct StepEditor: View {
             }.presentationDetents([.large])
         }
         .sheet(isPresented: $settings) { trackSettings }
+        .onAppear {
+            if selection == nil { selection = SequenceSelection(pattern: studio.pattern, pad: studio.pad, tick: 0) }
+        }
         .onChange(of: studio.pattern) { _, _ in firstTick = 0; selection = nil }
         .onChange(of: length) { _, _ in firstTick = min(firstTick, length - 1) }
     }
@@ -827,7 +830,10 @@ struct EffectsView: View {
                 Button(insert.name, systemImage: "puzzlepiece.extension") { plugins = true }.font(.caption).lineLimit(2)
             }
             addMenu.font(.caption)
-            Toggle("Write automation", isOn: $studio.writeAutomation).font(.caption)
+            Toggle(isOn: $studio.writeAutomation) {
+                Text("WRITE AUTOMATION").font(.system(size: 10, weight: .medium))
+                    .frame(maxWidth: .infinity, minHeight: 36)
+            }.toggleStyle(.button)
             Button { Task { await studio.bounce(resample: false) } } label: {
                 Label("Bounce WAV", systemImage: "square.and.arrow.up").font(.caption.bold()).frame(maxWidth: .infinity)
             }.buttonStyle(.borderedProminent).foregroundStyle(Paint.ground)
