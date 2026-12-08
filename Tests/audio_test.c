@@ -9,7 +9,78 @@ static float src[N*2], left[N], right[N];
 static double energy(const float *data, int from, int to) {
     double sum=0; for (int i=from;i<to;i++) { assert(isfinite(data[i])); sum+=data[i]*data[i]; } return sum;
 }
+static void effect_signal(CRMix mix,const float *signal,int frames,float *l,float *r) {
+    CREngine *e=cr_create();assert(e);assert(cr_mix(e,mix));
+    for(int at=0;at<frames;at+=CR_BLOCK) {
+        int n=frames-at<CR_BLOCK?frames-at:CR_BLOCK;
+        cr_begin_block(e,l+at,r+at,n);
+        for(int j=0;j<n;j++) {l[at+j]=signal[at+j];r[at+j]=signal[at+j]*.5f;}
+        cr_process_master(e,l+at,r+at,n);
+    }
+    cr_destroy(e);
+}
+static void advanced_effect_tests(void) {
+    static float signal[N],a[N],b[N],c[N],d[N];
+    CRMix mix={.cutoff=18000,.compression=1,
+        .compressor={.enabled=true,.threshold=-18,.ratio=4,.attackMS=10,.releaseMS=120,.kneeDB=6}};
+    for(int i=0;i<N;i++) signal[i]=i<CR_RATE ? .5f : .01f;
+    effect_signal(mix,signal,N,a,b);
+    assert(fabsf(a[CR_RATE-1]-cr_transfer(mix,0,.5f))<.0001f);
+    assert(fabsf(b[CR_RATE-1]*2-a[CR_RATE-1])<.0001f); // Stereo detector linking.
+    mix.compressor.attackMS=100;effect_signal(mix,signal,N,c,d);
+    assert(c[441]>a[441]*1.5f);
+    mix.compressor.attackMS=10;mix.compressor.releaseMS=20;effect_signal(mix,signal,N,c,d);
+    assert(c[CR_RATE+2205]>a[CR_RATE+2205]*1.2f);
+    mix.compressor.makeupDB=6;effect_signal(mix,signal,N,c,d);
+    assert(fabsf(c[CR_RATE-1]/a[CR_RATE-1]-powf(10,.3f))<.001f);
+    float knee=powf(10,-18.f/20);
+    assert(cr_transfer(mix,0,knee)<knee*powf(10,.3f));
+    mix.compression=0;effect_signal(mix,signal,N,c,d);
+    for(int i=0;i<N;i++) assert(c[i]==signal[i]);
+
+    mix=(CRMix){.cutoff=18000,.crush=1,
+        .crusher={.enabled=true,.bits=4,.rate=44100,.driveDB=0,.cutoff=20000}};
+    for(int i=0;i<N;i++) signal[i]=.31f;
+    effect_signal(mix,signal,4096,a,b);
+    assert(fabsf(a[4000]-.25f)<1e-5f);
+    mix.crusher.bits=12;effect_signal(mix,signal,4096,c,d);
+    assert(fabsf(c[4000]-.31f)<.001f && fabsf(c[4000]-a[4000])>.05f);
+    mix.crusher.driveDB=6;effect_signal(mix,signal,4096,c,d);
+    assert(c[4000]>.60f);
+    for(int i=0;i<N;i++) signal[i]=.4f*sinf(2*3.14159265f*997*i/CR_RATE);
+    mix.crusher.driveDB=0;mix.crusher.rate=713;effect_signal(mix,signal,N,a,b);
+    assert(energy(a,CR_RATE,N)>1); // A fractional hold clock must never freeze.
+    mix.crusher.rate=44100;effect_signal(mix,signal,N,c,d);
+    double difference=0;for(int i=100;i<N;i++) difference+=(a[i]-c[i])*(a[i]-c[i]);
+    assert(difference>100);
+    mix.crusher.cutoff=200;effect_signal(mix,signal,N,a,b);
+    assert(energy(a,CR_RATE,N)<energy(c,CR_RATE,N)*.1);
+    mix.crush=0;effect_signal(mix,signal,N,a,b);
+    for(int i=0;i<N;i++) assert(a[i]==signal[i]);
+
+    memset(signal,0,sizeof(signal));signal[0]=.5f;
+    mix=(CRMix){.cutoff=18000,.reverb=1,
+        .room={.enabled=true,.decay=.4f,.preDelayMS=0,.size=1,.damping=18000,.lowCut=20,.width=1}};
+    effect_signal(mix,signal,N,a,b);
+    assert(energy(a,0,1116)==0 && energy(a,1116,6000)>0);
+    mix.room.preDelayMS=100;effect_signal(mix,signal,N,c,d);
+    assert(energy(c,0,5526)==0);
+    for(int i=0;i<N-4410;i++) assert(fabsf(a[i]-c[i+4410])<1e-6f);
+    mix.room.preDelayMS=0;mix.room.decay=4;effect_signal(mix,signal,N,c,d);
+    assert(energy(c,22050,44100)>energy(a,22050,44100)*10);
+    mix.room.width=0;effect_signal(mix,signal,N,c,d);
+    for(int i=0;i<N;i++) assert(c[i]==d[i] && isfinite(c[i]) && fabsf(c[i])<1);
+    mix.room.size=.5f;effect_signal(mix,signal,N,c,d);
+    assert(energy(c,0,558)==0 && energy(c,558,1116)>0);
+    mix.room.damping=500;mix.room.lowCut=1000;effect_signal(mix,signal,N,a,b);
+    assert(energy(a,0,N)<energy(c,0,N));
+    mix.reverb=0;effect_signal(mix,signal,N,a,b);
+    for(int i=0;i<N;i++) assert(a[i]==signal[i]);
+    puts("Advanced FX passed: compression timing/knee/makeup/linking, crusher rate/depth/filter, reverb delay/decay/size/width/damping, dry bypass.");
+}
+
 int main(void) {
+    advanced_effect_tests();
     CREngine *e=cr_create(); assert(e);
     for(int i=0;i<N;i++) { src[i*2]=.52f; src[i*2+1]=.24f; }
     assert(cr_load(e,0,src,N)); assert(!cr_load(e,0,src,N));

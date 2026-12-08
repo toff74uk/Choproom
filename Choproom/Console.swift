@@ -78,6 +78,8 @@ struct Console: View {
                         StepEditor(studio: studio, landscape: landscape)
                     } else if page == .mixer {
                         StripMixer(studio: studio, landscape: landscape)
+                    } else if page == .fx {
+                        EffectsView(studio: studio, masteringDesk: true)
                     } else {
                         ScrollView {
                             if page == .pads { padBoard } else { editor(page, landscape: landscape) }
@@ -92,14 +94,14 @@ struct Console: View {
                         let current = page == destination
                         Button { page = destination } label: {
                             Text(destination.rawValue.uppercased())
-                                .font(.system(size: 13, weight: .medium))
+                                .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(current ? Color.white : Color(white: 0.8))
-                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .frame(maxWidth: .infinity).frame(height: 30)
                                 .background(current ? Paint.accent : Paint.panel)
                                 .overlay(alignment: .trailing) { Rectangle().fill(Paint.line).frame(width: 1) }
                         }.buttonStyle(.plain).accessibilityAddTraits(current ? .isSelected : [])
                     }
-                }.background(Paint.panel)
+                }.frame(height: 30).background(Paint.panel)
             }.background(Paint.ground.ignoresSafeArea())
         }
         .onAppear { cr_monitor_peaks(studio.sound.core, page == .mixer || page == .fx) }
