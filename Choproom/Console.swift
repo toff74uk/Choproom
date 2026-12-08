@@ -76,7 +76,8 @@ struct Console: View {
                         }
                     }
                 }
-                .padding(6)
+                .padding(.vertical, 6)
+                .padding(.horizontal, landscape && page == .pads ? 8 : 6)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 HStack(spacing: 0) {
                     ForEach([Page.pads, .chop, .mixer, .fx], id: \.self) { destination in
@@ -187,14 +188,16 @@ struct Console: View {
 
     private var landscapeWorkspace: some View {
         GeometryReader { space in
-            let gridWidth = floor(space.size.width * 0.56)
-            HStack(spacing: 8) {
+            let columnGap: CGFloat = 12
+            let gridWidth = max(0, (space.size.width - columnGap) / 2)
+            HStack(spacing: columnGap) {
                 if leftHand { padInspector }
                 HStack(spacing: 5) {
                     if !leftHand { bankRail }
                     padGrid(rowHeight: max(1, (space.size.height - 15) / 4))
+                        .frame(width: gridWidth)
                     if leftHand { bankRail }
-                }.frame(width: gridWidth)
+                }
                 if !leftHand { padInspector }
             }
         }
