@@ -108,8 +108,11 @@ struct MasteringSpectrum: View {
     @Binding var node: EQNode
     var move: ((EQNode, Double, Double?) -> Void)?
     @State private var bins: [CRSpectrumBin] = []
-    @State private var pre = true, post = true, frozen = false
-    @State private var floorDB = 90, rangeDB = 12
+    @State private var pre = true
+    @State private var post = true
+    @State private var frozen = false
+    @State private var floorDB = 90
+    @State private var rangeDB = 12
     @State private var dragNode: EQNode?
     @State private var heldInset = false
     private let columns = 240
