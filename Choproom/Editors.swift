@@ -835,7 +835,7 @@ struct EffectsView: View {
         HStack {
             Text(effect.rawValue).font(.system(size: 13, weight: .semibold))
             Spacer(minLength: 4)
-            if effect == .graphic || effect == .cutoff || effect == .compression || effect == .drive || effect == .crush {
+            if effect == .graphic || effect == .cutoff || effect == .drive || effect == .crush {
                 Button(showResponse ? "LIVE" : "CURVE") { showResponse.toggle() }
                     .font(.system(size: 10, weight: .medium)).frame(minHeight: 28)
                     .accessibilityLabel(showResponse ? "Show live before and after waveforms" : "Show response curve")
@@ -850,7 +850,17 @@ struct EffectsView: View {
     }
     private func effectDisplay(_ effect: RackEffect, height: CGFloat) -> some View {
         Group {
-            if showResponse && effect != .reverb && effect != .delay {
+            if effect == .compression {
+                GeometryReader { geo in
+                    HStack(spacing: 6) {
+                        EffectWaveforms(studio: studio, target: scopeTarget, stage: effect.scopeStage, height: height, compact: true)
+                            .frame(maxWidth: .infinity)
+                        TimelineView(.animation(minimumInterval: 0.08, paused: !studio.playing || studio.session.automation?.isEmpty != false)) { _ in
+                            CompressorCurve(rack: busID != nil ? rack : studio.displayRack(rack, target: pad ?? 64))
+                        }.frame(width: min(240, max(126, geo.size.width * 0.38)))
+                    }
+                }
+            } else if showResponse && effect != .reverb && effect != .delay {
                 response(effect, height: max(40, height - 20))
             } else {
                 EffectWaveforms(studio: studio, target: scopeTarget, stage: effect.scopeStage, height: height)
@@ -969,6 +979,69 @@ struct EffectsView: View {
         }
     }
 
+}
+
+private struct CompressorCurve: View {
+    let rack: Rack
+    private var settings: CompressorSettings {
+        rack.compressor ?? CompressorSettings(threshold: -6 - 24*rack.compression,
+            ratio: 1 / (1 - 0.75*rack.compression), attack: 4.52, release: 64.8, knee: 0, makeup: 0)
+    }
+    var body: some View {
+        VStack(spacing: 2) {
+            HStack(spacing: 3) {
+                Text(String(format: "THR %.0f", settings.threshold))
+                Spacer(minLength: 0)
+                Text(String(format: "KNEE %.0f dB", settings.knee))
+            }.font(.system(size: 8, weight: .medium)).foregroundStyle(Paint.gold).lineLimit(1)
+            Canvas { ctx, size in
+                let plot = CGRect(x: 19, y: 4, width: max(1, size.width - 23), height: max(1, size.height - 17))
+                func x(_ db: Double) -> CGFloat { plot.minX + plot.width * (db + 60) / 84 }
+                func y(_ db: Double) -> CGFloat { plot.maxY - plot.height * min(1, max(0, (db + 60) / 84)) }
+                func output(_ db: Double) -> Double {
+                    let sample = Float(pow(10, db / 20))
+                    return 20 * log10(max(1e-10, Double(cr_transfer(rack.native, 0, sample))))
+                }
+                var grid = Path()
+                for db in [-60.0, -36, -12, 12, 24] {
+                    grid.move(to: CGPoint(x: x(db), y: plot.minY)); grid.addLine(to: CGPoint(x: x(db), y: plot.maxY))
+                    grid.move(to: CGPoint(x: plot.minX, y: y(db))); grid.addLine(to: CGPoint(x: plot.maxX, y: y(db)))
+                }
+                ctx.stroke(grid, with: .color(.white.opacity(0.1)), lineWidth: 0.5)
+                let low = max(-60, settings.threshold - settings.knee/2)
+                let high = min(24, settings.threshold + settings.knee/2)
+                ctx.fill(Path(CGRect(x: x(low), y: plot.minY, width: x(high)-x(low), height: plot.height)), with: .color(Paint.gold.opacity(0.13)))
+                var unity = Path()
+                unity.move(to: CGPoint(x: plot.minX, y: plot.maxY)); unity.addLine(to: CGPoint(x: plot.maxX, y: plot.minY))
+                ctx.stroke(unity, with: .color(.white.opacity(0.3)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                var threshold = Path()
+                threshold.move(to: CGPoint(x: x(settings.threshold), y: plot.minY))
+                threshold.addLine(to: CGPoint(x: x(settings.threshold), y: plot.maxY))
+                threshold.move(to: CGPoint(x: plot.minX, y: y(settings.threshold)))
+                threshold.addLine(to: CGPoint(x: plot.maxX, y: y(settings.threshold)))
+                ctx.stroke(threshold, with: .color(Paint.gold.opacity(0.65)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                var curve = Path()
+                for i in 0...180 {
+                    let db = -60 + 84 * Double(i)/180
+                    let point = CGPoint(x: x(db), y: y(output(db)))
+                    if i == 0 { curve.move(to: point) } else { curve.addLine(to: point) }
+                }
+                ctx.stroke(curve, with: .color(Paint.accent), lineWidth: 2)
+                let point = CGPoint(x: x(settings.threshold), y: y(output(settings.threshold)))
+                ctx.fill(Path(ellipseIn: CGRect(x: point.x-2.5, y: point.y-2.5, width: 5, height: 5)), with: .color(Paint.gold))
+                for db in [-60.0, 0, 24] {
+                    let label = Text(String(format: "%.0f", db)).font(.system(size: 7)).foregroundColor(.secondary)
+                    ctx.draw(label, at: CGPoint(x: plot.minX-3, y: y(db)), anchor: .trailing)
+                    ctx.draw(label, at: CGPoint(x: x(db), y: plot.maxY+3), anchor: .top)
+                }
+            }
+            Text(String(format: "IN →  OUT ↑ · %.1f:1", settings.ratio))
+                .font(.system(size: 8, weight: .medium)).foregroundStyle(.secondary).lineLimit(1)
+        }.padding(6).frame(maxWidth: .infinity, maxHeight: .infinity).background(Paint.ground)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Compressor input/output curve with threshold and shaded knee")
+            .accessibilityValue(String(format: "Threshold %.1f decibels, knee %.1f decibels, ratio %.1f to one, makeup %.1f decibels", settings.threshold, settings.knee, settings.ratio, settings.makeup))
+    }
 }
 
 private struct RackPlot: View {
@@ -1732,6 +1805,7 @@ private struct LimiterPanel: View {
 private struct EffectWaveforms: View {
     let studio: Studio, target: Int, stage: Int
     var height: CGFloat = 130
+    var compact = false
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0/24)) { _ in
             var bins = Array(repeating: CRWaveBin(), count: 192)
@@ -1745,7 +1819,7 @@ private struct EffectWaveforms: View {
                     Text("BEFORE").foregroundStyle(Color(white: 0.65))
                     Text("AFTER").foregroundStyle(Paint.accent)
                     Spacer()
-                    Text("418 ms · same scale").foregroundStyle(.secondary)
+                    if !compact { Text("418 ms · same scale").foregroundStyle(.secondary) }
                 }.font(.system(size: 9, weight: .medium))
                 Canvas { ctx, size in
                     var grid = Path()

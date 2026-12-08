@@ -63,6 +63,17 @@ import CoreMIDI
                 let attachment = XCTAttachment(image: image)
                 attachment.name = "Master-\(index == 4 ? "Limiter" : effect.rawValue)-\(Int(size.width))"
                 attachment.lifetime = .keepAlways; add(attachment)
+                if index == 1 {
+                    var adjusted = rack
+                    adjusted.compressor = CompressorSettings(threshold: -30, ratio: 8, attack: 10, release: 120, knee: 18, makeup: 3)
+                    studio.setMasterRack(adjusted)
+                    try await Task.sleep(nanoseconds: 250_000_000)
+                    host.view.layoutIfNeeded()
+                    let updated = XCTAttachment(image: renderer.image { _ in host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) })
+                    updated.name = "Master-Compressor-Adjusted-\(Int(size.width))"
+                    updated.lifetime = .keepAlways; add(updated)
+                    studio.setMasterRack(rack)
+                }
             }
         }
     }
