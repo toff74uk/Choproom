@@ -58,6 +58,10 @@ bool cr_limiter(CREngine *e,bool enabled,float driveDB,float ceilingDB,float rel
 bool cr_reset_meter(CREngine *e);
 typedef struct { float momentary,integrated,truePeak,reduction; } CRLevels;
 CRLevels cr_levels(const CREngine *e);
+// Meter taps match scope target numbers and report post-fader sample peaks.
+typedef struct { float left, right; } CRPeak;
+void cr_monitor_peaks(CREngine *e, bool enabled);
+CRPeak cr_channel_peak(const CREngine *e, int target);
 void cr_scale_output(CREngine *e,float *left,float *right,int frames);
 bool cr_mix(CREngine *e, CRMix settings);
 bool cr_clock(CREngine *e, double bpm, double swing, int pattern);

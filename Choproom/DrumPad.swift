@@ -16,22 +16,23 @@ struct DrumPad: View {
     }
     private var surface: some View {
         let compact = (rowHeight ?? 100) < 65
-        let tint = Paint.banks[number/16]
+        let tint = Paint.pad(number)
         return ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 10)
-                .fill(LinearGradient(colors: held ? [tint,tint.opacity(0.72)] :
-                        [filled ? Color(white: 0.235) : Paint.panel, filled ? Paint.raised : Paint.panel], startPoint: .topLeading,endPoint: .bottomTrailing))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(selected ? tint : Paint.line, lineWidth: selected ? 2 : 1))
-            VStack(alignment: .leading, spacing: 2) {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(held ? tint.opacity(0.60) : selected ? tint.opacity(0.13) : filled ? Paint.raised : Paint.panel)
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(selected || held ? tint : Paint.line, lineWidth: selected ? 2 : 1) }
+            VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    Text(String(format:"%02d", number%16+1)).font(.system(.caption, design:.monospaced, weight:.semibold))
+                    Text(padName(number)).font(.system(.caption2, design: .monospaced))
                     Spacer()
-                    Capsule().fill(filled ? tint : Paint.line).frame(width: 14,height: 3)
-                }
-                Spacer(minLength: 2)
-                Text(muted ? "Muted" : title).font(.system(.caption,design:.rounded,weight:.semibold)).lineLimit(compact ? 1 : 2).minimumScaleFactor(0.72)
-            }.foregroundStyle(held ? Paint.ground : (filled ? Color.white : .secondary)).padding(compact ? 4 : 8)
-            PadTouch(label: padName(number) + ", " + title, press: { held = true; down() }, release: { held = false; up() })
+                    RoundedRectangle(cornerRadius: 2).fill(filled ? tint : Paint.line).frame(width: 7, height: 7)
+                }.foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Text(title).font(.system(.caption, design: .default, weight: .semibold))
+                    .lineLimit(compact ? 1 : 2).minimumScaleFactor(0.78)
+                Capsule().fill(filled ? tint : Paint.line).frame(width: compact ? 24 : 36, height: 3)
+            }.padding(compact ? 5 : 9).opacity(muted ? 0.5 : 1)
+            PadTouch(label: padName(number) + ", " + title + (muted ? ", muted" : ""), press: { held = true; down() }, release: { held = false; up() })
         }
     }
 }
@@ -67,5 +68,155 @@ struct PadTouch: UIViewRepresentable {
     }
     func updateUIView(_ view: TriggerControl, context: Context) {
         view.accessibilityLabel = label; view.press = press; view.lift = release
+    }
+}
+
+struct PadInspector: View {
+    @ObservedObject var studio: Studio
+    let edit: () -> Void, perform: () -> Void, steps: () -> Void
+    @State private var expandXY = false
+
+    private var pad: Pad { studio.session.pads[studio.pad] }
+    private var hasStrip: Bool { pad.instrumentNote == nil || pad.hasInstrumentStrip }
+
+    var body: some View {
+        GeometryReader { size in
+            ScrollView {
+                VStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(padName(studio.pad)).foregroundStyle(Paint.pad(studio.pad)).monospaced()
+                            Text(studio.padTitle(studio.pad)).bold().lineLimit(1)
+                            Spacer()
+                            Button(action: edit) { Image(systemName: "slider.horizontal.3") }.accessibilityLabel("Edit selected pad")
+                        }.font(.subheadline)
+                        if let sample = studio.session.samples.first(where: { $0.id == pad.sample }) {
+                            TrackWave(studio: studio, s: sample, slice: pad.slice, tint: Paint.pad(studio.pad))
+                                .frame(height: size.size.height < 350 ? 22 : 38)
+                        } else {
+                            DeskCaption(pad.instrumentNote == nil ? "Empty pad" : "AUv3 instrument")
+                        }
+                    }.deskPanel()
+                    if hasStrip {
+                        VStack(alignment: .leading, spacing: 4) {
+                            DeskCaption("Q-Link · Pad parameters")
+                            HStack(spacing: 4) {
+                                DeskDial(label: "Tune", valueText: "\(pad.semitones) st",
+                                         value: Binding(get: { Double(pad.semitones + 24) / 48 }, set: { value in
+                                    if pad.sampleMode == nil { studio.editPad(\.sampleMode, pad.playbackMode) }
+                                    studio.editPad(\.semitones, Int((value * 48).rounded()) - 24)
+                                })).disabled(pad.instrumentNote != nil)
+                                dial(.pan)
+                                dial(.cutoff)
+                                dial(.volume)
+                            }
+                        }.deskPanel()
+                    } else {
+                        Button("Enable instrument strip") { Task { await studio.prepareInstrumentStrip(studio.pad) } }
+                    }
+                    if size.size.height >= 350 && hasStrip { xyPanel }
+                    quickSteps
+                    HStack {
+                        Button("Perform", systemImage: "dial.medium", action: perform)
+                        Spacer()
+                        if size.size.height < 350 && hasStrip {
+                            Button("Pad XY", systemImage: "move.3d") { expandXY.toggle() }
+                                .accessibilityValue(expandXY ? "Expanded" : "Collapsed")
+                        }
+                    }.font(.caption.bold()).buttonStyle(.bordered)
+                    if size.size.height < 350 && expandXY && hasStrip { xyPanel }
+                }
+            }
+        }
+    }
+    private func binding(_ parameter: AutoControl) -> Binding<Double> {
+        let control = PerformanceControl(parameter.title, parameter, target: studio.pad)
+        return Binding(get: { parameter.normalised(studio.performanceValue(control)) },
+                       set: { studio.turn(control, parameter.fromNormalised($0)) })
+    }
+    private func dial(_ parameter: AutoControl) -> some View {
+        let value = binding(parameter)
+        let label = parameter == .volume ? "Level" : parameter.title
+        return DeskDial(label: label, valueText: parameter.display(parameter.fromNormalised(value.wrappedValue)), value: value)
+    }
+    private var xyPanel: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            DeskCaption("Pad XY · Cutoff / Resonance")
+            GeometryReader { area in
+                let w = max(1, area.size.width), h = max(1, area.size.height)
+                let x = binding(.cutoff), y = binding(.resonance)
+                ZStack {
+                    Canvas { ctx, size in
+                        var grid = Path()
+                        for i in 1..<4 {
+                            let f = CGFloat(i) / 4
+                            grid.move(to: .init(x: size.width*f, y: 0)); grid.addLine(to: .init(x: size.width*f, y: size.height))
+                            grid.move(to: .init(x: 0, y: size.height*f)); grid.addLine(to: .init(x: size.width, y: size.height*f))
+                        }
+                        ctx.stroke(grid, with: .color(Paint.line), lineWidth: 1)
+                    }
+                    Circle().fill(Paint.amber).frame(width: 12, height: 12)
+                        .position(x: min(w-6, max(6, w*x.wrappedValue)), y: min(h-6, max(6, h*(1-y.wrappedValue))))
+                }.background(Paint.ground).contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance: 0).onChanged { g in
+                        x.wrappedValue = min(1, max(0, g.location.x / w))
+                        y.wrappedValue = min(1, max(0, 1 - g.location.y / h))
+                    })
+            }.frame(height: 65)
+            .accessibilityRepresentation {
+                VStack { Slider(value: binding(.cutoff)) { Text("Filter cutoff") }
+                    Slider(value: binding(.resonance)) { Text("Filter resonance") } }
+            }
+        }.deskPanel()
+    }
+    private var quickSteps: some View {
+        let count = studio.session.laneSteps(studio.pattern, studio.pad)
+        let lane = studio.session.patterns[studio.pattern][studio.pad]
+        return TimelineView(.animation(minimumInterval: 0.08, paused: !studio.playing)) { _ in
+            let head = studio.playing ? (max(0, studio.head) % studio.session.laneTicks(studio.pattern, studio.pad)) / lane.interval : -1
+            let first = max(0, head) / 16 * 16
+            VStack(alignment: .leading, spacing: 4) {
+                Button(action: steps) {
+                    HStack { DeskCaption("Step sequencer · " + padName(studio.pad)); Spacer()
+                        Image(systemName: "arrow.up.right.square").font(.caption) }
+                }.accessibilityLabel("Open step sequencer")
+                HStack(spacing: 2) {
+                    ForEach(0..<16, id: \.self) { i in
+                        let n = first + i, active = n < count && lane.on(n)
+                        Button { studio.toggleStep(n) } label: {
+                            RoundedRectangle(cornerRadius: 3)
+                                .fill(active ? Paint.amber : (i/4)%2 == 0 ? Paint.raised : Paint.ground)
+                                .overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(head == n ? Color.white : Paint.line) }
+                                .frame(maxWidth: .infinity).frame(height: 27)
+                        }.buttonStyle(.plain).disabled(n >= count).opacity(n < count ? 1 : 0.25)
+                        .accessibilityLabel("Step \(n+1)").accessibilityValue(active ? "On" : "Off")
+                    }
+                }
+            }.deskPanel()
+        }
+    }
+}
+
+struct DeskDial: View {
+    let label: String, valueText: String
+    @Binding var value: Double
+    @State private var origin: Double?
+    var body: some View {
+        VStack(spacing: 2) {
+            ZStack {
+                Circle().trim(from: 0, to: 0.75).stroke(Paint.raised, lineWidth: 4)
+                Circle().trim(from: 0, to: 0.75*max(0,min(1,value))).stroke(Paint.amber, lineWidth: 4)
+                Capsule().fill(.white).frame(width: 2, height: 7).offset(y: -7)
+                    .rotationEffect(.degrees(90 + 270*value))
+            }.rotationEffect(.degrees(135)).frame(width: 28, height: 28)
+            Text(valueText).font(.caption2.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.75)
+            DeskCaption(label)
+        }.frame(maxWidth: .infinity).contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0).onChanged { g in
+            if origin == nil { origin = value }
+            value = min(1, max(0, (origin ?? value) - g.translation.height / 100))
+        }.onEnded { _ in origin = nil })
+        .accessibilityElement().accessibilityLabel(label).accessibilityValue(valueText)
+        .accessibilityAdjustableAction { d in value = min(1, max(0, value + (d == .increment ? 0.025 : -0.025))) }
     }
 }

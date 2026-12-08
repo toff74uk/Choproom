@@ -2,17 +2,50 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum Paint {
-    static let ground = Color(red: 0.055, green: 0.060, blue: 0.074)
-    static let panel = Color(red: 0.096, green: 0.104, blue: 0.123)
-    static let raised = Color(red: 0.145, green: 0.151, blue: 0.172)
+    static let ground = Color(red: 0.054, green: 0.058, blue: 0.066)
+    static let panel = Color(red: 0.095, green: 0.100, blue: 0.119)
+    static let raised = Color(red: 0.135, green: 0.143, blue: 0.169)
     static let line = Color.white.opacity(0.12)
-    static let coral = Color(red: 1, green: 0.46, blue: 0.32)
-    static let mint = Color(red: 0.51, green: 0.85, blue: 0.72)
-    static let gold = Color(red: 0.94, green: 0.74, blue: 0.45)
-    static let lilac = Color(red: 0.72, green: 0.66, blue: 0.92)
-    static let banks = [coral, gold, mint, lilac]
+    static let amber = Color(red: 1, green: 0.64, blue: 0.10)
+    static let coral = Color(red: 1, green: 0.39, blue: 0.26)
+    static let mint = Color(red: 0.27, green: 0.85, blue: 0.63)
+    static let gold = Color(red: 1, green: 0.78, blue: 0.25)
+    static let lilac = Color(red: 0.66, green: 0.55, blue: 0.98)
+    static let cyan = Color(red: 0.27, green: 0.81, blue: 0.89)
+    static let pink = Color(red: 0.94, green: 0.48, blue: 0.71)
+    static let banks = [amber, lilac, cyan, mint]
+    static let padColors = [coral, amber, gold, gold, cyan, cyan, mint, mint,
+                            lilac, lilac, cyan, cyan, pink, pink, pink, lilac]
+    static func pad(_ index: Int) -> Color { padColors[index % 16] }
 }
-enum Page: String, CaseIterable { case pads = "Pads", chop = "Choproom", steps = "Steps", mixer = "Mixer", fx = "Master" }
+enum Page: String {
+    case pads = "Pads", chop = "Sample", steps = "Steps", mixer = "Mix", fx = "Master"
+    var icon: String {
+        switch self {
+        case .pads: return "square.grid.2x2"
+        case .chop: return "waveform"
+        case .steps: return "square.grid.3x3"
+        case .mixer: return "slider.vertical.3"
+        case .fx: return "dial.medium"
+        }
+    }
+}
+
+extension View {
+    func deskPanel(_ inset: CGFloat = 8) -> some View {
+        padding(inset)
+            .background(Paint.panel, in: RoundedRectangle(cornerRadius: 8))
+            .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Paint.line, lineWidth: 0.7).allowsHitTesting(false) }
+    }
+}
+struct DeskCaption: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text.uppercased()).font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .tracking(0.7).foregroundStyle(.secondary).lineLimit(1)
+    }
+}
 
 struct Console: View {
     @ObservedObject var studio: Studio
@@ -29,25 +62,41 @@ struct Console: View {
     var body: some View {
         GeometryReader { geo in
             let landscape = geo.size.width > geo.size.height
-            VStack(spacing:landscape ? 4 : 10) {
-                header
-                Picker("Workspace",selection:$page) {
-                    ForEach(Page.allCases,id:\.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented)
-                if landscape && page == .pads {
-                    landscapeWorkspace
-                } else if page == .mixer {
-                    StripMixer(studio:studio,landscape:landscape)
-                } else {
-                    ScrollView {
-                        if page == .pads { padBoard } else { editor(page,landscape:landscape) }
-                    }.frame(maxWidth:.infinity)
+            VStack(spacing: 0) {
+                header.padding(.horizontal, 8).background(Paint.panel)
+                Divider()
+                Group {
+                    if landscape && page == .pads {
+                        landscapeWorkspace
+                    } else if page == .mixer {
+                        StripMixer(studio: studio, landscape: landscape)
+                    } else {
+                        ScrollView {
+                            if page == .pads { padBoard } else { editor(page, landscape: landscape) }
+                        }
+                    }
                 }
-            }.padding(.horizontal,landscape ? 8 : 14).padding(.vertical,4)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background(Paint.ground.ignoresSafeArea())
+                .padding(.vertical, 6)
+                .padding(.horizontal, landscape && page == .pads ? 8 : 6)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                HStack(spacing: 0) {
+                    ForEach([Page.pads, .chop, .mixer, .fx], id: \.self) { destination in
+                        let current = page == destination || (page == .steps && destination == .pads)
+                        Button { page = destination } label: {
+                            Label(destination.rawValue, systemImage: destination.icon)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(current ? Paint.amber : Color.secondary)
+                                .frame(maxWidth: .infinity, minHeight: 40)
+                                .overlay(alignment: .top) { Rectangle().fill(current ? Paint.amber : Paint.line).frame(height: current ? 2 : 1) }
+                        }.buttonStyle(.plain).accessibilityAddTraits(current ? .isSelected : [])
+                    }
+                }.background(Paint.panel)
+            }.background(Paint.ground.ignoresSafeArea())
         }
-        .tint(Paint.coral)
+        .onAppear { cr_monitor_peaks(studio.sound.core, page == .mixer || page == .fx) }
+        .onChange(of: page) { _, next in cr_monitor_peaks(studio.sound.core, next == .mixer || next == .fx) }
+        .onDisappear { cr_monitor_peaks(studio.sound.core, false) }
+        .tint(Paint.amber)
         .overlay(alignment: .bottom) {
             if studio.busy { ProgressView("Preparing audio…").padding(12).background(.regularMaterial, in: Capsule()).allowsHitTesting(false) }
         }
@@ -82,28 +131,44 @@ struct Console: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            ViewThatFits(in:.horizontal) {
-                HStack(spacing:6) {
-                    Image(systemName:"square.grid.2x2.fill").foregroundStyle(Paint.coral)
-                    Text("Light Studio").font(.system(.title2,design:.rounded,weight:.bold)).tracking(-1)
-                }.fixedSize()
-                Image(systemName:"square.grid.2x2.fill").foregroundStyle(Paint.coral)
-            }.accessibilityLabel("Light Studio")
-            Spacer(minLength: 0)
-            Button { studio.overdub.toggle(); if studio.overdub && !studio.playing { studio.transport() } } label: {
-                Image(systemName: studio.overdub ? "record.circle.fill" : "record.circle").foregroundStyle(studio.overdub ? Paint.coral : Color.secondary)
-            }.buttonStyle(ConsoleKey()).accessibilityLabel(studio.overdub ? "Disarm overdub" : "Record pad hits into pattern")
+            Image(systemName: "square.grid.2x2.fill").foregroundStyle(Paint.amber)
+            VStack(alignment: .leading, spacing: 0) {
+                Text("Light Studio").font(.headline)
+                DeskCaption("SEQ " + bankLetters[studio.pattern] + " · BANK " + bankLetters[studio.bank])
+            }.fixedSize()
+            Spacer(minLength: 2)
+            Button {
+                studio.overdub.toggle()
+                if studio.overdub && !studio.playing { studio.transport() }
+            } label: {
+                Image(systemName: studio.overdub ? "record.circle.fill" : "circle.fill")
+                    .foregroundStyle(studio.overdub ? .white : .red)
+                    .frame(width: 38, height: 36).background(studio.overdub ? Color.red : Paint.raised, in: RoundedRectangle(cornerRadius: 6))
+            }.buttonStyle(.plain).accessibilityLabel(studio.overdub ? "Disarm overdub" : "Record pad hits into pattern")
+            Button { if studio.playing { studio.transport() } } label: {
+                Image(systemName: "stop.fill").foregroundStyle(.white)
+            }.buttonStyle(ConsoleKey()).accessibilityLabel("Stop pattern")
+            Button { if !studio.playing { studio.transport() } } label: {
+                Image(systemName: "play.fill").foregroundStyle(Paint.ground).frame(width: 38, height: 36)
+                    .background(studio.playing ? Paint.gold : Paint.amber, in: RoundedRectangle(cornerRadius: 6))
+            }.buttonStyle(.plain).accessibilityLabel("Play pattern").accessibilityValue(studio.playing ? "Playing" : "Stopped")
+            TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+                let step = studio.playing ? max(0, studio.head) : 0
+                transportValue("Position", String(format: "%02d.%d.%d", step / 16 + 1, step / 4 % 4 + 1, step % 4 + 1))
+            }
             Button { tempoEditor = true } label: {
-                VStack(spacing:0) {
-                    Text("\(Int(studio.session.tempo.rounded()))").font(.headline.monospacedDigit())
-                    Text("BPM").font(.caption2.bold())
-                }.frame(minWidth:48,minHeight:44).background(Paint.panel,in:RoundedRectangle(cornerRadius:9))
-            }.buttonStyle(.plain).fixedSize().accessibilityLabel("Set tempo")
-                .accessibilityValue("\(Int(studio.session.tempo.rounded())) beats per minute")
-            Button { studio.transport() } label: {
-                Image(systemName: studio.playing ? "stop.fill" : "play.fill").foregroundStyle(Paint.mint)
-            }.buttonStyle(ConsoleKey()).accessibilityLabel(studio.playing ? "Stop pattern" : "Play pattern")
+                transportValue("BPM", String(Int(studio.session.tempo.rounded()))).foregroundStyle(Paint.amber)
+            }.buttonStyle(.plain).accessibilityLabel("Set tempo").accessibilityValue("\(Int(studio.session.tempo)) BPM")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    transportValue("Swing", "\(Int((50 + studio.session.swing * 50).rounded()))%")
+                    transportValue("Beats", String(studio.session.beats(studio.pattern)))
+                }.fixedSize()
+                Color.clear.frame(width: 0)
+            }
+            Spacer(minLength: 2)
             Menu {
+                Button("Step sequencer", systemImage: "square.grid.3x3") { page = .steps }
                 Button("Perform",systemImage:"dial.medium") {perform=true}
                 Button("Import audio", systemImage: "folder") { chooser = true }.disabled(studio.recording)
                 Button("Add disco-house demo", systemImage: "music.note.list") { Task { await studio.addDiscoDemo() } }.disabled(studio.recording)
@@ -114,32 +179,44 @@ struct Console: View {
             } label: { Image(systemName: "ellipsis.circle").frame(width: 36, height: 42) }.accessibilityLabel("Studio menu")
         }
     }
-    private var landscapeWorkspace: some View {
-        GeometryReader { space in
-            let gutter: CGFloat = 12
-            let half = max(0,(space.size.width-gutter)/2)
-            HStack(spacing:gutter) {
-                if leftHand { landscapePadDetails.frame(width:half) }
-                GeometryReader { grid in
-                    padGrid(rowHeight:max(0,(grid.size.height-15)/4))
-                }.frame(width:half)
-                if !leftHand { landscapePadDetails.frame(width:half) }
-            }
-        }
-
+    private func transportValue(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            DeskCaption(label)
+            Text(value).font(.system(.subheadline, design: .monospaced, weight: .semibold)).monospacedDigit()
+        }.padding(.horizontal, 3)
     }
 
-    private var landscapePadDetails: some View {
-        ScrollView {
-            VStack(alignment:.leading,spacing:12) {
-                BankSelector(selected:studio.bank,select:studio.selectBank)
-                sampleStrip
-                if let sample = studio.sample { WaveView(sample:sample,selected:nil).frame(height:60) }
-                Text(padName(studio.pad) + " · " + studio.padTitle(studio.pad)).font(.headline)
-                Button("Perform",systemImage:"dial.medium") {perform=true}
-                Button("Edit pad",systemImage:"slider.horizontal.3") { padEdit = true }
+    private var landscapeWorkspace: some View {
+        GeometryReader { space in
+            let columnGap: CGFloat = 12
+            let gridWidth = max(0, (space.size.width - columnGap) / 2)
+            HStack(spacing: columnGap) {
+                if leftHand { padInspector }
+                HStack(spacing: 5) {
+                    if !leftHand { bankRail }
+                    padGrid(rowHeight: max(1, (space.size.height - 15) / 4))
+                        .frame(width: gridWidth)
+                    if leftHand { bankRail }
+                }
+                if !leftHand { padInspector }
             }
         }
+    }
+    private var bankRail: some View {
+        VStack(spacing: 5) {
+            ForEach(bankLetters.indices, id: \.self) { bank in
+                Button { studio.selectBank(bank) } label: {
+                    Text(bankLetters[bank]).font(.subheadline.bold())
+                        .foregroundStyle(studio.bank == bank ? Paint.ground : Color.secondary)
+                        .frame(width: 36).frame(maxHeight: .infinity)
+                        .background(studio.bank == bank ? Paint.amber : Paint.panel, in: RoundedRectangle(cornerRadius: 6))
+                }.buttonStyle(.plain).accessibilityLabel("Bank " + bankLetters[bank])
+                    .accessibilityAddTraits(studio.bank == bank ? .isSelected : [])
+            }
+        }
+    }
+    private var padInspector: some View {
+        PadInspector(studio: studio, edit: { padEdit = true }, perform: { perform = true }, steps: { page = .steps })
     }
 
     private var sampleStrip: some View {
@@ -198,7 +275,7 @@ struct Console: View {
             case .chop: if showSource { sampleStrip }; ChopEditor(studio: studio)
             case .steps: StepEditor(studio:studio,landscape:landscape)
             case .mixer: EmptyView()
-            case .fx: EffectsView(studio: studio)
+            case .fx: EffectsView(studio: studio, masteringDesk: true)
             case .pads: EmptyView()
             }
         }
@@ -259,8 +336,8 @@ private struct TempoEditor: View {
 
 struct ConsoleKey: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.frame(width: 42, height: 39)
-            .background(configuration.isPressed ? Paint.raised : Paint.panel, in: RoundedRectangle(cornerRadius: 9))
+        configuration.label.frame(width: 38, height: 36)
+            .background(configuration.isPressed ? Paint.line : Paint.raised, in: RoundedRectangle(cornerRadius: 9))
     }
 }
 struct BankSelector: View {

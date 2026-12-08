@@ -33,50 +33,98 @@ struct ChopEditor: View {
     @ObservedObject var studio: Studio
     @State private var assignBank = false
     @State private var receipt = ""
+    @Environment(\.horizontalSizeClass) private var widthClass
     var body: some View {
-        if let s = studio.sample {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Text("Choproom").font(.title2.bold()); Spacer()
-                    Text(String(format:"%.2f s",Double(s.frames)/Double(sampleRate))).monospacedDigit().foregroundStyle(.secondary)
+        if let sample = studio.sample {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .top, spacing: 8) {
+                    waveformTools(sample).frame(minWidth: 280, maxWidth: .infinity)
+                    sliceMap(sample).frame(width: widthClass == .regular ? 260 : 190)
                 }
-                WaveTrimmer(studio:studio,s:s).id(s.id)
-                HStack {
-                    Menu("Auto-chop", systemImage: "waveform.path") {
-                        ForEach([1,4,8,16],id:\.self) { n in
-                            Button("\(n) equal region\(n == 1 ? "" : "s")") { studio.setCuts(Sample.equal(n,frames:s.frames),for:s.id) }
-                        }
-                        Button("Detect transients") { studio.setCuts(s.attacks,for:s.id) }
-                    }
-                    Spacer()
-                    Button("Split",systemImage:"scissors") { studio.split() }.disabled(s.count == 16)
-                }.buttonStyle(.bordered)
-                HStack {
-                    Button { studio.slice = max(0,studio.slice-1) } label: { Image(systemName:"chevron.left") }.disabled(studio.slice == 0).accessibilityLabel("Previous chop")
-                    Text(String(format:"Chop %02d / %02d",studio.slice+1,s.count)).font(.system(.subheadline,design:.monospaced))
-                    Button { studio.slice = min(s.count-1,studio.slice+1) } label: { Image(systemName:"chevron.right") }.disabled(studio.slice+1 >= s.count).accessibilityLabel("Next chop")
-                    Spacer()
-                    Button("Audition",systemImage:"speaker.wave.2.fill") { studio.audition() }.font(.subheadline)
-                }.frame(minHeight:36)
-                let part = studio.slice
-                trim("Start", s:s, boundary:part)
-                trim("End", s:s,boundary:part+1)
-                Divider()
-                HStack {
-                    Text("Destination").foregroundStyle(.secondary); Spacer()
-                    Picker("Destination pad", selection:$studio.pad) { ForEach(0..<64,id:\.self) { Text(padName($0)).tag($0) } }
-                }
-                Button { studio.assign(all:false); receipt = "Assigned chop \(studio.slice+1) to \(padName(studio.pad))." } label: {
-                    Label("Assign chop to " + padName(studio.pad),systemImage:"square.grid.2x2").frame(maxWidth:.infinity)
-                }.buttonStyle(.borderedProminent).foregroundStyle(Paint.ground)
-                Button("Map all chops to bank " + bankLetters[studio.bank]) { assignBank = true }.frame(maxWidth:.infinity)
-                if !receipt.isEmpty { Text(receipt).font(.footnote).foregroundStyle(Paint.mint) }
+                VStack(spacing: 8) { waveformTools(sample); sliceMap(sample) }
             }
-            .confirmationDialog("Replace the first \(s.count) pad assignments in bank \(bankLetters[studio.bank])?", isPresented:$assignBank,titleVisibility:.visible) {
-                Button("Map \(s.count) chops") { studio.assign(all:true); receipt = "Mapped \(s.count) chops to bank \(bankLetters[studio.bank])." }
-                Button("Cancel",role:.cancel) {}
-            }.onChange(of:s.id) { _ in receipt = "" }
+            .confirmationDialog("Replace the first \(sample.count) pad assignments in bank \(bankLetters[studio.bank])?",
+                                isPresented: $assignBank, titleVisibility: .visible) {
+                Button("Map \(sample.count) chops") {
+                    studio.assign(all: true)
+                    receipt = "Mapped \(sample.count) chops to bank \(bankLetters[studio.bank])."
+                }
+                Button("Cancel", role: .cancel) {}
+            }.onChange(of: sample.id) { _ in receipt = "" }
+        } else {
+            ContentUnavailableView("Choose a sample", systemImage: "waveform",
+                                   description: Text("Import audio or record with the microphone above."))
         }
+    }
+    private func waveformTools(_ sample: Sample) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                DeskCaption("Choproom")
+                Spacer()
+                Text(String(format: "44.1 kHz · %.2f s", Double(sample.frames)/Double(sampleRate)))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            WaveTrimmer(studio: studio, s: sample).id(sample.id)
+            HStack {
+                Menu("Chop by", systemImage: "waveform.path") {
+                    ForEach([1,4,8,16], id: \.self) { count in
+                        Button("\(count) equal region\(count == 1 ? "" : "s")") {
+                            studio.setCuts(Sample.equal(count, frames: sample.frames), for: sample.id)
+                        }
+                    }
+                    Button("Detect transients") { studio.setCuts(sample.attacks, for: sample.id) }
+                }
+                Button("Split", systemImage: "scissors") { studio.split() }.disabled(sample.count == 16)
+                Spacer()
+                Button("Audition", systemImage: "speaker.wave.2.fill") { studio.audition() }
+            }.buttonStyle(.bordered).font(.caption.bold())
+            trim("Start", s: sample, boundary: studio.slice)
+            trim("End", s: sample, boundary: studio.slice + 1)
+        }.deskPanel()
+    }
+    private func sliceMap(_ sample: Sample) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                DeskCaption("Slices on pads")
+                Spacer()
+                Menu("Bank " + bankLetters[studio.bank]) {
+                    ForEach(bankLetters.indices, id: \.self) { bank in
+                        Button(bankLetters[bank]) { studio.selectBank(bank) }
+                    }
+                }.font(.caption.bold())
+            }
+            ForEach((0..<4).reversed(), id: \.self) { row in
+                HStack(spacing: 3) {
+                    ForEach(0..<4, id: \.self) { col in
+                        let slice = row * 4 + col, n = studio.bank*16 + slice
+                        let filled = slice < sample.count, tint = Paint.pad(slice)
+                        Button {
+                            studio.slice = slice
+                            studio.audition()
+                        } label: {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(padName(n)).font(.system(size: 9, design: .monospaced)).foregroundStyle(.secondary)
+                                Text(filled ? "\(slice + 1)" : "—").font(.caption.bold())
+                            }.frame(maxWidth: .infinity, minHeight: 30, alignment: .leading).padding(.leading, 4)
+                                .background(filled ? tint.opacity(0.13) : Paint.raised, in: RoundedRectangle(cornerRadius: 4))
+                                .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(studio.slice == slice ? Paint.amber : Paint.line) }
+                        }.buttonStyle(.plain).disabled(!filled)
+                            .accessibilityLabel("Preview slice \(slice+1), maps to " + padName(n))
+                    }
+                }
+            }
+            Button("Map slices to bank " + bankLetters[studio.bank]) { assignBank = true }
+                .font(.caption.bold()).buttonStyle(.borderedProminent).foregroundStyle(Paint.ground)
+            Divider()
+            Picker("Destination", selection: $studio.pad) {
+                ForEach(0..<64, id: \.self) { Text(padName($0)).tag($0) }
+            }.font(.caption)
+            Button("Assign slice \(studio.slice + 1) to " + padName(studio.pad)) {
+                studio.assign(all: false)
+                receipt = "Assigned slice \(studio.slice + 1) to \(padName(studio.pad))."
+            }.font(.caption).buttonStyle(.bordered)
+            if !receipt.isEmpty { Text(receipt).font(.caption).foregroundStyle(Paint.mint) }
+        }.deskPanel()
     }
     @ViewBuilder private func trim(_ label: String, s: Sample, boundary: Int) -> some View {
         let bounds = s.bounds(for:boundary), lo = bounds.lowerBound, hi = bounds.upperBound
@@ -268,8 +316,9 @@ struct StepEditor:View {
     }
 }
 
-private struct TrackWave:View {
+struct TrackWave:View {
     let studio:Studio,s:Sample,slice:Int
+    var tint: Color = Paint.mint
     var body:some View {
         let core=studio.sound.core, slot=studio.session.samples.firstIndex {$0.id==s.id} ?? -1
         return Canvas {ctx,size in
@@ -281,7 +330,7 @@ private struct TrackWave:View {
                 line.move(to:CGPoint(x:CGFloat(i),y:size.height*(0.5-0.48*Double(hi[i]))))
                 line.addLine(to:CGPoint(x:CGFloat(i),y:size.height*(0.5-0.48*Double(lo[i]))+0.6))
             }
-            ctx.stroke(line,with:.color(Paint.mint),lineWidth:1)
+            ctx.stroke(line,with:.color(tint),lineWidth:1)
         }.background(Paint.panel).accessibilityLabel("Waveform for "+s.name)
     }
 }
@@ -401,6 +450,9 @@ struct EffectsView: View {
     @ObservedObject var studio: Studio
     var pad: Int? = nil
     var busID: UUID? = nil
+    var masteringDesk = false
+    @State private var selectedEffect = RackEffect.graphic
+    @State private var showLimiter = false
     private var bus:MixerGroup? {studio.session.groups?.first {$0.id==busID}}
     @State private var plugins = false
     private var scopeTarget:Int {
@@ -429,6 +481,17 @@ struct EffectsView: View {
         setRack(next)
     }
     var body: some View {
+        Group {
+            if masteringDesk { masterWorkspace } else { inlineRack }
+        }
+        .onAppear {cr_scope_select(studio.sound.core,Int32(scopeTarget))}
+        .onChange(of:scopeTarget) {_,next in cr_scope_select(studio.sound.core,Int32(next))}
+        .onDisappear {cr_scope_select(studio.sound.core,-1)}
+        .sheet(isPresented:$plugins,onDismiss:{ studio.savePluginStates(); studio.flush() }) {
+            PluginDesk(pad:pad,masterOnly:pad == nil,studio:studio)
+        }
+    }
+    private var inlineRack: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(busID != nil ? "Bus FX" : (pad == nil ? "Mastering" : "Pad FX")).font(.title2.bold())
             if busID==nil && pad==nil {
@@ -439,59 +502,170 @@ struct EffectsView: View {
             if let pad, studio.session.pads[pad].instrumentNote != nil && studio.sound.chain.padInstruments[pad] == nil {
                 Button("Enable instrument channel") { Task { await studio.prepareInstrumentStrip(pad) } }
             } else {
-                Menu {
-                    ForEach(RackEffect.allCases.filter { !$0.active(rack) },id:\.self) { effect in
-                        Button(effect.rawValue) { enable(effect,true) }
-                    }
-                    if pad==nil && busID==nil && studio.session.limiter==nil {Button("Master limiter") {studio.setLimiter(MasterLimit())}}
-                    if busID==nil {Button("AUv3 effect…") { plugins = true }}
-                } label: { Label("Add FX",systemImage:"plus.circle.fill") }.buttonStyle(.bordered)
-                ForEach(RackEffect.allCases.filter { $0.active(rack) },id:\.self) { effect in
-                    VStack(alignment:.leading) {
-                        HStack {
-                            Text(effect.rawValue).font(.headline)
-                            Spacer()
-                            Button { enable(effect,false) } label: {
-                                Image(systemName:"minus.circle")
-                            }.accessibilityLabel("Remove " + effect.rawValue)
-                        }
-                        HStack(alignment:.top,spacing:12) {
-                            TimelineView(.animation(minimumInterval:0.08,paused:!studio.playing || studio.session.automation?.isEmpty != false)) { _ in
-                                RackPlot(effect:effect,rack:busID != nil ? rack : studio.displayRack(rack,target:pad ?? 64),bpm:studio.session.tempo)
-                            }.frame(maxWidth:.infinity)
-                            EffectWaveforms(studio:studio,target:scopeTarget,stage:effect.scopeStage).frame(maxWidth:.infinity)
-                        }
-                        if effect == .graphic {
-                            cutFilter("High-pass",frequency:\.highPassHz,enabled:\.highPassOn,initial:80)
-                            ForEach(0..<4,id:\.self) { i in
-                                ValueSlider(label:["100 Hz","400 Hz","1.6 kHz","6.4 kHz"][i],
-                                    readout:String(format:"%+.1f dB",rack.band(i)),
-                                    value:Binding(get:{rack.band(i)},set:{ gain in
-                                        var next=rack
-                                        var bands=(0..<4).map { next.band($0) }
-                                        bands[i]=gain; next.bands=bands; setRack(next)
-                                    }),range: -12...12)
-                            }
-                            cutFilter("Low-pass",frequency:\.lowPassHz,enabled:\.lowPassOn,initial:12000)
-                        } else if effect == .cutoff {
-                            ValueSlider(label:"Cutoff",readout:String(format:"%.1f kHz",rack.cutoff/1000),
-                                        value:Binding(get:{log10(rack.cutoff)},set:{change(\.cutoff,pow(10,$0))}),
-                                        range:log10(40.0)...log10(18000.0))
-                            amount("Resonance",\.resonance)
-                        } else { amount("Amount",effect.key) }
-                    }.padding(10).background(Paint.panel,in:RoundedRectangle(cornerRadius:10))
-                }
+                addMenu
+                ForEach(RackEffect.allCases.filter { $0.active(rack) }, id: \.self) { effect in effectCard(effect) }
                 if let insert {
                     Button { plugins = true } label: { Label(insert.name,systemImage:"puzzlepiece.extension") }
                 }
                 if pad==nil && busID==nil,let settings=studio.session.limiter {LimiterPanel(studio:studio,settings:settings)}
             }
         }
-        .onAppear {cr_scope_select(studio.sound.core,Int32(scopeTarget))}
-        .onChange(of:scopeTarget) {_,next in cr_scope_select(studio.sound.core,Int32(next))}
-        .onDisappear {cr_scope_select(studio.sound.core,-1)}
-        .sheet(isPresented:$plugins,onDismiss:{ studio.savePluginStates(); studio.flush() }) {
-            PluginDesk(pad:pad,masterOnly:pad == nil,studio:studio)
+    }
+    private var addMenu: some View {
+        Menu {
+            ForEach(RackEffect.allCases.filter { !$0.active(rack) }, id: \.self) { effect in
+                Button(effect.rawValue) {
+                    enable(effect, true)
+                    selectedEffect = effect
+                    showLimiter = false
+                }
+            }
+            if pad == nil && busID == nil && studio.session.limiter == nil {
+                Button("Master limiter") { studio.setLimiter(MasterLimit()); showLimiter = true }
+            }
+            if busID == nil { Button("AUv3 effect…") { plugins = true } }
+        } label: { Label("Add FX", systemImage: "plus.circle.fill") }.buttonStyle(.bordered)
+    }
+    private func response(_ effect: RackEffect) -> some View {
+        TimelineView(.animation(minimumInterval: 0.08, paused: !studio.playing || studio.session.automation?.isEmpty != false)) { _ in
+            RackPlot(effect: effect, rack: busID != nil ? rack : studio.displayRack(rack, target: pad ?? 64),
+                     bpm: studio.session.tempo, height: masteringDesk ? 138 : 82)
+        }.frame(maxWidth: .infinity)
+    }
+    private func bandGain(_ i: Int) -> Binding<Double> {
+        Binding(get: { rack.band(i) }, set: { gain in
+            var next = rack
+            if !RackEffect.graphic.active(next) {
+                next.enabledEffects = RackEffect.allCases.filter { $0 == .graphic || $0.active(rack) }.map(\.rawValue)
+            }
+            var bands = (0..<4).map { next.band($0) }
+            bands[i] = gain
+            next.bands = bands
+            setRack(next)
+        })
+    }
+    private func effectCard(_ effect: RackEffect) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text(effect.rawValue).font(.headline)
+                Spacer()
+                if effect.active(rack) {
+                    Button { enable(effect, false) } label: { Image(systemName: "minus.circle") }
+                        .accessibilityLabel("Remove " + effect.rawValue)
+                } else {
+                    Button("Add to chain") { enable(effect, true) }.font(.caption.bold())
+                }
+            }
+            if masteringDesk { response(effect) }
+            else {
+                HStack(alignment: .top, spacing: 12) {
+                    response(effect)
+                    EffectWaveforms(studio: studio, target: scopeTarget, stage: effect.scopeStage).frame(maxWidth: .infinity)
+                }
+            }
+            if effect == .graphic {
+                let labels = ["100 Hz", "400 Hz", "1.6 kHz", "6.4 kHz"]
+                if masteringDesk {
+                    HStack(spacing: 4) {
+                        ForEach(0..<4, id: \.self) { i in
+                            let gain = bandGain(i)
+                            DeskDial(label: labels[i], valueText: String(format: "%+.1f dB", gain.wrappedValue),
+                                     value: Binding(get: { (gain.wrappedValue + 12) / 24 },
+                                                    set: { gain.wrappedValue = $0*24 - 12 }))
+                        }
+                    }
+                } else {
+                    ForEach(0..<4, id: \.self) { i in
+                        ValueSlider(label: labels[i], readout: String(format: "%+.1f dB", rack.band(i)),
+                                    value: bandGain(i), range: -12...12)
+                    }
+                }
+                if effect.active(rack) {
+                    cutFilter("High-pass", frequency: \.highPassHz, enabled: \.highPassOn, initial: 80)
+                    cutFilter("Low-pass", frequency: \.lowPassHz, enabled: \.lowPassOn, initial: 12000)
+                }
+            } else if effect.active(rack) {
+                if effect == .cutoff {
+                    ValueSlider(label: "Cutoff", readout: String(format: "%.1f kHz",rack.cutoff/1000),
+                                value: Binding(get: { log10(rack.cutoff) }, set: { change(\.cutoff, pow(10,$0)) }),
+                                range: log10(40.0)...log10(18000.0))
+                    amount("Resonance", \.resonance)
+                } else { amount("Amount", effect.key) }
+            }
+            if masteringDesk { EffectWaveforms(studio: studio, target: scopeTarget, stage: effect.scopeStage) }
+        }.deskPanel()
+    }
+
+    private var masterWorkspace: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 8) {
+                chain.frame(width: 145)
+                masterDetail.frame(minWidth: 235, maxWidth: .infinity)
+                outputPanel.frame(width: 126)
+            }
+            VStack(alignment: .leading, spacing: 8) { chain; masterDetail; outputPanel }
+        }
+    }
+    private var chain: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            DeskCaption("Master chain")
+            ForEach(RackEffect.allCases.filter { $0.active(rack) || $0 == .graphic || $0 == selectedEffect }, id: \.self) { effect in
+                Button { selectedEffect = effect; showLimiter = false } label: {
+                    chainLabel(effect.rawValue, enabled: effect.active(rack), selected: !showLimiter && selectedEffect == effect)
+                }.buttonStyle(.plain)
+            }
+            Button { showLimiter = true } label: {
+                chainLabel("Limiter", enabled: studio.session.limiter != nil, selected: showLimiter)
+            }.buttonStyle(.plain)
+            if let insert {
+                Button(insert.name, systemImage: "puzzlepiece.extension") { plugins = true }.font(.caption).lineLimit(2)
+            }
+            addMenu.font(.caption)
+            Toggle("Write automation", isOn: $studio.writeAutomation).font(.caption)
+            Button { Task { await studio.bounce(resample: false) } } label: {
+                Label("Bounce WAV", systemImage: "square.and.arrow.up").font(.caption.bold()).frame(maxWidth: .infinity)
+            }.buttonStyle(.borderedProminent).foregroundStyle(Paint.ground)
+        }.deskPanel()
+    }
+    private func chainLabel(_ title: String, enabled: Bool, selected: Bool) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(enabled ? Paint.mint : Color.secondary.opacity(0.4)).frame(width: 6, height: 6)
+            Text(title).font(.caption.bold()).lineLimit(2)
+            Spacer()
+        }.padding(7).background(selected ? Paint.amber.opacity(0.12) : Paint.raised, in: RoundedRectangle(cornerRadius: 5))
+            .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(selected ? Paint.amber : Paint.line) }
+            .accessibilityValue(enabled ? "In chain" : "Available").accessibilityAddTraits(selected ? .isSelected : [])
+    }
+    @ViewBuilder private var masterDetail: some View {
+        if showLimiter {
+            if let settings = studio.session.limiter { LimiterPanel(studio: studio, settings: settings) }
+            else { Button("Add master limiter") { studio.setLimiter(MasterLimit()) }.buttonStyle(.bordered).deskPanel() }
+        } else { effectCard(selectedEffect) }
+    }
+    private var outputPanel: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            DeskCaption("Master output")
+            HStack {
+                StereoPeakMeter(studio: studio, target: 64).frame(width: 22, height: 70)
+                DeskDial(label: "Gain", valueText: gainReadout(studio.session.outputLevel ?? 1),
+                         value: Binding(get: { studio.session.outputLevel ?? 1 }, set: studio.setOutputLevel))
+            }
+            if studio.session.limiter != nil {
+                TimelineView(.periodic(from: .now, by: 0.15)) { _ in
+                    let levels = cr_levels(studio.sound.core)
+                    VStack(alignment: .leading, spacing: 4) {
+                        meterValue("Integrated", levels.integrated, "LUFS")
+                        meterValue("True peak", levels.truePeak, "dBTP")
+                        meterValue("Reduction", levels.reduction, "dB")
+                    }
+                }
+            }
+        }.deskPanel()
+    }
+    private func meterValue(_ title: String, _ reading: Float, _ unit: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            DeskCaption(title)
+            Text(reading <= -199 ? "—" : String(format: "%.1f %@", reading, unit)).font(.caption.monospacedDigit())
         }
     }
     private func cutFilter(_ title:String,frequency:WritableKeyPath<Rack,Double?>,
@@ -518,6 +692,7 @@ private struct RackPlot: View {
     let effect: RackEffect
     let rack: Rack
     let bpm: Double
+    var height: CGFloat = 82
     private static let room: [Float] = {
         var bins = Array(repeating:Float(0),count:160)
         cr_room_envelope(&bins,160)
@@ -575,7 +750,7 @@ private struct RackPlot: View {
                         if i==0 { line.move(to:point) } else { line.addLine(to:point) }
                     }
                 }
-                ctx.stroke(line,with:.color(Paint.mint),lineWidth:2)
+                ctx.stroke(line,with:.color(Paint.amber),lineWidth:2)
                 if effect == .graphic {
                     let frequencies=[100.0,400,1600,6400]
                     for (i,hz) in frequencies.enumerated() {
@@ -583,7 +758,7 @@ private struct RackPlot: View {
                         ctx.fill(Path(ellipseIn:CGRect(x:x-3.5,y:y-3.5,width:7,height:7)),with:.color(Paint.banks[i]))
                     }
                 }
-            }.frame(height:82).padding(4).background(Paint.ground,in:RoundedRectangle(cornerRadius:6))
+            }.frame(height:height).padding(4).background(Paint.ground,in:RoundedRectangle(cornerRadius:6))
             Text(scale).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
         }.accessibilityElement(children:.ignore).accessibilityLabel(effect.rawValue+" response. "+scale)
     }
@@ -603,7 +778,25 @@ private struct WaveTrimmer: View {
         origin = max(0,min(1-span,frame-fraction*span))
     }
     var body: some View {
-        VStack {
+        VStack(spacing: 5) {
+            GeometryReader { geo in
+                let width = max(1, geo.size.width)
+                Canvas { ctx, size in
+                    let mid = size.height/2
+                    var path = Path()
+                    for (i, peak) in s.peaks.enumerated() {
+                        let x = width * (CGFloat(i)+0.5)/CGFloat(s.peaks.count)
+                        let h = max(0.5, min(1, CGFloat(peak))*mid)
+                        path.move(to: .init(x:x,y:mid-h)); path.addLine(to: .init(x:x,y:mid+h))
+                    }
+                    ctx.stroke(path, with: .color(.secondary), lineWidth: 1)
+                    let visible = CGRect(x: width*origin, y: 1, width: max(2,width*span), height: size.height-2)
+                    ctx.fill(Path(visible), with: .color(Paint.amber.opacity(0.15)))
+                    ctx.stroke(Path(visible.insetBy(dx:0.5,dy:0)), with: .color(Paint.amber), lineWidth: 1)
+                }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance: 0).onChanged { g in
+                    origin = max(0, min(1-span, g.location.x/width - span/2))
+                })
+            }.frame(height: 21).background(Paint.ground).accessibilityHidden(true)
             GeometryReader { geo in
                 let w=max(1,geo.size.width), h=geo.size.height
                 let start=Int(origin*Double(s.frames)), end=min(s.frames,max(start+1,Int((origin+span)*Double(s.frames))))
@@ -616,18 +809,22 @@ private struct WaveTrimmer: View {
                         guard cr_waveform(core,Int32(slot),Int32(start),Int32(end),Int32(count),&lo,&hi) else { return }
                         let x1=w*Double(s.cuts[part]-start)/Double(end-start)
                         let x2=w*Double(s.cuts[part+1]-start)/Double(end-start)
-                        ctx.fill(Path(CGRect(x:x1,y:0,width:x2-x1,height:h)),with:.color(Paint.coral.opacity(0.15)))
+                        ctx.fill(Path(CGRect(x:x1,y:0,width:x2-x1,height:h)),with:.color(Paint.amber.opacity(0.16)))
                         var wave=Path()
                         for i in 0..<count {
                             let x=CGFloat(i)
                             wave.move(to:.init(x:x,y:h*(0.5-0.47*Double(hi[i]))))
                             wave.addLine(to:.init(x:x,y:h*(0.5-0.47*Double(lo[i]))+0.8))
                         }
-                        ctx.stroke(wave,with:.color(Paint.coral),lineWidth:1)
-                        for cut in s.cuts where cut>=start && cut<=end {
+                        ctx.stroke(wave,with:.color(Color(white:0.88)),lineWidth:1)
+                        for (index, cut) in s.cuts.enumerated() where cut>=start && cut<=end {
                             let x=w*Double(cut-start)/Double(end-start)
                             var line=Path();line.move(to:.init(x:x,y:0));line.addLine(to:.init(x:x,y:h))
-                            ctx.stroke(line,with:.color(.white.opacity(0.45)),lineWidth:1)
+                            let tint = Paint.pad(index)
+                            ctx.stroke(line, with:.color(tint), lineWidth:1)
+                            if index < s.count {
+                                ctx.draw(Text(String(index+1)).font(.caption2.bold()).foregroundStyle(tint), at: CGPoint(x:x+3,y:2), anchor:.topLeading)
+                            }
                         }
                     }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged { g in
                         guard pinchSpan==nil else {return}
@@ -1049,7 +1246,7 @@ struct StripMixer:View {
     }
     private func padChannel(_ n:Int) -> some View {
         let p=studio.session.pads[n],available=p.instrumentNote==nil || studio.sound.chain.padInstruments[n] != nil
-        return channel(title:padName(n),subtitle:studio.padTitle(n),color:Paint.banks[n/16],
+        return channel(title:padName(n),subtitle:studio.padTitle(n),color:Paint.pad(n),
                        level:Binding(get:{studio.session.pads[n].level},set:{studio.mixPad(n,\.level,$0)}),
                        destination:.pad(n),pan:Binding(get:{studio.session.pads[n].pan},set:{studio.mixPad(n,\.pan,$0)}),
                        mute:Binding(get:{studio.session.pads[n].mute},set:{studio.mixPad(n,\.mute,$0)}),
@@ -1075,34 +1272,83 @@ struct StripMixer:View {
         case let .bus(id):return .bus(id,parameter)
         }
     }
-    private func channel(title:String,subtitle:String,color:Color,level:Binding<Double>,destination:ConsoleStrip,
-                         pan:Binding<Double>?,mute:Binding<Bool>?,solo:Binding<Bool>?,available:Bool=true) -> some View {
-        VStack(spacing:2) {
-            Button {effects=destination} label:{
-                VStack(spacing:0) {Text(title).bold();Text(subtitle).foregroundStyle(.secondary)}
-                    .font(.caption).lineLimit(1).frame(maxWidth:.infinity,minHeight:29)
-            }.accessibilityLabel("Effects for "+title)
+    private func peakTarget(_ destination: ConsoleStrip) -> Int {
+        switch destination {
+        case .pad(let n): return n
+        case .master: return 64
+        case .bus(let id): return groups.firstIndex(where: { $0.id == id }).map { 65 + $0 } ?? -1
+        }
+    }
+    private func channel(title: String, subtitle: String, color: Color, level: Binding<Double>, destination: ConsoleStrip,
+                         pan: Binding<Double>?, mute: Binding<Bool>?, solo: Binding<Bool>?, available: Bool = true) -> some View {
+        VStack(spacing: 3) {
+            Capsule().fill(color).frame(height: 3).accessibilityHidden(true)
+            Button { effects = destination } label: {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(subtitle).font(.caption.bold())
+                    Text(title + " · FX").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                }.lineLimit(1).frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
+            }.accessibilityLabel("Effects for " + title)
             if let pan {
-                StripPan(value:pan,label:title).midiAssignment(studio,midiTarget(destination,.pan)).disabled(!available)
+                StripPan(value: pan, label: title).midiAssignment(studio, midiTarget(destination,.pan)).disabled(!available)
             } else {
-                Image(systemName:destination == .master ? "speaker.wave.2.fill":"arrow.turn.down.right")
-                    .foregroundStyle(color).frame(height:26)
+                Image(systemName: destination == .master ? "speaker.wave.2.fill" : "arrow.turn.down.right")
+                    .foregroundStyle(color).frame(height: 26)
             }
-            if let mute,let solo {
-                mixButton("Mute",on:mute.wrappedValue,color:Paint.coral) {mute.wrappedValue.toggle()}
-                    .accessibilityLabel("Mute "+title).midiAssignment(studio,midiTarget(destination,.mute))
-                mixButton("Solo",on:solo.wrappedValue,color:Paint.gold) {solo.wrappedValue.toggle()}
-                    .accessibilityLabel("Solo "+title).midiAssignment(studio,midiTarget(destination,.solo))
-            } else {Color.clear.frame(height:landscape ? 54 : 82)}
             if available {
-                VerticalMixFader(value:level,color:color,label:title).frame(maxHeight:.infinity).midiAssignment(studio,midiTarget(destination,.volume))
+                HStack(spacing: 2) {
+                    VerticalMixFader(value: level, color: color, label: title)
+                        .midiAssignment(studio, midiTarget(destination,.volume))
+                    StereoPeakMeter(studio: studio, target: peakTarget(destination)).frame(width: 9)
+                }.frame(maxHeight: .infinity)
             } else {
-                Button("Enable") {if case .pad(let n)=destination {Task {await studio.prepareInstrumentStrip(n)}}}
-                    .font(.caption2).frame(maxHeight:.infinity)
+                Button("Enable") {
+                    if case .pad(let n) = destination { Task { await studio.prepareInstrumentStrip(n) } }
+                }.font(.caption2).frame(maxHeight: .infinity)
             }
-            Text(AutoControl.volume.display(level.wrappedValue)).font(.caption2.monospacedDigit()).lineLimit(1)
-        }.padding(3).frame(maxWidth:.infinity,maxHeight:.infinity).background(Paint.panel,in:RoundedRectangle(cornerRadius:7))
+            Text(gainReadout(level.wrappedValue)).font(.caption2.monospacedDigit()).lineLimit(1)
+            if let mute, let solo {
+                HStack(spacing: 2) {
+                    mixButton("M", on: mute.wrappedValue, color: Paint.coral) { mute.wrappedValue.toggle() }
+                        .accessibilityLabel("Mute "+title).midiAssignment(studio,midiTarget(destination,.mute))
+                    mixButton("S", on: solo.wrappedValue, color: Paint.gold) { solo.wrappedValue.toggle() }
+                        .accessibilityLabel("Solo "+title).midiAssignment(studio,midiTarget(destination,.solo))
+                }
+            } else {
+                Button("FX") { effects = destination }.font(.caption.bold()).frame(minHeight: landscape ? 26 : 40)
+                    .accessibilityLabel("Effects for " + title)
+            }
+        }.padding(4).frame(maxWidth: .infinity, maxHeight: .infinity).deskPanel(2)
         .buttonStyle(.plain)
+    }
+}
+
+private func gainReadout(_ gain: Double) -> String {
+    gain > 0 ? String(format: "%.1f dB", 20 * log10(gain)) : "−∞ dB"
+}
+
+private struct StereoPeakMeter: View {
+    let studio: Studio
+    let target: Int
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.05)) { _ in
+            let peak = cr_channel_peak(studio.sound.core, Int32(target))
+            Canvas { ctx, size in
+                let width = (size.width - 1)/2
+                for (i, sample) in [peak.left, peak.right].enumerated() {
+                    let db = 20 * log10(max(0.0001, Double(sample)))
+                    let height = size.height * min(1, max(0, (db+60)/60))
+                    let x = CGFloat(i)*(width+1)
+                    ctx.fill(Path(CGRect(x:x,y:0,width:width,height:size.height)), with: .color(Paint.ground))
+                    ctx.fill(Path(CGRect(x:x,y:size.height-height,width:width,height:height)), with: .color(Paint.mint))
+                    if db > -6 {
+                        let top = size.height-height
+                        ctx.fill(Path(CGRect(x:x,y:top,width:width,height:max(0,size.height*0.1-top))),
+                                 with: .color(db >= 0 ? Paint.coral : Paint.gold))
+                    }
+                }
+            }
+        }.accessibilityHidden(true)
     }
 }
 
@@ -1142,7 +1388,7 @@ private struct VerticalMixFader:View {
                     ctx.stroke(ticks,with:.color(.white.opacity(0.22)),lineWidth:1)
                     ctx.fill(Path(roundedRect:CGRect(x:w/2-2,y:8,width:4,height:travel),cornerRadius:2),with:.color(.black))
                 }
-                RoundedRectangle(cornerRadius:3).fill(Color(white:0.38)).overlay(Rectangle().fill(color).frame(height:2))
+                RoundedRectangle(cornerRadius:3).fill(Color(white:0.83)).overlay(Capsule().fill(Paint.ground).frame(width:min(19,w*0.5),height:2))
                     .frame(width:min(30,w*0.8),height:15).position(x:w/2,y:y)
             }.contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance:0).onChanged {g in value=min(1,max(0,1-(g.location.y-8)/travel))})

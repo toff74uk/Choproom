@@ -85,6 +85,11 @@ typedef struct {
 struct CREngine {
     MasterLimiter limiter;
     EffectScope scope;
+    atomic_bool monitorPeaks;
+    bool collectingPeaks;
+    int peakFrames;
+    CRPeak pendingPeaks[129];
+    _Atomic uint64_t publishedPeaks[129];
     Clip clips[CR_CLIPS];
     CRPad pads[CR_PADS];
     uint16_t rows[CR_PATTERNS][CR_PADS][8];
@@ -141,6 +146,8 @@ CREngine *cr_create(void) {
     for (int i = 0; i < CR_PADS; i++) e->pads[i].clip = -1;
     for (int b=0;b<CR_PATTERNS;b++) e->patternBeats[b]=4;
     for(int n=0;n<=64;n++) e->baseMix[n].cutoff=18000;
+    atomic_init(&e->monitorPeaks, false);
+    for (int i=0; i<129; i++) atomic_init(&e->publishedPeaks[i], 0);
     scope_init(&e->scope);limiter_init(&e->limiter);
     e->outputLevel=1;
     e->bpm = 100;
@@ -271,10 +278,45 @@ CRLevels cr_levels(const CREngine *e) {
     const atomic_int *p=e->limiter.published;
     return (CRLevels){atomic_load(p)/100.f,atomic_load(p+1)/100.f,atomic_load(p+2)/100.f,atomic_load(p+3)/100.f};
 }
+void cr_monitor_peaks(CREngine *e, bool enabled) {
+    atomic_store_explicit(&e->monitorPeaks, enabled, memory_order_relaxed);
+}
+CRPeak cr_channel_peak(const CREngine *e, int target) {
+    if (target<0 || target>=129) return (CRPeak){0};
+    uint64_t bits=atomic_load_explicit(&e->publishedPeaks[target], memory_order_relaxed);
+    CRPeak peak;
+    _Static_assert(sizeof(peak)==sizeof(bits), "Stereo meter format");
+    memcpy(&peak,&bits,sizeof(peak));
+    return peak;
+}
+static void collect_peak(CREngine *e, int target, const float *left, const float *right,
+                         float gainL, float gainR, int frames) {
+    if (!e->collectingPeaks) return;
+    float l=0, r=0;
+    for (int i=0; i<frames; i++) {
+        l=fmaxf(l,fabsf(left[i])); r=fmaxf(r,fabsf(right[i]));
+    }
+    CRPeak *p=&e->pendingPeaks[target];
+    p->left=fmaxf(p->left,l*gainL); p->right=fmaxf(p->right,r*gainR);
+}
 void cr_scale_output(CREngine *e,float *left,float *right,int frames) {
-    if(e->limiter.enabled) {limiter_render(&e->limiter,e->outputLevel,left,right,frames,atomic_load(&e->scope.active)==64 ? e->scope.taps+8 : NULL);return;}
-    if(e->outputLevel==1) return;
-    for(int i=0;i<frames;i++) {left[i]*=e->outputLevel;right[i]*=e->outputLevel;}
+    if(e->limiter.enabled) {
+        limiter_render(&e->limiter,e->outputLevel,left,right,frames,atomic_load(&e->scope.active)==64 ? e->scope.taps+8 : NULL);
+    } else if(e->outputLevel!=1) {
+        for(int i=0;i<frames;i++) {left[i]*=e->outputLevel;right[i]*=e->outputLevel;}
+    }
+    if (!e->collectingPeaks) return;
+    collect_peak(e,64,left,right,1,1,frames);
+    e->peakFrames+=frames;
+    if (e->peakFrames>=CR_RATE/20) {
+        for (int i=0; i<129; i++) {
+            uint64_t bits;
+            memcpy(&bits,&e->pendingPeaks[i],sizeof(bits));
+            atomic_store_explicit(&e->publishedPeaks[i],bits,memory_order_relaxed);
+        }
+        memset(e->pendingPeaks,0,sizeof(e->pendingPeaks));
+        e->peakFrames=0;
+    }
 }
 bool cr_mix(CREngine *e,CRMix fx) { return send(e,(Command){.kind=MIX,.mix=fx}); }
 bool cr_clock(CREngine *e,double bpm,double swing,int p) {
@@ -623,6 +665,13 @@ int cr_prepare_block(CREngine *e,int limit) {
     return remaining<limit ? remaining : limit;
 }
 void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
+    bool monitor=atomic_load_explicit(&e->monitorPeaks,memory_order_relaxed);
+    if (monitor && !e->collectingPeaks) {
+        e->peakFrames=0;
+        memset(e->pendingPeaks,0,sizeof(e->pendingPeaks));
+        for(int i=0;i<129;i++) atomic_store_explicit(&e->publishedPeaks[i],0,memory_order_relaxed);
+    }
+    e->collectingPeaks=monitor;
     scope_begin(&e->scope);
     e->active=0;
     for (int n=0;n<CR_PADS;n++) {
@@ -758,6 +807,7 @@ void cr_sum_strip(CREngine *e,int n,float *left,float *right,int frames) {
     }
     float gain=e->pads[n].level;
     float l=gain*sqrtf(1-clampf(e->pads[n].pan,0,1)), r=gain*sqrtf(1+clampf(e->pads[n].pan,-1,0));
+    collect_peak(e,n,e->bus[n][0],e->bus[n][1],l,r,frames);
     for (int f=0;f<frames;f++) {
         left[f]+=e->bus[n][0][f]*l;
         right[f]+=e->bus[n][1][f]*r;
@@ -771,6 +821,7 @@ void cr_sum_groups(CREngine *e,float *left,float *right,int frames) {
         if(g->wet) process_rack(&g->rack,e->bpm,l,r,frames,false,scope);
         else if(scope) scope_dry(scope,l,r,frames);
         if(!g->audible) continue;
+        collect_peak(e,65+__builtin_ctzll(mask),l,r,g->gain,g->gain,frames);
         for(int i=0;i<frames;i++) {left[i]+=l[i]*g->gain;right[i]+=r[i]*g->gain;}
     }
 }
