@@ -18,19 +18,19 @@ struct DrumPad: View {
         let compact = (rowHeight ?? 100) < 65
         let tint = Paint.pad(number)
         return ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 8)
-                .fill(held ? tint.opacity(0.60) : selected ? tint.opacity(0.13) : filled ? Paint.raised : Paint.panel)
-                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(selected || held ? tint : Paint.line, lineWidth: selected ? 2 : 1) }
+            RoundedRectangle(cornerRadius: 2)
+                .fill(held ? tint : filled ? Paint.raised : Paint.panel)
+                .overlay { RoundedRectangle(cornerRadius: 2).strokeBorder(selected || held ? tint : Paint.line, lineWidth: selected ? 2 : 1) }
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     Text(padName(number)).font(.system(.caption2, design: .monospaced))
                     Spacer()
-                    RoundedRectangle(cornerRadius: 2).fill(filled ? tint : Paint.line).frame(width: 7, height: 7)
+                    Rectangle().fill(filled ? Color(white: 0.55) : Paint.line).frame(width: 5, height: 5)
                 }.foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 Text(title).font(.system(.caption, design: .default, weight: .semibold))
                     .lineLimit(compact ? 1 : 2).minimumScaleFactor(0.78)
-                Capsule().fill(filled ? tint : Paint.line).frame(width: compact ? 24 : 36, height: 3)
+                Rectangle().fill(selected || held ? tint : Paint.line).frame(height: 2)
             }.padding(compact ? 5 : 9).opacity(muted ? 0.5 : 1)
             PadTouch(label: padName(number) + ", " + title + (muted ? ", muted" : ""), press: { held = true; down() }, release: { held = false; up() })
         }
@@ -99,7 +99,7 @@ struct PadInspector: View {
                     }.deskPanel()
                     if hasStrip {
                         VStack(alignment: .leading, spacing: 4) {
-                            DeskCaption("Q-Link · Pad parameters")
+                            DeskCaption("Pad parameters")
                             HStack(spacing: 4) {
                                 DeskDial(label: "Tune", valueText: "\(pad.semitones) st",
                                          value: Binding(get: { Double(pad.semitones + 24) / 48 }, set: { value in
@@ -155,7 +155,7 @@ struct PadInspector: View {
                         }
                         ctx.stroke(grid, with: .color(Paint.line), lineWidth: 1)
                     }
-                    Circle().fill(Paint.amber).frame(width: 12, height: 12)
+                    Circle().fill(Paint.accent).frame(width: 12, height: 12)
                         .position(x: min(w-6, max(6, w*x.wrappedValue)), y: min(h-6, max(6, h*(1-y.wrappedValue))))
                 }.background(Paint.ground).contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 0).onChanged { g in
@@ -185,7 +185,7 @@ struct PadInspector: View {
                         let n = first + i, active = n < count && lane.on(n)
                         Button { studio.toggleStep(n) } label: {
                             RoundedRectangle(cornerRadius: 3)
-                                .fill(active ? Paint.amber : (i/4)%2 == 0 ? Paint.raised : Paint.ground)
+                                .fill(active ? Paint.accent : (i/4)%2 == 0 ? Paint.raised : Paint.ground)
                                 .overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(head == n ? Color.white : Paint.line) }
                                 .frame(maxWidth: .infinity).frame(height: 27)
                         }.buttonStyle(.plain).disabled(n >= count).opacity(n < count ? 1 : 0.25)
@@ -204,8 +204,8 @@ struct DeskDial: View {
     var body: some View {
         VStack(spacing: 2) {
             ZStack {
-                Circle().trim(from: 0, to: 0.75).stroke(Paint.raised, lineWidth: 4)
-                Circle().trim(from: 0, to: 0.75*max(0,min(1,value))).stroke(Paint.amber, lineWidth: 4)
+                Circle().trim(from: 0, to: 0.75).stroke(Paint.line, lineWidth: 2)
+                Circle().trim(from: 0, to: 0.75*max(0,min(1,value))).stroke(Paint.accent, lineWidth: 2)
                 Capsule().fill(.white).frame(width: 2, height: 7).offset(y: -7)
                     .rotationEffect(.degrees(90 + 270*value))
             }.rotationEffect(.degrees(135)).frame(width: 28, height: 28)

@@ -6,6 +6,74 @@ import CoreMIDI
 @testable import LightStudio
 
 @MainActor final class StudioTests: XCTestCase {
+    func testSequencerMapsPatternTimeToRepeatingTracksAndPersistsEdits() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let studio = Studio(folder: root); await studio.open()
+        studio.clock(pattern: 1); studio.setBeats(7); studio.pad = 0
+        studio.setLaneBeats(3); studio.setTrackTiming(interval: 2, gate: 1)
+        studio.clearLane()
+        XCTAssertEqual(studio.session.sequencerStep(pattern: 1, pad: 0, tick: 2), 1)
+        XCTAssertEqual(studio.session.sequencerStep(pattern: 1, pad: 0, tick: 14), 1)
+        XCTAssertEqual(studio.session.sequencerStep(pattern: 1, pad: 0, tick: 26), 1)
+        XCTAssertNil(studio.session.sequencerStep(pattern: 1, pad: 0, tick: 13))
+        for tick in [-1, 28, 128] { XCTAssertNil(studio.session.sequencerStep(pattern: 1, pad: 0, tick: tick)) }
+        XCTAssertNil(studio.session.sequencerStep(pattern: 4, pad: 0, tick: 0))
+        XCTAssertNil(studio.session.sequencerStep(pattern: 1, pad: 64, tick: 0))
+        let step = try XCTUnwrap(studio.session.sequencerStep(pattern: 1, pad: 0, tick: 26))
+        let detail = StepDetail(velocity: 79, chance: 33, repeats: 3)
+        studio.editHit(pattern: 1, pad: 0, step: step, detail: detail)
+        studio.suspend()
+        let restored = Studio(folder: root); await restored.open()
+        let lane = restored.session.patterns[1][0]
+        XCTAssertTrue(lane.on(1)); XCTAssertEqual(lane.details?[1], detail)
+        XCTAssertEqual(lane.interval, 2); XCTAssertEqual(lane.gate, 1); XCTAssertEqual(lane.beats, 3)
+        restored.clock(pattern: 1); restored.pad = 0; restored.toggleStep(1)
+        XCTAssertFalse(restored.session.patterns[1][0].on(1))
+        XCTAssertNil(restored.session.patterns[1][0].details?[1])
+        restored.suspend()
+    }
+
+    func testSequencerLandscapeLayoutsAndCaptureWorkspaces() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let studio = Studio(folder: root); await studio.open()
+        defer { studio.suspend() }
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 932, height: 430))
+        defer { window.isHidden = true }
+        for size in [CGSize(width: 667, height: 375), CGSize(width: 932, height: 430), CGSize(width: 1194, height: 834)] {
+            let host = UIHostingController(rootView: Console(studio: studio, initialPage: .steps).preferredColorScheme(.dark))
+            window.frame = CGRect(origin: .zero, size: size)
+            window.rootViewController = host; window.isHidden = false
+            host.view.frame = window.bounds; window.setNeedsLayout(); window.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 250_000_000)
+            host.view.layoutIfNeeded()
+            let available = host.view.safeAreaLayoutGuide.layoutFrame.width - 12
+            let layout = SequencerLayout(width: available)
+            let gridWidth = available - (layout.inspector ? 256 : 0)
+            let cellWidth = (gridWidth - 12 - layout.labelWidth - layout.gap * CGFloat(layout.columns)) / CGFloat(layout.columns)
+            XCTAssertGreaterThanOrEqual(cellWidth, 44)
+            XCTAssertEqual(layout.columns, size.width < 1000 ? 8 : 16)
+            let renderer = UIGraphicsImageRenderer(bounds: host.view.bounds)
+            let snapshot = renderer.image { _ in host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) }
+            let attachment = XCTAttachment(image: snapshot)
+            attachment.name = "Sequencer-\(Int(size.width))x\(Int(size.height))"
+            attachment.lifetime = .keepAlways; add(attachment)
+        }
+        for page in [Page.pads, .chop, .mixer, .fx] {
+            let host = UIHostingController(rootView: Console(studio: studio, initialPage: page).preferredColorScheme(.dark))
+            window.frame = CGRect(x: 0, y: 0, width: 932, height: 430)
+            window.rootViewController = host; window.isHidden = false
+            host.view.frame = window.bounds; window.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 250_000_000)
+            host.view.layoutIfNeeded()
+            let renderer = UIGraphicsImageRenderer(bounds: host.view.bounds)
+            let attachment = XCTAttachment(image: renderer.image { _ in host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) })
+            attachment.name = page.rawValue + "-932x430"
+            attachment.lifetime = .keepAlways; add(attachment)
+        }
+    }
+
     func testLandscapeKeepsAllPadTouchTargetsInOneHalf() async throws {
         let studio = Studio()
         let host = UIHostingController(rootView: Console(studio:studio))
