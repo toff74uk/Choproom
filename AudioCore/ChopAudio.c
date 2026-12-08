@@ -19,42 +19,7 @@ typedef struct {
     uint16_t pages[8];
     Kind kind; int index, bank; double a, b; CRPad pad; CRMix mix;
 } Command;
-typedef struct { double b0,b1,b2,a1,a2; } Bell;
-static Bell bell(int band,double gain) {
-    double w=2*3.141592653589793*(100*(1<<(2*band)))/CR_RATE;
-    double alpha=sin(w)/(2*.8), a=pow(10,gain/40), norm=1+alpha/a;
-    return (Bell){(1+alpha*a)/norm,-2*cos(w)/norm,(1-alpha*a)/norm,
-                  -2*cos(w)/norm,(1-alpha/a)/norm};
-}
-static double eq_setting(CRMix m,int i) {
-    if(i<4) return m.eq[i];
-    return i==4 ? m.highPass : m.lowPass;
-}
-static Bell eq_coefficients(int i,double value) {
-    if(i<4) return bell(i,value);
-    double hz=fmax(20,fmin(20000,value));
-    double w=2*3.141592653589793*hz/CR_RATE, cosine=cos(w);
-    double alpha=sin(w)/sqrt(2.0), norm=1+alpha;
-    bool high=i==4;
-    double b0=(1+(high ? cosine : -cosine))/(2*norm);
-    return (Bell){b0,(high ? -2 : 2)*b0,b0,-2*cosine/norm,(1-alpha)/norm};
-}
-double cr_response(CRMix m,bool graphic,double hz) {
-    double w=2*3.141592653589793*hz/CR_RATE;
-    if (!graphic) {
-        if(m.cutoff>=17999 && m.resonance==0) return 0;
-        double r=tan(w/2)/tan(3.141592653589793*m.cutoff/CR_RATE);
-        return -20*log10(hypot(1-r*r,r/(.707+4*m.resonance)));
-    }
-    double db=0;
-    for(int i=0;i<6;i++) if(eq_setting(m,i)) {
-        Bell b=eq_coefficients(i,eq_setting(m,i));
-        double num=hypot(b.b0+b.b1*cos(w)+b.b2*cos(2*w),b.b1*sin(w)+b.b2*sin(2*w));
-        double den=hypot(1+b.a1*cos(w)+b.a2*cos(2*w),b.a1*sin(w)+b.a2*sin(2*w));
-        db+=20*log10(num/den);
-    }
-    return db;
-}
+#include "Equalizer.inc"
 static float clampf(float x, float lo, float hi) { return fminf(hi, fmaxf(lo, x)); }
 static float compression_db(CRCompressor c,float db) {
     float over=db-clampf(c.threshold,-60,0), knee=clampf(c.kneeDB,0,24);
@@ -85,8 +50,7 @@ float cr_transfer(CRMix m,int stage,float x) {
     return m.crush>0 ? roundf(x*levels)/levels : x;
 }
 typedef struct {
-    Bell bells[6];
-    double z[6][2][2];
+    EQState eq;
     CRMix mix;
     float filterG, filterK, filterA, s1[2], s2[2], detector, driveGain, driveNorm;
     float echo[2][ECHO], comb[2][4][COMB], diffuser[2][2][DIFF];
@@ -146,11 +110,7 @@ struct CREngine {
 };
 
 static void apply_mix(RackDSP *e, CRMix fx) {
-    for(int i=0;i<6;i++) if(eq_setting(e->mix,i)!=eq_setting(fx,i)) {
-        double value=eq_setting(fx,i);
-        if(value) e->bells[i]=eq_coefficients(i,value);
-        if(!value) memset(e->z[i],0,sizeof(e->z[i]));
-    }
+    eq_update(&e->eq, &e->mix, &fx);
     e->mix = fx;
     e->filterG = tanf(3.14159265f * clampf(fx.cutoff, 40, 18000) / CR_RATE);
     e->filterK = 1.f / (.707f + 4.f * clampf(fx.resonance, 0, 1));
@@ -307,6 +267,29 @@ int cr_scope_read(const CREngine *e,int target,int stage,CRWaveBin *bins,int cap
     }
     return atomic_load(&s->active)==target ? (int)(end-start) : 0;
 }
+bool cr_spectrum_read(CREngine *e,int target,int stage,CRSpectrumBin *bins,int count) {
+    if(!e || !bins || count<2 || count>2048 || target<0 || stage<0 || stage>7) return false;
+    EffectScope *scope=&e->scope;
+    unsigned epoch=atomic_load(&scope->epoch);
+    if(atomic_load(&scope->active)!=target) return false;
+    int index=stage==7 ? 8 : stage;
+    SpectrumTap *pre=&scope->taps[index].spectrum,*post=&scope->taps[index+1].spectrum;
+    uint64_t serial=atomic_load(&post->published);
+    if((serial>>32)!=epoch) return false;
+    SpectrumWindow *before=spectrum_acquire(pre,serial);
+    if(!before) return false;
+    SpectrumWindow *after=spectrum_acquire(post,serial);
+    if(!after) { atomic_store(&before->state,FFT_FREE); return false; }
+    float a[FFT_SIZE/2+1],b[FFT_SIZE/2+1];
+    spectrum_power(before,a);spectrum_power(after,b);
+    atomic_store(&before->state,FFT_FREE);atomic_store(&after->state,FFT_FREE);
+    double ratio=pow(1000.,1./(count-1)),half=sqrt(ratio),centre=20.*FFT_SIZE/CR_RATE;
+    for(int i=0;i<count;i++,centre*=ratio) {
+        double lo=fmax(1,centre/half), hi=fmin(FFT_SIZE/2,centre*half);
+        bins[i]=(CRSpectrumBin){spectrum_level(a,centre,lo,hi),spectrum_level(b,centre,lo,hi)};
+    }
+    return atomic_load(&scope->epoch)==epoch && atomic_load(&scope->active)==target;
+}
 bool cr_limiter(CREngine *e,bool on,float drive,float ceiling,float release) {
     return send(e,(Command){.kind=LIMITER,.bank=on,.a=drive,.b=ceiling,.points={release}});
 }
@@ -449,7 +432,7 @@ static double step_length(const CREngine *e) {
 }
 static bool has_fx(CRMix m) {
     return m.cutoff<17999 || m.resonance || m.drive || m.crush || m.delay || m.reverb ||
-           m.compression || m.eq[0] || m.eq[1] || m.eq[2] || m.eq[3] || m.highPass || m.lowPass;
+           m.compression || eq_active(&m);
 }
 static void set_rack(CREngine *e,int n,CRMix m) {
     if(n==64) {apply_mix(&e->master,m);return;}
@@ -828,10 +811,7 @@ static void process_rack(RackDSP *e,double bpm,float *left,float *right,int fram
             e->s1[ch]=e->filterG*hp+band; e->s2[ch]=e->filterG*band+low;
             if (e->mix.cutoff<17999 || e->mix.resonance>0) x=low;
             if(scope) taps[4][ch]=x;
-            for(int i=0;i<6;i++) if(eq_setting(e->mix,i)) {
-                Bell b=e->bells[i]; double *z=e->z[i][ch], y=b.b0*x+z[0];
-                z[0]=b.b1*x-b.a1*y+z[1]; z[1]=b.b2*x-b.a2*y; x=(float)y;
-            }
+            x=eq_process(&e->eq,ch,x);
             if(scope) taps[5][ch]=x;
             float wet=e->echo[ch][read]; e->echo[ch][e->echoPos]=x*e->mix.delay+wet*.38f;
             x+=wet;

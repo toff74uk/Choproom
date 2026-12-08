@@ -75,6 +75,53 @@ struct ReverbSettings: Codable, Equatable {
     var native: CRReverb { CRReverb(enabled: true, decay: Float(decay), preDelayMS: Float(preDelay), size: Float(size), damping: Float(damping), lowCut: Float(lowCut), width: Float(width)) }
     var valid: Bool { (0.2...12).contains(decay) && (0...200).contains(preDelay) && (0.5...1.4).contains(size) && (500...18000).contains(damping) && (20...1000).contains(lowCut) && (0...1).contains(width) }
 }
+enum EQShape: Int, Codable, CaseIterable {
+    case bell, lowShelf, highShelf, notch
+    var title: String { ["Bell", "Low shelf", "High shelf", "Notch"][rawValue] }
+}
+
+struct EQBand: Codable, Equatable {
+    var hz: Double
+    var q = 0.8
+    var shape = EQShape.bell
+    var bypass = false
+    var valid: Bool { (20...20000).contains(hz) && (0.1...18).contains(q) }
+    var native: CREQBand { CREQBand(hz: Float(hz), q: Float(q), shape: Int32(shape.rawValue), bypass: bypass) }
+}
+
+struct EQSettings: Codable {
+    static let slopes = [6, 12, 18, 24, 30, 36, 48, 72, 96]
+    var bands = [100.0, 400, 1600, 6400].map { EQBand(hz: $0) }
+    var highPassSlope = 12, lowPassSlope = 12
+    var trim = 0.0, bypass = false
+    var valid: Bool {
+        bands.count == 4 && bands.allSatisfy(\.valid) && Self.slopes.contains(highPassSlope)
+            && Self.slopes.contains(lowPassSlope) && (-12...12).contains(trim)
+    }
+    var native: CREQOptions {
+        CREQOptions(bands: (bands[0].native, bands[1].native, bands[2].native, bands[3].native),
+                    highPassSlope: Int32(highPassSlope), lowPassSlope: Int32(lowPassSlope), trimDB: Float(trim), bypass: bypass)
+    }
+}
+
+// A comparison slot contains only EQ parameters so switching A/B cannot alter the rest of the chain.
+struct EQSnapshot: Codable {
+    var detail: EQSettings?, gains: [Double]?
+    var highHz: Double?, lowHz: Double?, highOn: Bool?, lowOn: Bool?
+    init(_ rack: Rack) {
+        detail = rack.eqSettings; gains = rack.bands
+        highHz = rack.highPassHz; lowHz = rack.lowPassHz; highOn = rack.highPassOn; lowOn = rack.lowPassOn
+    }
+    func apply(to rack: inout Rack) {
+        rack.eqSettings = detail; rack.bands = gains
+        rack.highPassHz = highHz; rack.lowPassHz = lowHz; rack.highPassOn = highOn; rack.lowPassOn = lowOn
+    }
+    var valid: Bool {
+        (detail?.valid ?? true) && (gains ?? []).allSatisfy { (-24...24).contains($0) }
+            && [highHz, lowHz].compactMap { $0 }.allSatisfy { (20...20000).contains($0) }
+    }
+}
+
 struct Rack: Codable {
     // Nil retains the original DSP and sound of saved projects.
     var compressor: CompressorSettings?
@@ -90,14 +137,25 @@ struct Rack: Codable {
     var reverb = 0.0
     var highPassHz:Double?, lowPassHz:Double?
     var highPassOn:Bool?, lowPassOn:Bool?
+    var eqSettings: EQSettings?
+    var eqAlternate: EQSnapshot?
+    var eqSlotB: Bool?
     var bands: [Double]?
+    var equalizer: EQSettings { eqSettings ?? EQSettings() }
+    mutating func compareEQ() {
+        let current = EQSnapshot(self)
+        let alternate = eqAlternate
+        alternate?.apply(to: &self)
+        eqAlternate = current; eqSlotB = !(eqSlotB ?? false)
+    }
     func band(_ i:Int) -> Double { bands?.indices.contains(i) == true ? bands![i] : 0 }
     var native: CRMix {
         CRMix(cutoff: Float(cutoff), resonance: Float(resonance), drive: Float(drive), crush: Float(crush),
               compression: Float(compression), delay: Float(delay), reverb: Float(reverb), eq:(Float(band(0)),Float(band(1)),Float(band(2)),Float(band(3))),
               highPass:highPassOn == true ? Float(highPassHz ?? 80) : 0,
               lowPass:lowPassOn == true ? Float(lowPassHz ?? 12000) : 0,
-              compressor: compressor?.native ?? CRCompressor(), crusher: crusher?.native ?? CRCrusher(), room: room?.native ?? CRReverb())
+              compressor: compressor?.native ?? CRCompressor(), crusher: crusher?.native ?? CRCrusher(), room: room?.native ?? CRReverb(),
+              equalizer: eqSettings?.native ?? CREQOptions())
     }
 }
 
@@ -195,7 +253,8 @@ struct Session: Codable {
 
     func validated() throws -> Self {
         let racks: [Rack] = [rack] + pads.compactMap(\.fx) + (groups ?? []).compactMap(\.fx)
-        guard racks.allSatisfy({ ($0.compressor?.valid ?? true) && ($0.crusher?.valid ?? true) && ($0.room?.valid ?? true) })
+        guard racks.allSatisfy({ ($0.compressor?.valid ?? true) && ($0.crusher?.valid ?? true) && ($0.room?.valid ?? true)
+            && EQSnapshot($0).valid && ($0.eqAlternate?.valid ?? true) })
         else { throw StudioError("An effect contains an invalid parameter value.") }
         let mixerGroups=groups ?? []
         guard mixerGroups.count<=64, Set(mixerGroups.map(\.id)).count==mixerGroups.count else {throw StudioError("Invalid mixer bus list.")}
@@ -236,7 +295,7 @@ struct StudioError: LocalizedError {
 enum AutoControl: Int, Codable, CaseIterable {
     case volume, pan, cutoff, resonance, compression, drive, crush, delay, reverb, low, lowMid, highMid, high, eqHighPass, eqLowPass
     var title: String {
-        ["Volume","Pan","Cutoff","Resonance","Compression","Saturation","Bitcrusher","Delay","Reverb","EQ 100 Hz","EQ 400 Hz","EQ 1.6 kHz","EQ 6.4 kHz","EQ high-pass","EQ low-pass"][rawValue]
+        ["Volume","Pan","Cutoff","Resonance","Compression","Saturation","Bitcrusher","Delay","Reverb","EQ band 1","EQ band 2","EQ band 3","EQ band 4","EQ high-pass","EQ low-pass"][rawValue]
     }
     var range: ClosedRange<Double> {
         switch self {

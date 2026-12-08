@@ -615,13 +615,14 @@ struct PadSettings: View {
 enum RackEffect: String, CaseIterable {
     case compression = "Compressor", drive = "Saturation", crush = "Bitcrusher"
     case graphic = "Graphic EQ", cutoff = "Low-pass filter", delay = "Tempo delay", reverb = "Room reverb"
+    var title: String { self == .graphic ? "Parametric EQ" : rawValue }
     var scopeStage:Int {
         switch self {case .compression:return 0;case .drive:return 1;case .crush:return 2
         case .cutoff:return 3;case .graphic:return 4;case .delay:return 5;case .reverb:return 6}
     }
     var key: WritableKeyPath<Rack,Double> {
         switch self {
-        case .graphic: return \.cutoff // Graphic EQ uses its four band gains.
+        case .graphic: return \.cutoff // EQ band gain automation keeps the original slot numbers.
         case .compression: return \.compression
         case .drive: return \.drive
         case .crush: return \.crush
@@ -645,6 +646,7 @@ struct EffectsView: View {
     @State private var selectedEffect = RackEffect.graphic
     @State private var showLimiter = false
     @State private var showResponse = false
+    @State private var eqNode = EQNode.one
     @State private var scopeOwner = UUID()
     init(studio: Studio, pad: Int? = nil, busID: UUID? = nil, masteringDesk: Bool = false, initialEffect: RackEffect = .graphic, initialLimiter: Bool = false) {
         self.studio = studio; self.pad = pad; self.busID = busID; self.masteringDesk = masteringDesk
@@ -672,7 +674,10 @@ struct EffectsView: View {
     private func enable(_ effect: RackEffect, _ on: Bool) {
         var next = rack
         next.enabledEffects = RackEffect.allCases.filter { $0 == effect ? on : $0.active(rack) }.map(\.rawValue)
-        if effect == .graphic { next.bands = Array(repeating:0,count:4);next.highPassOn=false;next.lowPassOn=false } else if effect == .cutoff {
+        if effect == .graphic {
+            next.bands = nil; next.highPassOn = false; next.lowPassOn = false
+            next.eqSettings = nil; next.eqAlternate = nil; next.eqSlotB = nil
+        } else if effect == .cutoff {
             next.cutoff = on ? 8000 : 18000; next.resonance = 0
         } else { next[keyPath:effect.key] = on ? 0.25 : 0 }
         if on {
@@ -716,7 +721,7 @@ struct EffectsView: View {
     private var addMenu: some View {
         Menu {
             ForEach(RackEffect.allCases.filter { !$0.active(rack) }, id: \.self) { effect in
-                Button(effect.rawValue) {
+                Button(effect.title) {
                     enable(effect, true)
                     selectedEffect = effect
                     showLimiter = false
@@ -734,18 +739,15 @@ struct EffectsView: View {
                      bpm: studio.session.tempo, height: height)
         }.frame(maxWidth: .infinity)
     }
-    private func bandGain(_ i: Int) -> Binding<Double> {
-        Binding(get: { rack.band(i) }, set: { gain in
-            var next = rack
-            if !RackEffect.graphic.active(next) {
-                next.enabledEffects = RackEffect.allCases.filter { $0 == .graphic || $0.active(rack) }.map(\.rawValue)
-            }
-            var bands = (0..<4).map { next.band($0) }
-            bands[i] = gain
-            next.bands = bands
-            setRack(next)
-        })
+    private func setEQ(_ edited: Rack) {
+        var next = edited
+        next.enabledEffects = RackEffect.allCases.filter { $0 == .graphic || $0.active(rack) }.map(\.rawValue)
+        setRack(next)
     }
+    private func moveEQ(_ node: EQNode, _ hz: Double, _ gain: Double?) {
+        var next = rack; node.move(hz: hz, gain: gain, in: &next); setEQ(next)
+    }
+    private var eqInspector: some View { EQInspector(rack: rack, node: $eqNode, update: setEQ) }
     private var compressor: CompressorSettings {
         rack.compressor ?? CompressorSettings(threshold: -6 - 24*rack.compression,
             ratio: 1 / (1 - 0.75*rack.compression), attack: 4.52, release: 64.8, knee: 0, makeup: 0)
@@ -793,11 +795,7 @@ struct EffectsView: View {
     }
     @ViewBuilder private func controls(_ effect: RackEffect) -> some View {
         if effect == .graphic {
-            ForEach(0..<4, id: \.self) { i in
-                knob(["100 Hz", "400 Hz", "1.6 kHz", "6.4 kHz"][i], bandGain(i), -12...12, "%+.1f dB")
-            }
-            cutFilter("High-pass", frequency: \.highPassHz, enabled: \.highPassOn, initial: 80)
-            cutFilter("Low-pass", frequency: \.lowPassHz, enabled: \.lowPassOn, initial: 12000)
+            eqInspector
         } else if effect == .compression {
             knob("Threshold", compressorBinding(\.threshold), -60...0, "%.1f dB")
             knob("Ratio", compressorBinding(\.ratio), 1...20, "%.1f:1", log: true)
@@ -833,16 +831,23 @@ struct EffectsView: View {
     }
     private func effectTitle(_ effect: RackEffect) -> some View {
         HStack {
-            Text(effect.rawValue).font(.system(size: 13, weight: .semibold))
+            Text(effect.title).font(.system(size: 13, weight: .semibold))
             Spacer(minLength: 4)
-            if effect == .graphic || effect == .cutoff || effect == .drive || effect == .crush {
+            if effect == .graphic {
+                Button(rack.eqSlotB == true ? "B ⇄ A" : "A ⇄ B") { var next = rack; next.compareEQ(); setEQ(next) }
+                    .accessibilityLabel("Compare EQ settings, slot " + (rack.eqSlotB == true ? "B" : "A"))
+                Button(rack.equalizer.bypass ? "Enable EQ" : "Bypass") {
+                    var next = rack, settings = rack.equalizer; settings.bypass.toggle()
+                    next.eqSettings = settings; setEQ(next)
+                }
+            } else if !masteringDesk && (effect == .drive || effect == .crush) {
                 Button(showResponse ? "LIVE" : "CURVE") { showResponse.toggle() }
                     .font(.system(size: 10, weight: .medium)).frame(minHeight: 28)
                     .accessibilityLabel(showResponse ? "Show live before and after waveforms" : "Show response curve")
             }
             if effect.active(rack) {
                 Button { enable(effect, false) } label: { Image(systemName: "minus.circle").frame(width: 28, height: 28) }
-                    .accessibilityLabel("Remove " + effect.rawValue)
+                    .accessibilityLabel("Remove " + effect.title)
             } else {
                 Button("Add") { enable(effect, true) }.font(.caption).frame(minHeight: 28)
             }
@@ -850,7 +855,13 @@ struct EffectsView: View {
     }
     private func effectDisplay(_ effect: RackEffect, height: CGFloat) -> some View {
         Group {
-            if effect == .compression {
+            if masteringDesk || effect == .graphic || effect == .cutoff {
+                TimelineView(.animation(minimumInterval: 0.08, paused: !studio.playing || studio.session.automation?.isEmpty != false)) { _ in
+                    MasteringSpectrum(studio: studio, target: scopeTarget, stage: effect.scopeStage,
+                                      rack: busID != nil ? rack : studio.displayRack(rack, target: pad ?? 64),
+                                      node: $eqNode, move: moveEQ)
+                }
+            } else if effect == .compression {
                 GeometryReader { geo in
                     HStack(spacing: 6) {
                         EffectWaveforms(studio: studio, target: scopeTarget, stage: effect.scopeStage, height: height, compact: true)
@@ -871,9 +882,11 @@ struct EffectsView: View {
         VStack(alignment: .leading, spacing: 6) {
             effectTitle(effect)
             effectDisplay(effect, height: 130)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 70), spacing: 4)], spacing: 5) {
-                controls(effect)
-            }.disabled(!effect.active(rack) && effect != .graphic)
+            if effect == .graphic { eqInspector } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 70), spacing: 4)], spacing: 5) {
+                    controls(effect)
+                }.disabled(!effect.active(rack))
+            }
         }.deskPanel(8)
     }
     private var masterWorkspace: some View {
@@ -889,11 +902,13 @@ struct EffectsView: View {
                         }
                     } else {
                         effectTitle(selectedEffect)
-                        effectDisplay(selectedEffect, height: geo.size.height < 300 ? 90 : min(260, geo.size.height * 0.44))
+                        effectDisplay(selectedEffect, height: min(290, max(96, geo.size.height * 0.49)))
                         ScrollView {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 66), spacing: 4)], spacing: 4) {
-                                controls(selectedEffect)
-                            }.disabled(!selectedEffect.active(rack) && selectedEffect != .graphic)
+                            if selectedEffect == .graphic { eqInspector } else {
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 66), spacing: 4)], spacing: 4) {
+                                    controls(selectedEffect)
+                                }.disabled(!selectedEffect.active(rack))
+                            }
                         }
                     }
                 }.padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(Paint.panel)
@@ -906,7 +921,7 @@ struct EffectsView: View {
             DeskCaption("Master chain")
             ForEach(RackEffect.allCases.filter { $0.active(rack) || $0 == .graphic || $0 == selectedEffect }, id: \.self) { effect in
                 Button { selectedEffect = effect; showLimiter = false } label: {
-                    chainLabel(effect == .reverb ? "Reverb" : effect.rawValue, enabled: effect.active(rack), selected: !showLimiter && selectedEffect == effect)
+                    chainLabel(effect == .reverb ? "Reverb" : effect.title, enabled: effect.active(rack), selected: !showLimiter && selectedEffect == effect)
                 }.buttonStyle(.plain)
             }
             Button { showLimiter = true } label: {
@@ -960,28 +975,9 @@ struct EffectsView: View {
             Text(reading <= -199 ? "—" : String(format: "%.1f %@", reading, unit)).font(.caption.monospacedDigit())
         }
     }
-    private func cutFilter(_ title: String, frequency: WritableKeyPath<Rack, Double?>,
-                           enabled: WritableKeyPath<Rack, Bool?>, initial: Double) -> some View {
-        VStack(spacing: 0) {
-            knob(title, Binding(get: { rack[keyPath:frequency] ?? initial }, set: { value in
-                var next = rack; next[keyPath:frequency] = value; next[keyPath:enabled] = true
-                next.enabledEffects = RackEffect.allCases.filter { $0 == .graphic || $0.active(rack) }.map(\.rawValue)
-                setRack(next)
-            }), 20...20000, "%.0f Hz", log: true)
-            Button(rack[keyPath:enabled] == true ? "ON" : "OFF") {
-                var next = rack; next[keyPath:enabled] = next[keyPath:enabled] != true
-                if next[keyPath:enabled] == true {
-                    next.enabledEffects = RackEffect.allCases.filter { $0 == .graphic || $0.active(rack) }.map(\.rawValue)
-                }
-                setRack(next)
-            }.font(.system(size: 9, weight: .medium)).frame(height: 20)
-                .accessibilityLabel(title + " enabled")
-        }
-    }
-
 }
 
-private struct CompressorCurve: View {
+struct CompressorCurve: View {
     let rack: Rack
     private var settings: CompressorSettings {
         rack.compressor ?? CompressorSettings(threshold: -6 - 24*rack.compression,
@@ -1773,7 +1769,12 @@ private struct LimiterPanel: View {
                 Button { studio.setLimiter(nil) } label: { Image(systemName: "minus.circle").frame(width: 28, height: 28) }
                     .accessibilityLabel("Remove master limiter")
             }
-            EffectWaveforms(studio: studio, target: 64, stage: 7, height: displayHeight)
+            if compact {
+                MasteringSpectrum(studio: studio, target: 64, stage: 7, rack: studio.session.rack, node: .constant(.one))
+                    .frame(height: displayHeight)
+            } else {
+                EffectWaveforms(studio: studio, target: 64, stage: 7, height: displayHeight)
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 4) {

@@ -33,6 +33,29 @@ import CoreMIDI
         XCTAssertThrowsError(try invalid.validated())
     }
 
+    func testParametricEQRecallComparisonAndLegacyDefaults() throws {
+        var session = Session()
+        var rack = Rack(), settings = EQSettings()
+        settings.bands[1] = EQBand(hz: 312, q: 2.2, shape: .lowShelf)
+        settings.highPassSlope = 48; settings.lowPassSlope = 18; settings.trim = -1.5
+        rack.highPassOn = true; rack.lowPassOn = true; rack.bands = [0, 4, 0, 0]
+        rack.eqSettings = settings; rack.compareEQ()
+        settings.bypass = true; rack.eqSettings = settings
+        rack.compression = 0.4; session.rack = rack
+        let data = try JSONEncoder().encode(session)
+        var recalled = try JSONDecoder().decode(Session.self, from: data).validated().rack
+        XCTAssertTrue(recalled.native.equalizer.bypass)
+        recalled.compareEQ()
+        XCTAssertFalse(recalled.native.equalizer.bypass)
+        XCTAssertEqual(recalled.native.equalizer.bands.1.hz, 312)
+        XCTAssertEqual(recalled.native.equalizer.highPassSlope, 48)
+        XCTAssertEqual(recalled.native.equalizer.lowPassSlope, 18)
+        XCTAssertEqual(recalled.compression, 0.4)
+        XCTAssertEqual(Rack().equalizer.highPassSlope, 12)
+        session.rack.eqSettings?.bands = []
+        XCTAssertThrowsError(try session.validated())
+    }
+
     func testMasteringControlsAndLiveWaveformCaptures() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -42,7 +65,10 @@ import CoreMIDI
         rack.compressor = CompressorSettings(); rack.compression = 1
         rack.crusher = CrusherSettings(); rack.crush = 0.4
         rack.room = ReverbSettings(); rack.reverb = 0.15
-        rack.bands = [3, -2, 1, 2]
+        rack.bands = [3, -3, 1, 2]
+        var eq = EQSettings(); eq.highPassSlope = 24; eq.lowPassSlope = 48
+        rack.eqSettings = eq; rack.highPassOn = true; rack.highPassHz = 38
+        rack.lowPassOn = true; rack.lowPassHz = 15800
         rack.enabledEffects = [RackEffect.graphic.rawValue, RackEffect.compression.rawValue, RackEffect.crush.rawValue, RackEffect.reverb.rawValue]
         studio.setMasterRack(rack); studio.setLimiter(MasterLimit())
         studio.transport()
@@ -58,6 +84,8 @@ import CoreMIDI
                 host.view.layoutIfNeeded()
                 var bins = Array(repeating: CRWaveBin(), count: 192)
                 XCTAssertGreaterThan(cr_scope_read(studio.sound.core, 64, Int32(index == 4 ? 7 : effect.scopeStage), &bins, 192), 0, "Live display must survive an effect view change")
+                var spectrum = Array(repeating: CRSpectrumBin(), count: 240)
+                XCTAssertTrue(cr_spectrum_read(studio.sound.core, 64, Int32(index == 4 ? 7 : effect.scopeStage), &spectrum, 240))
                 let renderer = UIGraphicsImageRenderer(bounds: host.view.bounds)
                 let image = renderer.image { _ in host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) }
                 let attachment = XCTAttachment(image: image)

@@ -31,15 +31,29 @@ typedef struct {
     float decay, preDelayMS, size, damping, lowCut, width;
 } CRReverb;
 typedef struct {
+    float hz, q; // Zero selects the legacy centre frequency and Q.
+    int32_t shape; // 0 bell, 1 low shelf, 2 high shelf, 3 notch
+    bool bypass;
+} CREQBand;
+typedef struct {
+    CREQBand bands[4];
+    int32_t highPassSlope, lowPassSlope; // dB/octave; zero selects 12.
+    float trimDB;
+    bool bypass;
+} CREQOptions;
+typedef struct {
     float cutoff, resonance, drive, crush, compression, delay, reverb;
     float eq[4],highPass,lowPass; // zero bypasses an EQ cut filter
     CRCompressor compressor;
     CRCrusher crusher;
     CRReverb room;
+    CREQOptions equalizer;
 } CRMix;
 
 // Frequency magnitude in dB, or steady-state output amplitude for a transfer plot.
 double cr_response(CRMix mix, bool graphic, double hz);
+// Both curves and spectra use evenly spaced log-frequency points from 20 Hz to 20 kHz.
+void cr_response_curve(CRMix mix, bool graphic, float *db, int count);
 float cr_transfer(CRMix mix, int stage, float input);
 void cr_room_envelope(float *bins,int count);
 CREngine *cr_create(void);
@@ -69,6 +83,9 @@ bool cr_output_level(CREngine *e,float level);
 void cr_scope_select(CREngine *e,int target);
 typedef struct { float inLow,inHigh,outLow,outHigh; } CRWaveBin;
 int cr_scope_read(const CREngine *e,int target,int stage,CRWaveBin *bins,int capacity);
+typedef struct { float before, after; } CRSpectrumBin;
+// Reads one completed stereo Hann window, analyzed on the caller's thread in peak dBFS.
+bool cr_spectrum_read(CREngine *e, int target, int stage, CRSpectrumBin *bins, int count);
 bool cr_limiter(CREngine *e,bool enabled,float driveDB,float ceilingDB,float releaseMS);
 bool cr_reset_meter(CREngine *e);
 typedef struct { float momentary,integrated,truePeak,reduction; } CRLevels;
