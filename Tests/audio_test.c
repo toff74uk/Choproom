@@ -79,7 +79,99 @@ static void advanced_effect_tests(void) {
     puts("Advanced FX passed: compression timing/knee/makeup/linking, crusher rate/depth/filter, reverb delay/decay/size/width/damping, dry bypass.");
 }
 
+static void mastering_eq_tests(void) {
+    CREngine *e=cr_create(); assert(e);
+    cr_scope_select(e,64);
+    int slopes[]={6,12,18,24,30,36,48,72,96};
+    const double pi=3.141592653589793;
+    for(int cut=0;cut<2;cut++) for(int i=0;i<9;i++) {
+        CRMix m={.cutoff=18000};
+        if(cut) {m.lowPass=1000;m.equalizer.lowPassSlope=slopes[i];}
+        else {m.highPass=1000;m.equalizer.highPassSlope=slopes[i];}
+        assert(fabs(cr_response(m,true,1000)+3.0103)<.001);
+        // Compare the measured audio against the Butterworth target independently of the graph.
+        double hz=cut ? 2000 : 500, ratio=tan(pi*hz/CR_RATE)/tan(pi*1000/CR_RATE);
+        if(!cut) ratio=1/ratio;
+        double expected=-10*log10(1+pow(ratio,slopes[i]/3.0));
+        assert(fabs(cr_response(m,true,hz)-expected)<.01);
+        cr_mix(e,m);
+        double dry=0,wet=0;
+        for(int block=0;block<10;block++) {
+            cr_begin_block(e,left,right,1024);
+            for(int j=0;j<1024;j++) {
+                float x=.25f*(float)sin(2*pi*hz*(block*1024+j)/CR_RATE);
+                left[j]=x;right[j]=-x;
+                if(block>=4) dry+=x*x;
+            }
+            cr_process_master(e,left,right,1024);
+            if(block>=4) wet+=energy(left,0,1024);
+        }
+        assert(fabs(10*log10(wet/dry)-expected)<.05);
+    }
+    for(int shape=0;shape<4;shape++) {
+        CRMix m={.cutoff=18000,.eq={6}};
+        m.equalizer.bands[0]=(CREQBand){.hz=2500,.q=1.4f,.shape=shape};
+        double gain=cr_response(m,true,2500);
+        if(shape==0) assert(fabs(gain-6)<.001);
+        if(shape==1 || shape==2) {
+            assert(fabs(gain-3)<.001);
+            assert(fabs(cr_response(m,true,shape==1 ? 20 : 20000)-6)<.02);
+        }
+        if(shape==3) {m.eq[0]=0;assert(cr_response(m,true,2500)<-160);}
+        cr_mix(e,m);
+        double dry=0,wet=0;
+        for(int block=0;block<12;block++) {
+            cr_begin_block(e,left,right,1024);
+            for(int j=0;j<1024;j++) {
+                float x=.1f*(float)sin(2*pi*1800*(block*1024+j)/CR_RATE);
+                left[j]=x;right[j]=0;
+                if(block>=4) dry+=x*x;
+            }
+            cr_process_master(e,left,right,1024);
+            if(block>=4) wet+=energy(left,0,1024);
+        }
+        assert(fabs(10*log10(wet/dry)-cr_response(m,true,1800))<.02);
+        m.equalizer.bands[0].bypass=true; m.equalizer.trimDB=-2;
+        assert(fabs(cr_response(m,true,2500)+2)<.001);
+        m.equalizer.bypass=true;assert(cr_response(m,true,2500)==0);
+    }
+
+    enum {COLUMNS=240};
+    CRSpectrumBin bins[COLUMNS];
+    // Bin-centred, opposite-polarity stereo signal must survive stereo analysis.
+    double hz=96.*CR_RATE/4096;
+    CRMix m={.cutoff=18000,.lowPass=500};
+    m.equalizer.lowPassSlope=24;
+    cr_mix(e,m);
+    for(int block=0;block<16;block++) {
+        cr_begin_block(e,left,right,1024);
+        for(int j=0;j<1024;j++) {
+            float x=.5f*(float)sin(2*pi*hz*(block*1024+j)/CR_RATE);
+            left[j]=x;right[j]=-x;
+        }
+        cr_process_master(e,left,right,1024);
+    }
+    assert(cr_spectrum_read(e,64,4,bins,COLUMNS));
+    int peak=0;
+    for(int k=1;k<COLUMNS;k++) if(bins[k].before>bins[peak].before) peak=k;
+    assert(fabs(20*pow(1000.,(double)peak/(COLUMNS-1))/hz-1)<.025);
+    assert(fabs(bins[peak].before+6.0206)<.02);
+    assert(fabs(bins[peak].after-bins[peak].before-cr_response(m,true,hz))<.02);
+    assert(cr_spectrum_read(e,64,3,bins,COLUMNS));
+    assert(fabs(bins[peak].after-bins[peak].before)<.001);
+    assert(!cr_spectrum_read(e,63,4,bins,COLUMNS));
+    cr_scope_select(e,3);cr_render(e,left,right,1024);
+    assert(!cr_spectrum_read(e,3,4,bins,COLUMNS));
+    assert(!cr_spectrum_read(e,64,4,bins,COLUMNS));
+    cr_render(e,left,right,4096);
+    assert(cr_spectrum_read(e,3,4,bins,COLUMNS));
+    for(int k=0;k<COLUMNS;k++) assert(bins[k].before<=-119.9f && bins[k].after<=-119.9f);
+    cr_destroy(e);
+    puts("Mastering EQ passed: all cut slopes, shelves, notch, trim, bypass and measured stereo pre/post spectra.");
+}
+
 int main(void) {
+    mastering_eq_tests();
     advanced_effect_tests();
     CREngine *e=cr_create(); assert(e);
     for(int i=0;i<N;i++) { src[i*2]=.52f; src[i*2+1]=.24f; }
