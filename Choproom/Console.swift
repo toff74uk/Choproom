@@ -74,6 +74,9 @@ struct Console: View {
                 Group {
                     if landscape && page == .pads {
                         landscapeWorkspace
+                    } else if page == .chop {
+                        ChopEditor(studio: studio, library: { library = true }, importFile: { chooser = true },
+                                   record: { Task { await studio.toggleMic() } })
                     } else if page == .steps {
                         StepEditor(studio: studio, landscape: landscape)
                     } else if page == .mixer {
@@ -82,7 +85,7 @@ struct Console: View {
                         EffectsView(studio: studio, masteringDesk: true)
                     } else {
                         ScrollView {
-                            if page == .pads { padBoard } else { editor(page, landscape: landscape) }
+                            padBoard
                         }
                     }
                 }
@@ -278,17 +281,6 @@ struct Console: View {
                                 selected: studio.pad == n, down: { studio.hit(n) }, up: { studio.release(n) })
                     }
                 }
-            }
-        }
-    }
-    @ViewBuilder private func editor(_ p: Page, landscape:Bool, showSource: Bool = true) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            switch p {
-            case .chop: if showSource { sampleStrip }; ChopEditor(studio: studio)
-            case .steps: StepEditor(studio:studio,landscape:landscape)
-            case .mixer: EmptyView()
-            case .fx: EffectsView(studio: studio, masteringDesk: true)
-            case .pads: EmptyView()
             }
         }
     }

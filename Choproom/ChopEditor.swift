@@ -1,0 +1,442 @@
+import SwiftUI
+import UIKit
+
+struct ChopEditor: View {
+    @ObservedObject var studio: Studio
+    let library: () -> Void, importFile: () -> Void, record: () -> Void
+
+    var body: some View {
+        if let source = studio.sample {
+            ChopDesk(studio: studio, source: source, library: library, importFile: importFile, record: record)
+                .id(source.id)
+        } else {
+            VStack {
+                ContentUnavailableView("Choose a sample", systemImage: "waveform")
+                HStack {
+                    Button("Samples", action: library)
+                    Button("Import audio", action: importFile)
+                    Button(studio.recording ? "Finish recording" : "Record microphone", action: record)
+                }.buttonStyle(.bordered)
+            }
+        }
+    }
+}
+
+private struct ChopDesk: View {
+    @ObservedObject var studio: Studio
+    let source: Sample
+    let library: () -> Void, importFile: () -> Void, record: () -> Void
+    @State private var inspector = false
+    @State private var repeatPreview = false
+    @State private var previewPad: Int?
+    @State private var previewWhole = false
+    @State private var confirmSend = false
+    @State private var sendBank = true
+    @State private var sendTarget = 0
+    @State private var sendPart = 0
+    @State private var sent: String?
+    @State private var span = 1.0
+    @State private var origin = 0.0
+    @ScaledMetric private var controlHeight: CGFloat = 34
+
+    private var options: ChopOptions { source.chopOptions ?? ChopOptions() }
+    private var part: Int { min(max(0, studio.slice), source.count-1) }
+    private var region: ChopRegion { source.region(part) }
+    private var voice: ChopVoice { source.voice(part) }
+    private var destination: String {
+        sendBank ? padName(sendTarget) + "–" + padName(sendTarget+source.count-1) : padName(sendTarget)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let height = max(226, geo.size.height)
+            ScrollView(.vertical) {
+                VStack(spacing: 4) {
+                    header.frame(height: controlHeight)
+                    ChopWave(studio: studio, source: source, span: $span, origin: $origin, touched: waveTap)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    HStack(spacing: 4) {
+                        tab("Pads", active: !inspector) { inspector = false }
+                        tab("Slice", active: inspector) { inspector = true }
+                        modeTools
+                        Spacer(minLength: 2)
+                        previewTools
+                        editTools
+                    }.frame(height: controlHeight)
+                    if inspector { sliceInspector.frame(height: max(82, height*0.30)) }
+                    else { padGrid.frame(height: max(82, height*0.30)) }
+                }.frame(minWidth: geo.size.width, maxWidth: .infinity)
+                    .frame(height: height)
+            }.scrollBounceBehavior(.basedOnSize)
+        }.font(.caption).buttonStyle(.plain)
+            .onDisappear { studio.stopChopPreview(); studio.endChopGesture() }
+            .task(id: sent) {
+                guard sent != nil else { return }
+                try? await Task.sleep(for: .seconds(1.5))
+                if !Task.isCancelled { sent = nil }
+            }
+            .onChange(of: source.cuts) { _, _ in sent = nil }
+            .onChange(of: source.chopOptions) { _, _ in sent = nil }
+            .onChange(of: studio.bank) { _, _ in sent = nil }
+            .confirmationDialog("Replace the sounds on " + destination + "?", isPresented: $confirmSend, titleVisibility: .visible) {
+                Button("Send to " + destination) { send(all: sendBank, target: sendTarget, part: sendPart) }
+                Button("Cancel", role: .cancel) {}
+            }
+    }
+
+    private var header: some View {
+        HStack(spacing: 5) {
+            Menu {
+                Button("Sample library", action: library)
+                Button("Import audio", action: importFile).disabled(studio.recording)
+                Button(studio.recording ? "Finish recording" : "Record microphone", action: record)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "waveform")
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(source.name).bold().lineLimit(1)
+                        Text(String(format: "%.2f s · %.0f BPM", Double(source.frames)/Double(sampleRate), studio.session.tempo))
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    Image(systemName: "chevron.down").font(.caption2)
+                }
+            }.accessibilityLabel("Sample library, " + source.name)
+            Spacer(minLength: 2)
+            ForEach(ChopMethod.allCases, id: \.self) { method in
+                tab(method.rawValue, active: options.method == method) { choose(method) }
+            }
+            key("Undo", "arrow.uturn.backward", disabled: studio.undoChops.isEmpty) { studio.recallChops(redo: false) }
+            key("Redo", "arrow.uturn.forward", disabled: studio.redoChops.isEmpty) { studio.recallChops(redo: true) }
+            Menu {
+                ForEach(bankLetters.indices, id: \.self) { b in
+                    Button("Bank " + bankLetters[b]) { studio.selectBank(b) }
+                }
+            } label: { Text("Bank " + bankLetters[studio.bank]).lineLimit(1).padding(.horizontal, 4) }
+            Button { requestSend(all: true) } label: {
+                Text(sent ?? "Send \(source.count)").bold().lineLimit(1).padding(.horizontal, 9)
+                    .frame(minHeight: controlHeight).background(Paint.accent, in: RoundedRectangle(cornerRadius: 4))
+            }.accessibilityLabel(sent ?? "Send \(source.count) slices to bank " + bankLetters[studio.bank])
+        }
+    }
+
+    private func tab(_ title: String, active: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.caption.weight(.semibold)).lineLimit(1).fixedSize().padding(.horizontal, 6)
+                .frame(maxHeight: .infinity)
+                .background(active ? Paint.raised : Paint.panel, in: RoundedRectangle(cornerRadius: 4))
+        }.accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func key(_ title: String, _ image: String, active: Bool = false, disabled: Bool = false,
+                     _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: image).frame(minWidth: 30, maxHeight: .infinity)
+                .background(active ? Paint.accent : Paint.panel, in: RoundedRectangle(cornerRadius: 4))
+        }.accessibilityLabel(title).disabled(disabled).opacity(disabled ? 0.35 : 1)
+    }
+
+    private func choose(_ method: ChopMethod, changing: (inout ChopOptions) -> Void = { _ in }) {
+        studio.editChops { map in
+            changing(&map.options)
+            if method == .grid && map.options.method != .grid {
+                let beats = Double(map.cuts[map.count]-map.cuts[0]) * studio.session.tempo / (60*Double(sampleRate))
+                while beats > Double(16*map.options.gridBeats) && map.options.gridBeats < 4 { map.options.gridBeats *= 2 }
+            }
+            try map.regenerate(method, sample: source, tempo: studio.session.tempo)
+        }
+    }
+
+    @ViewBuilder private var modeTools: some View {
+        switch options.method {
+        case .transient:
+            HStack(spacing: 3) {
+                Slider(value: Binding(get: { Double(options.sensitivity) }, set: { value in
+                    choose(.transient) { $0.sensitivity = Int(value) }
+                }), in: 0...100, step: 1, onEditingChanged: { active in
+                    if active { studio.beginChopGesture() } else { studio.endChopGesture() }
+                }).frame(minWidth: 45, maxWidth: 110).accessibilityLabel("Transient sensitivity")
+                Text("\(options.sensitivity)%").monospacedDigit()
+            }
+        case .equal:
+            HStack(spacing: 3) {
+                key("Fewer slices", "minus", disabled: options.equalCount == 1) { choose(.equal) { $0.equalCount -= 1 } }
+                Text("\(source.count)").monospacedDigit()
+                key("More slices", "plus", disabled: options.equalCount >= min(16, source.cuts[source.count]-source.cuts[0])) { choose(.equal) { $0.equalCount += 1 } }
+            }
+        case .grid:
+            ForEach([4, 2, 1], id: \.self) { beats in
+                tab(beats == 4 ? "1 bar" : beats == 2 ? "1/2" : "1/4", active: options.gridBeats == beats) {
+                    choose(.grid) { $0.gridBeats = beats }
+                }
+            }
+        case .manual:
+            tab("Snap 1/16", active: options.snap) { studio.editChops { $0.options.snap.toggle() } }
+            ViewThatFits { Text(source.count < 16 ? "Tap wave to chop" : "16 of 16 slices").foregroundStyle(.secondary); EmptyView() }
+        }
+    }
+
+    private var previewTools: some View {
+        TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+            let active = cr_audition_frame(studio.sound.core) >= 0
+            HStack(spacing: 3) {
+                key("Play or stop whole sample", active && previewWhole ? "stop.fill" : "play.fill") {
+                    if active && previewWhole { studio.stopChopPreview() } else { preview(part, whole: true) }
+                }
+                key("Audition or stop slice", "speaker.wave.2", active: active && !previewWhole) {
+                    if active && !previewWhole { studio.stopChopPreview() } else { preview(part) }
+                }
+                key("Repeat preview", "repeat", active: repeatPreview) {
+                    repeatPreview.toggle()
+                    if active { preview(part, whole: previewWhole) }
+                }
+            }
+        }
+    }
+
+    private var editTools: some View {
+        HStack(spacing: 3) {
+            key("Split selected slice", "scissors", disabled: source.count == 16 || region.end-region.start < 2) {
+                studio.editChops { $0.insert(at: (region.start+region.end)/2) }
+            }
+            key("Merge with next slice", "arrow.right.and.line.vertical.and.arrow.left", disabled: part+1 >= source.count) {
+                studio.editChops { $0.remove(boundary: part+1) }
+            }
+            key("Remove selected chop marker", "trash", disabled: part == 0) { studio.editChops { $0.remove(boundary: part) } }
+            key("Zoom out", "minus.magnifyingglass", disabled: span >= 1) { zoom(span*2) }
+            key("Zoom in", "plus.magnifyingglass", disabled: span <= 1/Double(source.frames)) { zoom(span/2) }
+        }.contextMenu {
+            Button("Fit selected slice") { zoom(Double(region.end-region.start)/Double(source.frames)*1.12) }
+            Button("Show whole sample") { zoom(1) }
+        }
+    }
+
+    private func zoom(_ proposed: Double) {
+        let mid = Double(region.start+region.end)/(2*Double(source.frames))
+        span = max(1/Double(source.frames), min(1, proposed))
+        origin = max(0, min(1-span, mid-span/2))
+    }
+
+    private func waveTap(_ frame: Int) {
+        if options.method == .manual {
+            let step = Double(sampleRate)*15/studio.session.tempo
+            let start = source.cuts[0]
+            let snapped = start + Int(((Double(frame-start)/step).rounded()*step).rounded())
+            let cut = options.snap ? snapped : frame
+            if source.count < 16, cut > start, cut < source.cuts[source.count], !source.cuts.contains(cut) {
+                studio.editChops { $0.insert(at: cut) }
+                return
+            }
+        }
+        studio.slice = min(source.count-1, max(0, source.cuts.lastIndex { $0 <= frame } ?? 0))
+    }
+
+    private func preview(_ index: Int, whole: Bool = false) {
+        previewPad = whole ? nil : index
+        previewWhole = whole
+        studio.previewChop(source, part: index, whole: whole, repeatPreview: repeatPreview)
+    }
+
+    private var padGrid: some View {
+        VStack(spacing: 4) {
+            ForEach([1,0], id: \.self) { row in
+                HStack(spacing: 4) {
+                    ForEach(0..<8, id: \.self) { col in
+                        pad(row*8+col)
+                    }
+                }
+            }
+        }
+    }
+
+    private func pad(_ index: Int) -> some View {
+        let filled = index < source.count
+        let name = padName(studio.bank*16+index)
+        let duration = filled ? "\(Int((Double(source.cuts[index+1]-source.cuts[index])*1000/Double(sampleRate)).rounded())) ms" : "Empty"
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(name).bold()
+            Text(duration).foregroundStyle(.secondary)
+        }.font(.caption2.monospacedDigit()).padding(.leading, 6)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(filled ? Paint.raised : Paint.panel, in: RoundedRectangle(cornerRadius: 4))
+            .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(index == part ? Paint.accent : Paint.line, lineWidth: index == part ? 2 : 1) }
+            .overlay {
+                if filled {
+                    PadTouch(label: "Preview " + name + ", " + duration, press: {
+                        studio.slice = index; preview(index)
+                    }, release: {
+                        if previewPad == index && source.voice(index).play != .oneShot { studio.stopChopPreview() }
+                    })
+                }
+            }
+    }
+
+    private var sliceInspector: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Slice \(part+1) → " + padName(studio.bank*16+part)).font(.subheadline.bold())
+                Spacer()
+                boundary("Start", part)
+                boundary("End", part+1)
+            }
+            HStack(spacing: 4) {
+                ForEach(ChopPlay.allCases, id: \.self) { mode in
+                    tab(mode.rawValue, active: voice.play == mode) { studio.editChops { $0.options.voices[part].play = mode } }
+                }
+                tab("Reverse", active: voice.reverse) { studio.editChops { $0.options.voices[part].reverse.toggle() } }
+                Spacer()
+                Menu {
+                    ForEach(bankLetters.indices, id: \.self) { bank in
+                        Menu("Bank " + bankLetters[bank]) {
+                            ForEach(0..<16, id: \.self) { n in
+                                Button(padName(bank*16+n)) { studio.pad = bank*16+n; requestSend(all: false) }
+                            }
+                        }
+                    }
+                } label: { Label("Send slice", systemImage: "square.and.arrow.up").padding(5) }
+            }
+        }.padding(.horizontal, 6).background(Paint.panel, in: RoundedRectangle(cornerRadius: 4))
+    }
+
+    private func boundary(_ title: String, _ index: Int) -> some View {
+        let frame = source.cuts[index], bounds = source.bounds(for: index)
+        return HStack(spacing: 3) {
+            key("Nudge " + title + " earlier", "chevron.left", disabled: frame == bounds.lowerBound) {
+                studio.move(index, to: frame-1)
+            }
+            VStack {
+                Text(title).foregroundStyle(.secondary)
+                Text(String(format: "%.4f s", Double(frame)/Double(sampleRate))).monospacedDigit()
+            }.font(.caption2)
+            key("Nudge " + title + " later", "chevron.right", disabled: frame == bounds.upperBound) {
+                studio.move(index, to: frame+1)
+            }
+        }
+    }
+
+    private func requestSend(all: Bool) {
+        let first = all ? studio.bank*16 : studio.pad
+        sendBank = all; sendTarget = first; sendPart = part
+        let count = all ? source.count : 1
+        if studio.session.pads[first..<first+count].contains(where: { $0.sample != nil || $0.instrumentNote != nil }) {
+            confirmSend = true
+        } else { send(all: all, target: first, part: part) }
+    }
+
+    private func send(all: Bool, target: Int, part: Int) {
+        studio.assign(all: all, to: target, selected: part)
+        sent = "Sent"
+        UIAccessibility.post(notification: .announcement, argument: "Sent to " + padName(target))
+    }
+}
+
+private struct ChopWave: View {
+    @ObservedObject var studio: Studio
+    let source: Sample
+    @Binding var span: Double
+    @Binding var origin: Double
+    let touched: (Int) -> Void
+    private var s: Sample { source }
+    @State private var pinchSpan: Double?
+    @State private var anchor = 0.0
+    @State private var panStart: Double?
+    @State private var dragFrame: Int?
+    private func zoom(_ next: Double, around fraction:Double, anchor frame:Double) {
+        span = min(1,max(1/Double(s.frames),next))
+        origin = max(0,min(1-span,frame-fraction*span))
+    }
+    var body: some View {
+        VStack(spacing: 5) {
+            GeometryReader { geo in
+                let width = max(1, geo.size.width)
+                Canvas { ctx, size in
+                    let mid = size.height/2
+                    var path = Path()
+                    for (i, peak) in s.peaks.enumerated() {
+                        let x = width * (CGFloat(i)+0.5)/CGFloat(s.peaks.count)
+                        let h = max(0.5, min(1, CGFloat(peak))*mid)
+                        path.move(to: .init(x:x,y:mid-h)); path.addLine(to: .init(x:x,y:mid+h))
+                    }
+                    ctx.stroke(path, with: .color(.secondary), lineWidth: 1)
+                    let visible = CGRect(x: width*origin, y: 1, width: max(2,width*span), height: size.height-2)
+                    ctx.fill(Path(visible), with: .color(Paint.accent.opacity(0.15)))
+                    ctx.stroke(Path(visible.insetBy(dx:0.5,dy:0)), with: .color(Paint.accent), lineWidth: 1)
+                }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance: 0).onChanged { g in
+                    origin = max(0, min(1-span, g.location.x/width - span/2))
+                })
+            }.frame(height: 12).background(Paint.ground).accessibilityHidden(true)
+            GeometryReader { geo in
+                let w=max(1,geo.size.width), h=geo.size.height
+                let start=Int(origin*Double(s.frames)), end=min(s.frames,max(start+1,Int((origin+span)*Double(s.frames))))
+                let slot=studio.session.samples.firstIndex { $0.id == s.id } ?? -1
+                let core=studio.sound.core, part=min(max(0, studio.slice), s.count-1)
+                ZStack(alignment:.topLeading) {
+                    Canvas { ctx,size in
+                        let count=max(2,Int(size.width))
+                        var lo=Array(repeating:Float(0),count:count), hi=lo
+                        guard cr_waveform(core,Int32(slot),Int32(start),Int32(end),Int32(count),&lo,&hi) else { return }
+                        let x1=w*Double(s.cuts[part]-start)/Double(end-start)
+                        let x2=w*Double(s.cuts[part+1]-start)/Double(end-start)
+                        ctx.fill(Path(CGRect(x:x1,y:0,width:x2-x1,height:h)),with:.color(Paint.accent.opacity(0.16)))
+                        var wave=Path(), selectedWave=Path()
+                        for i in 0..<count {
+                            let x=CGFloat(i)
+                            let top = CGPoint(x:x, y:h*(0.5-0.47*Double(hi[i])))
+                            let bottom = CGPoint(x:x, y:h*(0.5-0.47*Double(lo[i]))+0.8)
+                            if x >= x1 && x < x2 {
+                                selectedWave.move(to:top); selectedWave.addLine(to:bottom)
+                            } else {
+                                wave.move(to:top); wave.addLine(to:bottom)
+                            }
+                        }
+                        ctx.stroke(wave,with:.color(.secondary),lineWidth:1)
+                        ctx.stroke(selectedWave,with:.color(Paint.accent),lineWidth:1)
+                        for (index, cut) in s.cuts.enumerated() where cut>=start && cut<=end {
+                            let x=w*Double(cut-start)/Double(end-start)
+                            var line=Path();line.move(to:.init(x:x,y:0));line.addLine(to:.init(x:x,y:h))
+                            let tint: Color = index == part ? Paint.accent : .secondary
+                            ctx.stroke(line, with:.color(tint), lineWidth:1)
+                            if index < s.count {
+                                ctx.draw(Text(String(index+1)).font(.caption2.bold()).foregroundStyle(tint), at: CGPoint(x:x+3,y:2), anchor:.topLeading)
+                            }
+                        }
+                    }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged { g in
+                        guard pinchSpan==nil else {return}
+                        if panStart==nil {panStart=origin}
+                        origin=max(0,min(1-span,(panStart ?? origin)-g.translation.width/w*span))
+                    }.onEnded { g in
+                        if abs(g.translation.width)<4 && pinchSpan==nil {
+                            let f=start+Int(g.location.x/w*Double(end-start))
+                            touched(min(s.frames, max(0, f)))
+                        }
+                        panStart=nil
+                    }).simultaneousGesture(MagnifyGesture().onChanged { g in
+                        let f=g.startAnchor.x
+                        if pinchSpan==nil { pinchSpan=span; anchor=origin+f*span }
+                        zoom((pinchSpan ?? span)/g.magnification,around:f,anchor:anchor)
+                    }.onEnded { _ in pinchSpan=nil; panStart=nil })
+                    TimelineView(.periodic(from: .now, by: 1.0/30)) { _ in
+                        let f = Int(cr_audition_frame(core))
+                        if f >= start && f < end {
+                            Rectangle().fill(Color.white).frame(width: 1, height: h)
+                                .offset(x: w*Double(f-start)/Double(end-start))
+                        }
+                    }.allowsHitTesting(false)
+                    ForEach(0..<2,id:\.self) { side in
+                        let boundary=part+side, frame=s.cuts[boundary]
+                        if frame>=start && frame<=end {
+                            let px=w*Double(frame-start)/Double(end-start)
+                            Text(side==0 ? "START" : "END").font(.caption2.bold()).padding(4)
+                                .background(side==0 ? Paint.mint : Paint.gold,in:Capsule()).foregroundStyle(Paint.ground)
+                                .frame(width:52,height:44).contentShape(Rectangle())
+                                .position(x:min(w-26,max(26,px)),y:side==0 ? 22 : h-22)
+                                .gesture(DragGesture(minimumDistance:0).onChanged { g in
+                                    if dragFrame==nil {dragFrame=frame; studio.beginChopGesture()}
+                                    studio.move(boundary,to:(dragFrame ?? frame)+Int(g.translation.width/w*Double(end-start)))
+                                }.onEnded { _ in dragFrame=nil; studio.endChopGesture() })
+                        }
+                    }
+                }.background(Paint.panel).clipped()
+            }
+        }
+    }
+}

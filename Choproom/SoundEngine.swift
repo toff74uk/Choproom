@@ -66,17 +66,16 @@ final class SoundEngine {
         }
         if let note = pad.instrumentNote { p.midiNotePlusOne = Int32(max(0,min(127,note))+1); return p }
         guard let i = project.samples.firstIndex(where: { $0.id == pad.sample }),
-              (0..<project.samples[i].count).contains(pad.slice) else { return p }
+              let region = pad.region(in: project.samples[i]) else { return p }
         if pad.playbackMode == .stretch {
             p.stretch = true
             p.durationRatio = Float(min(400,max(25,pad.stretchPercent ?? 100))) / 100
             p.fitBeats = Int32(min(32,max(0,pad.fitBeats ?? 0)))
         }
-        let cuts = project.samples[i].cuts
-        p.clip = Int32(i); p.start = Int32(cuts[pad.slice]); p.end = Int32(cuts[pad.slice + 1])
+        p.clip = Int32(i); p.start = Int32(region.start); p.end = Int32(region.end)
         p.semitones = Int32(pad.semitones); p.choke = Int32(pad.choke)
         p.level = Float(pad.level); p.pan = Float(pad.pan)
-        p.reverse = pad.reverse; p.gate = pad.gate
+        p.reverse = pad.reverse; p.gate = pad.gate; p.loop = pad.chopLoop == true
         return p
     }
     @discardableResult static func syncGroup(_ target:OpaquePointer,slot:Int,group:MixerGroup,project:Session,reset:Bool) -> Bool {

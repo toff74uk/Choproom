@@ -13,7 +13,7 @@ typedef struct {
     int outputFrames, hop, phase;
     double pitch, grain, previousGrain;
 } Voice;
-typedef enum { LIMITER, RESET_METER, GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, DETAILS, PATTERN_LENGTH, OUTPUT_LEVEL, MIX, CLOCK, TRANSPORT, KEYBOARD, HIT, RELEASE, AUDITION } Kind;
+typedef enum { LIMITER, RESET_METER, GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, DETAILS, PATTERN_LENGTH, OUTPUT_LEVEL, MIX, CLOCK, TRANSPORT, KEYBOARD, HIT, RELEASE, AUDITION, STOP_AUDITION } Kind;
 typedef struct {
     union { float points[128]; CRStepDetail details[128]; };
     uint16_t pages[8];
@@ -81,7 +81,7 @@ struct CREngine {
     int patternBeats[CR_PATTERNS], laneBeats[CR_PATTERNS][CR_PADS];
     Voice voices[VOICES]; unsigned nextVoice;
     Command queue[QUEUE]; atomic_uint head, tail;
-    atomic_int visibleStep, nearest;
+    atomic_int visibleStep, nearest, auditionFrame;
     CRMidiEvent events[1024];
     int eventCount, offset, held[CR_PADS];
     CRStepDetail details[CR_PATTERNS][CR_PADS][128];
@@ -139,7 +139,7 @@ CREngine *cr_create(void) {
     CREngine *e = calloc(1, sizeof(*e));
     if (!e) return NULL;
     atomic_init(&e->head, 0); atomic_init(&e->tail, 0);
-    atomic_init(&e->visibleStep, -1); atomic_init(&e->nearest, 0);
+    atomic_init(&e->auditionFrame, -1); atomic_init(&e->visibleStep, -1); atomic_init(&e->nearest, 0);
     for (int i = 0; i < CR_PADS; i++) e->pads[i].clip = -1;
     for (int b=0;b<CR_PATTERNS;b++) e->patternBeats[b]=4;
     for(int n=0;n<=64;n++) e->baseMix[n].cutoff=18000;
@@ -350,6 +350,8 @@ bool cr_keyboard(CREngine *e,int pad,int channel,int note,int velocity) {
 bool cr_hit(CREngine *e,int n,float v) { return n>=0 && n<CR_PADS && send(e,(Command){.kind=HIT,.index=n,.a=v}); }
 bool cr_release(CREngine *e,int n) { return n>=0 && n<CR_PADS && send(e,(Command){.kind=RELEASE,.index=n}); }
 bool cr_audition(CREngine *e,CRPad p) { return send(e,(Command){.kind=AUDITION,.pad=p}); }
+bool cr_stop_audition(CREngine *e) { return send(e,(Command){.kind=STOP_AUDITION}); }
+int cr_audition_frame(const CREngine *e) { return atomic_load_explicit(&e->auditionFrame,memory_order_relaxed); }
 int cr_step(const CREngine *e) { return atomic_load_explicit(&e->visibleStep,memory_order_relaxed); }
 int cr_nearest_step(const CREngine *e) { return atomic_load_explicit(&e->nearest,memory_order_relaxed); }
 
@@ -476,7 +478,7 @@ static void sequence_hit(CREngine *e,int pad) {
     trigger(e,pad,e->pads[pad],e->velocity[pad]);
     e->sequenced[pad]=e->held[pad]!=0;
     int gate=e->duration[e->pattern][pad];
-    e->remainingGate[pad]=gate ? gate : (e->sequenced[pad] ? 1 : 0);
+    e->remainingGate[pad]=gate ? gate : ((e->sequenced[pad] || e->pads[pad].loop) ? 1 : 0);
 }
 static bool play_chance(CREngine *e,unsigned encoded) {
     if(!encoded || encoded>=101) return true;
@@ -604,6 +606,10 @@ static void consume(CREngine *e) {
             }
             case HIT: e->remainingGate[c.index]=0;trigger(e,c.index,e->pads[c.index],c.a); break;
             case AUDITION: trigger(e,-1,c.pad,1); break;
+            case STOP_AUDITION:
+                for (int i=0;i<VOICES;i++)
+                    if (e->voices[i].number<0) e->voices[i].releasing=true;
+                break;
             case RELEASE:
                 if (!e->sequenced[c.index]) note_off(e,c.index);
                 for (int i=0;i<VOICES;i++)
@@ -716,6 +722,7 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
     double stepFrames=CR_RATE*15./e->bpm;
     double barFrame=(e->step+(e->step%2?e->swing:0))*stepFrames+e->position;
     e->blockStart=e->playing?(int)fmod(barFrame,stepFrames*4*e->patternBeats[e->pattern]):0;
+    int auditionFrame=-1;
     for (int f=0;f<frames;f++) {
         e->offset=f;
         if (e->playing && e->position>=step_length(e)) {
@@ -762,11 +769,18 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
             v->cursor+=v->rate; v->age++;
             if (v->releasing) v->envelope*=.96f;
             bool finished=v->hop ? v->age>=v->outputFrames : (v->cursor<v->pad.start || v->cursor>=v->pad.end);
-            if (finished || v->envelope<.0001f) v->active=false;
+            if (finished && v->pad.loop && !v->releasing) {
+                v->cursor=v->pad.reverse ? v->pad.end-1 : v->pad.start;
+                v->age=0; v->phase=0; v->grain=0; v->previousGrain=0;
+            } else if (finished || v->envelope<.0001f) {
+                v->active=false;
+            }
+            if (f==frames-1 && v->number<0 && v->active && !v->releasing) auditionFrame=(int)position;
         }
         left[f]=pair[0]; right[f]=pair[1];
         if (e->playing) e->position++;
     }
+    atomic_store_explicit(&e->auditionFrame,auditionFrame,memory_order_relaxed);
     if (e->playing) atomic_store_explicit(&e->nearest,(e->step+(e->position>=step_length(e)/2))%(4*e->patternBeats[e->pattern]),memory_order_relaxed);
 }
 static void process_rack(RackDSP *e,double bpm,float *left,float *right,int frames,bool master,ScopeTap *scope) {

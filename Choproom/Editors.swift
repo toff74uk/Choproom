@@ -29,114 +29,6 @@ struct WaveView: View {
     }
 }
 
-struct ChopEditor: View {
-    @ObservedObject var studio: Studio
-    @State private var assignBank = false
-    @State private var receipt = ""
-    @Environment(\.horizontalSizeClass) private var widthClass
-    var body: some View {
-        if let sample = studio.sample {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 8) {
-                    waveformTools(sample).frame(minWidth: 280, maxWidth: .infinity)
-                    sliceMap(sample).frame(width: widthClass == .regular ? 260 : 190)
-                }
-                VStack(spacing: 8) { waveformTools(sample); sliceMap(sample) }
-            }
-            .confirmationDialog("Replace the first \(sample.count) pad assignments in bank \(bankLetters[studio.bank])?",
-                                isPresented: $assignBank, titleVisibility: .visible) {
-                Button("Map \(sample.count) chops") {
-                    studio.assign(all: true)
-                    receipt = "Mapped \(sample.count) chops to bank \(bankLetters[studio.bank])."
-                }
-                Button("Cancel", role: .cancel) {}
-            }.onChange(of: sample.id) { _ in receipt = "" }
-        } else {
-            ContentUnavailableView("Choose a sample", systemImage: "waveform",
-                                   description: Text("Import audio or record with the microphone above."))
-        }
-    }
-    private func waveformTools(_ sample: Sample) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                DeskCaption("Choproom")
-                Spacer()
-                Text(String(format: "44.1 kHz · %.2f s", Double(sample.frames)/Double(sampleRate)))
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            }
-            WaveTrimmer(studio: studio, s: sample).id(sample.id)
-            HStack {
-                Menu("Chop by", systemImage: "waveform.path") {
-                    ForEach([1,4,8,16], id: \.self) { count in
-                        Button("\(count) equal region\(count == 1 ? "" : "s")") {
-                            studio.setCuts(Sample.equal(count, frames: sample.frames), for: sample.id)
-                        }
-                    }
-                    Button("Detect transients") { studio.setCuts(sample.attacks, for: sample.id) }
-                }
-                Button("Split", systemImage: "scissors") { studio.split() }.disabled(sample.count == 16)
-                Spacer()
-                Button("Audition", systemImage: "speaker.wave.2.fill") { studio.audition() }
-            }.buttonStyle(.bordered).font(.caption.bold())
-            trim("Start", s: sample, boundary: studio.slice)
-            trim("End", s: sample, boundary: studio.slice + 1)
-        }.deskPanel()
-    }
-    private func sliceMap(_ sample: Sample) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                DeskCaption("Slices on pads")
-                Spacer()
-                Menu("Bank " + bankLetters[studio.bank]) {
-                    ForEach(bankLetters.indices, id: \.self) { bank in
-                        Button(bankLetters[bank]) { studio.selectBank(bank) }
-                    }
-                }.font(.caption.bold())
-            }
-            ForEach((0..<4).reversed(), id: \.self) { row in
-                HStack(spacing: 3) {
-                    ForEach(0..<4, id: \.self) { col in
-                        let slice = row * 4 + col, n = studio.bank*16 + slice
-                        let filled = slice < sample.count, tint = Paint.pad(slice)
-                        Button {
-                            studio.slice = slice
-                            studio.audition()
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(padName(n)).font(.system(size: 9, design: .monospaced)).foregroundStyle(.secondary)
-                                Text(filled ? "\(slice + 1)" : "—").font(.caption.bold())
-                            }.frame(maxWidth: .infinity, minHeight: 30, alignment: .leading).padding(.leading, 4)
-                                .background(filled ? tint.opacity(0.13) : Paint.raised, in: RoundedRectangle(cornerRadius: 2))
-                                .overlay { RoundedRectangle(cornerRadius: 2).strokeBorder(studio.slice == slice ? Paint.accent : Paint.line) }
-                        }.buttonStyle(.plain).disabled(!filled)
-                            .accessibilityLabel("Preview slice \(slice+1), maps to " + padName(n))
-                    }
-                }
-            }
-            Button("Map slices to bank " + bankLetters[studio.bank]) { assignBank = true }
-                .font(.caption.bold()).buttonStyle(.borderedProminent).foregroundStyle(Paint.ground)
-            Divider()
-            Picker("Destination", selection: $studio.pad) {
-                ForEach(0..<64, id: \.self) { Text(padName($0)).tag($0) }
-            }.font(.caption)
-            Button("Assign slice \(studio.slice + 1) to " + padName(studio.pad)) {
-                studio.assign(all: false)
-                receipt = "Assigned slice \(studio.slice + 1) to \(padName(studio.pad))."
-            }.font(.caption).buttonStyle(.bordered)
-            if !receipt.isEmpty { Text(receipt).font(.caption).foregroundStyle(Paint.mint) }
-        }.deskPanel()
-    }
-    @ViewBuilder private func trim(_ label: String, s: Sample, boundary: Int) -> some View {
-        let bounds = s.bounds(for:boundary), lo = bounds.lowerBound, hi = bounds.upperBound
-        if lo < hi {
-            VStack(spacing:1) {
-                HStack { Text(label); Spacer(); Text(String(format:"%.3f s",Double(s.cuts[boundary])/Double(sampleRate))).monospacedDigit() }.font(.caption)
-                Slider(value:Binding(get:{Double(s.cuts[boundary])},set:{studio.move(boundary,to:Int($0))}),in:Double(lo)...Double(hi),step:1).accessibilityLabel(label + " time")
-            }
-        }
-    }
-}
-
 struct SequencerLayout {
     let inspector: Bool
     let columns: Int
@@ -401,7 +293,7 @@ struct StepEditor: View {
                 }.frame(width: 44, height: 44)
             }
             if let sample = studio.session.samples.first(where: { $0.id == studio.session.pads[studio.pad].sample }) {
-                TrackWave(studio: studio, s: sample, slice: studio.session.pads[studio.pad].slice, tint: Paint.accent).frame(height: 34)
+                TrackWave(studio: studio, s: sample, slice: studio.session.pads[studio.pad].slice, region: studio.session.pads[studio.pad].chopRegion, tint: Paint.accent).frame(height: 34)
             }
             if let step = selectedStep {
                 let detail = lane.details?[step] ?? StepDetail()
@@ -491,13 +383,14 @@ struct StepEditor: View {
 
 struct TrackWave:View {
     let studio:Studio,s:Sample,slice:Int
+    var region: ChopRegion? = nil
     var tint: Color = Paint.mint
     var body:some View {
         let core=studio.sound.core, slot=studio.session.samples.firstIndex {$0.id==s.id} ?? -1
         return Canvas {ctx,size in
-            guard s.cuts.indices.contains(slice),s.cuts.indices.contains(slice+1) else {return}
+            guard let bounds = region ?? ((0..<s.count).contains(slice) ? s.region(slice) : nil) else {return}
             let count=max(1,Int(size.width));var lo=Array(repeating:Float(0),count:count),hi=lo
-            guard cr_waveform(core,Int32(slot),Int32(s.cuts[slice]),Int32(s.cuts[slice+1]),Int32(count),&lo,&hi) else {return}
+            guard cr_waveform(core,Int32(slot),Int32(bounds.start),Int32(bounds.end),Int32(count),&lo,&hi) else {return}
             var line=Path()
             for i in 0..<count {
                 line.move(to:CGPoint(x:CGFloat(i),y:size.height*(0.5-0.48*Double(hi[i]))))
@@ -524,7 +417,7 @@ private struct TrackSoundChooser:View {
                     Picker("Chop",selection:$part) {ForEach(0..<s.count,id:\.self) {n in Text(s.title(n)).tag(n)}}
                     TrackWave(studio:studio,s:s,slice:part).frame(height:84)
                     Button("Preview sound",systemImage:"speaker.wave.2") {
-                        if studio.startAudio() {cr_audition(studio.sound.core,SoundEngine.native(Pad(sample:s.id,slice:part),in:studio.session))}
+                        studio.previewChop(s, part: part)
                     }
                     Button("Assign to "+padName(studio.pad)) {
                         studio.selectSample(s.id);studio.slice=part;studio.assign(all:false);dismiss()
@@ -532,7 +425,11 @@ private struct TrackSoundChooser:View {
                 }
             }.navigationTitle("Track sound").navigationBarTitleDisplayMode(.inline)
             .toolbar {Button("Cancel") {dismiss()}}
-            .onAppear {let p=studio.session.pads[studio.pad];selected=p.sample;part=p.sample==nil ? 0 : p.slice}
+            .onAppear {
+                let p = studio.session.pads[studio.pad]
+                selected = p.sample
+                part = min(p.slice, max(0, (sample?.count ?? 1)-1))
+            }.onDisappear { studio.stopChopPreview() }
         }
     }
 }
@@ -603,7 +500,10 @@ struct PadSettings: View {
                 }),in: -24...24)
                 Toggle("Mute",isOn:bind(\.mute))
                 if p.instrumentNote == nil {
-                Toggle("Reverse",isOn:bind(\.reverse)); Toggle("Hold to play",isOn:bind(\.gate))
+                Toggle("Reverse",isOn:bind(\.reverse)); Picker("Trigger", selection: Binding(get: { p.chopLoop == true ? ChopPlay.loop : p.gate ? .noteOn : .oneShot }, set: { mode in
+                    studio.editPad(\.gate, mode != .oneShot)
+                    studio.editPad(\.chopLoop, mode == .loop)
+                })) { ForEach(ChopPlay.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
                 Picker("Choke group",selection:bind(\.choke)) {
                     Text("Off").tag(0); ForEach(1...4,id:\.self) { Text("Group \($0)").tag($0) }
                 }
@@ -1113,114 +1013,6 @@ private struct RackPlot: View {
             }.frame(height:height).padding(4).background(Paint.ground,in:RoundedRectangle(cornerRadius:2))
             Text(scale).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
         }.accessibilityElement(children:.ignore).accessibilityLabel(effect.rawValue+" response. "+scale)
-    }
-}
-
-private struct WaveTrimmer: View {
-    @ObservedObject var studio: Studio
-    let s: Sample
-    @State private var span = 1.0
-    @State private var origin = 0.0
-    @State private var pinchSpan: Double?
-    @State private var anchor = 0.0
-    @State private var panStart: Double?
-    @State private var dragFrame: Int?
-    private func zoom(_ next: Double, around fraction:Double, anchor frame:Double) {
-        span = min(1,max(1/Double(s.frames),next))
-        origin = max(0,min(1-span,frame-fraction*span))
-    }
-    var body: some View {
-        VStack(spacing: 5) {
-            GeometryReader { geo in
-                let width = max(1, geo.size.width)
-                Canvas { ctx, size in
-                    let mid = size.height/2
-                    var path = Path()
-                    for (i, peak) in s.peaks.enumerated() {
-                        let x = width * (CGFloat(i)+0.5)/CGFloat(s.peaks.count)
-                        let h = max(0.5, min(1, CGFloat(peak))*mid)
-                        path.move(to: .init(x:x,y:mid-h)); path.addLine(to: .init(x:x,y:mid+h))
-                    }
-                    ctx.stroke(path, with: .color(.secondary), lineWidth: 1)
-                    let visible = CGRect(x: width*origin, y: 1, width: max(2,width*span), height: size.height-2)
-                    ctx.fill(Path(visible), with: .color(Paint.accent.opacity(0.15)))
-                    ctx.stroke(Path(visible.insetBy(dx:0.5,dy:0)), with: .color(Paint.accent), lineWidth: 1)
-                }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance: 0).onChanged { g in
-                    origin = max(0, min(1-span, g.location.x/width - span/2))
-                })
-            }.frame(height: 21).background(Paint.ground).accessibilityHidden(true)
-            GeometryReader { geo in
-                let w=max(1,geo.size.width), h=geo.size.height
-                let start=Int(origin*Double(s.frames)), end=min(s.frames,max(start+1,Int((origin+span)*Double(s.frames))))
-                let slot=studio.session.samples.firstIndex { $0.id == s.id } ?? -1
-                let core=studio.sound.core, part=studio.slice
-                ZStack(alignment:.topLeading) {
-                    Canvas { ctx,size in
-                        let count=max(2,Int(size.width))
-                        var lo=Array(repeating:Float(0),count:count), hi=lo
-                        guard cr_waveform(core,Int32(slot),Int32(start),Int32(end),Int32(count),&lo,&hi) else { return }
-                        let x1=w*Double(s.cuts[part]-start)/Double(end-start)
-                        let x2=w*Double(s.cuts[part+1]-start)/Double(end-start)
-                        ctx.fill(Path(CGRect(x:x1,y:0,width:x2-x1,height:h)),with:.color(Paint.accent.opacity(0.16)))
-                        var wave=Path()
-                        for i in 0..<count {
-                            let x=CGFloat(i)
-                            wave.move(to:.init(x:x,y:h*(0.5-0.47*Double(hi[i]))))
-                            wave.addLine(to:.init(x:x,y:h*(0.5-0.47*Double(lo[i]))+0.8))
-                        }
-                        ctx.stroke(wave,with:.color(Color(white:0.88)),lineWidth:1)
-                        for (index, cut) in s.cuts.enumerated() where cut>=start && cut<=end {
-                            let x=w*Double(cut-start)/Double(end-start)
-                            var line=Path();line.move(to:.init(x:x,y:0));line.addLine(to:.init(x:x,y:h))
-                            let tint = Paint.pad(index)
-                            ctx.stroke(line, with:.color(tint), lineWidth:1)
-                            if index < s.count {
-                                ctx.draw(Text(String(index+1)).font(.caption2.bold()).foregroundStyle(tint), at: CGPoint(x:x+3,y:2), anchor:.topLeading)
-                            }
-                        }
-                    }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged { g in
-                        guard pinchSpan==nil else {return}
-                        if panStart==nil {panStart=origin}
-                        origin=max(0,min(1-span,(panStart ?? origin)-g.translation.width/w*span))
-                    }.onEnded { g in
-                        if abs(g.translation.width)<4 && pinchSpan==nil {
-                            let f=start+Int(g.location.x/w*Double(end-start))
-                            studio.slice=min(s.count-1,max(0,(s.cuts.lastIndex { $0<=f }) ?? 0))
-                        }
-                        panStart=nil
-                    }).simultaneousGesture(MagnifyGesture().onChanged { g in
-                        let f=g.startAnchor.x
-                        if pinchSpan==nil { pinchSpan=span; anchor=origin+f*span }
-                        zoom((pinchSpan ?? span)/g.magnification,around:f,anchor:anchor)
-                    }.onEnded { _ in pinchSpan=nil; panStart=nil })
-                    ForEach(0..<2,id:\.self) { side in
-                        let boundary=part+side, frame=s.cuts[boundary]
-                        if frame>=start && frame<=end {
-                            let px=w*Double(frame-start)/Double(end-start)
-                            Text(side==0 ? "START" : "END").font(.caption2.bold()).padding(4)
-                                .background(side==0 ? Paint.mint : Paint.gold,in:Capsule()).foregroundStyle(Paint.ground)
-                                .frame(width:52,height:44).contentShape(Rectangle())
-                                .position(x:min(w-26,max(26,px)),y:side==0 ? 22 : h-22)
-                                .gesture(DragGesture(minimumDistance:0).onChanged { g in
-                                    if dragFrame==nil {dragFrame=frame}
-                                    studio.move(boundary,to:(dragFrame ?? frame)+Int(g.translation.width/w*Double(end-start)))
-                                }.onEnded { _ in dragFrame=nil })
-                        }
-                    }
-                }.background(Paint.panel).clipped()
-            }.frame(height:142)
-            HStack {
-                Button("−") { zoom(span*2,around:0.5,anchor:origin+span/2) }.accessibilityLabel("Zoom out")
-                Text(String(format:"%.0f×",1/span)).monospacedDigit()
-                Button("+") { zoom(span/2,around:0.5,anchor:origin+span/2) }.accessibilityLabel("Zoom in")
-                Spacer()
-                Button("Fit chop") {
-                    let a=Double(s.cuts[studio.slice])/Double(s.frames), b=Double(s.cuts[studio.slice+1])/Double(s.frames)
-                    zoom((b-a)*1.12,around:0.5,anchor:(a+b)/2)
-                }
-                Button("All") { span=1; origin=0 }
-            }.buttonStyle(.bordered)
-        }
     }
 }
 
