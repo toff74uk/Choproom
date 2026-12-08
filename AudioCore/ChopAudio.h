@@ -14,7 +14,7 @@ typedef struct CREngine CREngine;
 typedef struct {
     int32_t clip, start, end, semitones, choke, midiNotePlusOne;
     float level, pan;
-    bool reverse, gate, muted, solo, isolated, stretch;
+    bool reverse, gate, loop, muted, solo, isolated, stretch;
     float durationRatio;
     int32_t fitBeats, busPlusOne;
 } CRPad;
@@ -102,6 +102,8 @@ bool cr_keyboard(CREngine *e, int pad, int channel, int note, int velocity);
 bool cr_hit(CREngine *e, int pad, float velocity);
 bool cr_release(CREngine *e, int pad);
 bool cr_audition(CREngine *e, CRPad region);
+bool cr_stop_audition(CREngine *e);
+int cr_audition_frame(const CREngine *e);
 int cr_step(const CREngine *e);
 int cr_nearest_step(const CREngine *e);
 typedef struct { int32_t offset, pad; uint8_t status, note, velocity; } CRMidiEvent;

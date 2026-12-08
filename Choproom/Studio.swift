@@ -3,7 +3,17 @@ import SwiftUI
 
 @MainActor final class Studio: ObservableObject {
     @Published private(set) var session = Session()
-    @Published var selectedSample: UUID?
+    @Published var selectedSample: UUID? {
+        didSet {
+            if selectedSample != oldValue {
+                undoChops.removeAll(); redoChops.removeAll(); gestureRecorded = nil
+                stopChopPreview()
+            }
+        }
+    }
+    private(set) var undoChops: [ChopMap] = []
+    private(set) var redoChops: [ChopMap] = []
+    private var gestureRecorded: Bool?
     @Published var slice = 0
     @Published var pad = 0 { didSet { if oldValue/16 != pad/16 { midiPickup.removeAll() } } }
     @Published var midiLearning=false { didSet { if !midiLearning { midiTarget=nil } } }
@@ -76,7 +86,7 @@ import SwiftUI
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: manifest.path) {
-                let stored = try JSONDecoder().decode(Session.self, from: Data(contentsOf: manifest)).validated()
+                var stored = try JSONDecoder().decode(Session.self, from: Data(contentsOf: manifest)).validated()
                 var budget = sampleRate * 300
                 for (slot, asset) in stored.samples.enumerated() {
                     let url = folder.appendingPathComponent(asset.file)
@@ -84,6 +94,7 @@ import SwiftUI
                     let decoded = try await Task.detached { try SampleIO.read(url, budget: limit) }.value
                     guard decoded.frames == asset.frames else { throw StudioError("The saved sample length has changed.") }
                     try sound.install(decoded, slot: slot); budget -= decoded.frames
+                    stored.samples[slot].attackOrder = decoded.attackOrder
                 }
                 session = stored
             } else {
@@ -199,7 +210,7 @@ import SwiftUI
         do { try sound.install(decoded, slot: session.samples.count) }
         catch { try? FileManager.default.removeItem(at: target); throw error }
         let added = Sample(id: id, name: name, file: file, frames: decoded.frames, peaks: decoded.peaks, attacks: decoded.attacks,
-                           cuts: Sample.equal(demo ? 16 : 1, frames: decoded.frames), demo: demo)
+                           cuts: Sample.equal(demo ? 16 : 1, frames: decoded.frames), demo: demo, attackOrder: decoded.attackOrder)
         session.samples.append(added)
         return added
     }
@@ -228,6 +239,9 @@ import SwiftUI
         if let name=p.customName?.trimmingCharacters(in:.whitespacesAndNewlines),!name.isEmpty {return name}
         if let note = p.instrumentNote { return Self.noteName(note + p.semitones) }
         guard let s = session.samples.first(where: { $0.id == p.sample }) else { return "Empty" }
+        if let fixed = p.chopRegion, !s.cuts.indices.contains(p.slice+1) || fixed != s.region(p.slice) {
+            return String(format: "Chop %02d", p.slice+1)
+        }
         return s.count == 1 ? s.name : s.title(p.slice)
     }
     func renamePad(_ n:Int,_ name:String) {
@@ -256,39 +270,78 @@ import SwiftUI
         }
     }
     func release(_ n: Int) { cr_release(sound.core, Int32(n)) }
-    func audition() {
-        guard let s = sample, startAudio() else { return }
-        cr_audition(sound.core, SoundEngine.native(Pad(sample: s.id, slice: slice), in: session))
+    func stopChopPreview() { cr_stop_audition(sound.core) }
+
+    func previewChop(_ source: Sample, part: Int, whole: Bool = false, repeatPreview: Bool = false) {
+        guard (0..<source.count).contains(part),
+              let slot = session.samples.firstIndex(where: { $0.id == source.id }), startAudio() else { return }
+        let region = whole ? ChopRegion(start: 0, end: source.frames) : source.region(part)
+        var voice = CRPad()
+        voice.clip = Int32(slot); voice.start = Int32(region.start); voice.end = Int32(region.end)
+        voice.level = 0.85
+        voice.reverse = !whole && source.voice(part).reverse
+        voice.loop = repeatPreview || (!whole && source.voice(part).play == .loop)
+        cr_audition(sound.core, voice)
     }
-    func setCuts(_ cuts: [Int], for id: UUID, persist: Bool = true) {
-        guard let i = session.samples.firstIndex(where: { $0.id == id }) else { return }
-        session.samples[i].cuts = cuts; slice = min(slice, cuts.count - 2)
-        for n in session.pads.indices where session.pads[n].sample == id {
-            session.pads[n].slice = min(session.pads[n].slice, cuts.count - 2); syncPad(n)
+
+    func beginChopGesture() { gestureRecorded = false }
+    func endChopGesture() { gestureRecorded = nil }
+
+    func editChops(_ change: (inout ChopMap) throws -> Void) {
+        guard let source = sample else { return }
+        let before = ChopMap(source, selected: slice)
+        var after = before
+        do { try change(&after) } catch { message = error.localizedDescription; return }
+        guard after != before else { return }
+        if gestureRecorded != true {
+            undoChops.append(before)
+            if undoChops.count > 64 { undoChops.removeFirst() }
+            if gestureRecorded != nil { gestureRecorded = true }
         }
-        if persist { changed() }
+        redoChops.removeAll()
+        applyChops(after, to: source)
     }
+
+    func recallChops(redo: Bool) {
+        guard let source = sample else { return }
+        let current = ChopMap(source, selected: slice)
+        if redo, let next = redoChops.popLast() {
+            undoChops.append(current); applyChops(next, to: source)
+        } else if !redo, let previous = undoChops.popLast() {
+            redoChops.append(current); applyChops(previous, to: source)
+        }
+    }
+
+    private func applyChops(_ map: ChopMap, to source: Sample) {
+        guard let index = session.samples.firstIndex(where: { $0.id == source.id }) else { return }
+        stopChopPreview()
+        // Existing projects link pads to indices. Pin their sounding regions before moving a cut.
+        if source.cuts != map.cuts {
+            for n in session.pads.indices where session.pads[n].sample == source.id && session.pads[n].chopRegion == nil {
+                session.pads[n].chopRegion = source.region(session.pads[n].slice)
+            }
+        }
+        session.samples[index].cuts = map.cuts
+        session.samples[index].chopOptions = map.options
+        slice = map.selected
+        changed()
+    }
+
     func move(_ boundary: Int, to frame: Int) {
-        guard let s = sample, s.cuts.indices.contains(boundary) else { return }
-        var cuts = s.cuts
-        let range = s.bounds(for:boundary)
-        cuts[boundary] = min(range.upperBound,max(range.lowerBound,frame))
-        guard cuts[boundary] != s.cuts[boundary] else { return }
-        setCuts(cuts, for: s.id)
-    }
-    func split() {
-        guard let s = sample, s.count < 16 else { return }
-        let start = s.cuts[slice], end = s.cuts[slice+1]
-        guard end-start >= 2 else { return }
-        var cuts = s.cuts; cuts.insert((start+end)/2, at: slice+1)
-        for n in session.pads.indices where session.pads[n].sample == s.id && session.pads[n].slice > slice { session.pads[n].slice += 1 }
-        setCuts(cuts, for: s.id)
+        guard let frames = sample?.frames else { return }
+        editChops { $0.move(boundary, to: frame, frames: frames) }
     }
     func assign(all: Bool) {
         guard let s = sample else { return }
         let targets = all ? Array(0..<s.count).map { (bank*16+$0, $0) } : [(pad, slice)]
         for (n, part) in targets {
-            session.pads[n].instrumentNote = nil; session.pads[n].sample = s.id; session.pads[n].slice = part; syncPad(n)
+            let voice = s.voice(part)
+            session.pads[n].instrumentNote = nil
+            session.pads[n].sample = s.id; session.pads[n].slice = part
+            session.pads[n].chopRegion = s.region(part)
+            session.pads[n].reverse = voice.reverse; session.pads[n].gate = voice.play != .oneShot
+            session.pads[n].chopLoop = voice.play == .loop
+            syncPad(n)
         }
         if targets.contains(where: { sound.chain.padInstruments[$0.0] != nil }) {
           do {
@@ -375,7 +428,11 @@ import SwiftUI
         }) else {message="All four patterns are in use. Clear a pattern to load a starter groove.";return}
         let kit=session.samples.first { $0.discoKit==true && $0.cuts==Sample.equal(16,frames:$0.frames) }
         let existing=(0..<4).first { bank in
-            kit != nil && (0..<16).allSatisfy {i in let p=session.pads[bank*16+i];return p.sample==kit?.id && p.slice==i && p.instrumentNote==nil}
+            guard let kit else { return false }
+            return (0..<16).allSatisfy { i in
+                let p = session.pads[bank*16+i]
+                return p.sample == kit.id && p.slice == i && p.instrumentNote == nil && p.region(in: kit) == kit.region(i)
+            }
         }
         let empty=(0..<4).first { bank in (bank*16..<bank*16+16).allSatisfy {n in
             let p=session.pads[n];return p.sample==nil && p.instrumentNote==nil && p.fx==nil && p.insert==nil &&
@@ -720,6 +777,7 @@ import SwiftUI
             session.pads[n].isolatedInstrument = units[n] != nil
             session.pads[n].instrumentNote = 60+i
             session.pads[n].sample = nil
+            session.pads[n].chopRegion = nil; session.pads[n].chopLoop = nil
             session.pads[n].semitones = 0
             syncPad(n)
         }

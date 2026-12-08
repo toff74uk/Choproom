@@ -170,7 +170,35 @@ static void mastering_eq_tests(void) {
     puts("Mastering EQ passed: all cut slopes, shelves, notch, trim, bypass and measured stereo pre/post spectra.");
 }
 
+static void chop_loop_tests(void) {
+    CREngine *e=cr_create(); assert(e);
+    float ramp[1024*2];
+    for(int i=0;i<1024;i++) ramp[2*i]=ramp[2*i+1]=(float)i/4096;
+    assert(cr_load(e,0,ramp,1024));
+    CRPad p={.clip=0,.start=128,.end=384,.level=1,.loop=true,.gate=true};
+    for(int reverse=0;reverse<=1;reverse++) {
+        p.reverse=reverse;
+        assert(cr_audition(e,p)); cr_render_sources(e,left,right,1024);
+        assert(cr_audition_frame(e)==(reverse ? 128 : 383));
+        for(int i=32;i<220;i++) {
+            int frame=reverse ? 383-i : 128+i;
+            assert(fabsf(left[512+i]-ramp[frame*2])<1e-6f);
+        }
+        assert(cr_stop_audition(e)); cr_render_sources(e,left,right,512);
+        assert(cr_audition_frame(e)==-1 && energy(left,400,512)==0);
+    }
+    assert(cr_pad(e,0,p)); assert(cr_hit(e,0,1));
+    assert(cr_audition(e,p)); cr_render_sources(e,left,right,512);
+    assert(cr_stop_audition(e)); cr_render_sources(e,left,right,1024);
+    assert(energy(left,512,1024)>0);
+    assert(cr_release(e,0)); cr_render_sources(e,left,right,1024);
+    assert(energy(left,512,1024)==0);
+    cr_destroy(e);
+    puts("Chop playback passed: forward/reverse wraps, release, playhead and independent preview stop.");
+}
+
 int main(void) {
+    chop_loop_tests();
     mastering_eq_tests();
     advanced_effect_tests();
     CREngine *e=cr_create(); assert(e);

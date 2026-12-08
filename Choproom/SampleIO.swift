@@ -5,6 +5,7 @@ struct Decoded {
     let data: [Float]
     let peaks: [Float]
     let attacks: [Int]
+    let attackOrder: [Int]
     var frames: Int { data.count / 2 }
 }
 
@@ -68,7 +69,7 @@ enum SampleIO {
             if frames-i > 440 && attacks.allSatisfy({ abs($0-i) > 1800 }) { attacks.append(i) }
             if attacks.count == 16 { break }
         }
-        return Decoded(data: data, peaks: peaks, attacks: attacks.sorted() + [frames])
+        return Decoded(data: data, peaks: peaks, attacks: attacks.sorted() + [frames], attackOrder: Array(attacks.dropFirst()))
     }
 
     static func output(_ url: URL) throws -> AVAudioFile {

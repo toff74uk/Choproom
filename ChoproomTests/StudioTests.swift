@@ -6,6 +6,63 @@ import CoreMIDI
 @testable import LightStudio
 
 @MainActor final class StudioTests: XCTestCase {
+    func testChopModesAndBankAssignments() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let studio = Studio(folder: root)
+        await studio.open()
+        let source = try XCTUnwrap(studio.sample)
+        let initial = SoundEngine.native(studio.session.pads[15], in: studio.session)
+        studio.editChops { try $0.regenerate(.equal, sample: source, tempo: 120) }
+        XCTAssertEqual(studio.sample?.count, 8)
+        let pinned = SoundEngine.native(studio.session.pads[15], in: studio.session)
+        XCTAssertEqual(pinned.start, initial.start)
+        XCTAssertEqual(pinned.end, initial.end)
+        studio.editChops { map in
+            map.options.voices[1] = ChopVoice(play: .loop, reverse: true)
+            map.insert(at: (map.cuts[1]+map.cuts[2])/2)
+        }
+        XCTAssertEqual(studio.slice, 2)
+        studio.beginChopGesture()
+        let boundary = try XCTUnwrap(studio.sample).cuts[2]
+        studio.move(2, to: boundary+10); studio.move(2, to: boundary+20)
+        studio.endChopGesture()
+        studio.recallChops(redo: false)
+        XCTAssertEqual(studio.sample?.cuts[2], boundary)
+        studio.recallChops(redo: true)
+        XCTAssertEqual(studio.sample?.cuts[2], boundary+20)
+        studio.editChops { $0.remove(boundary: 2) }
+        studio.selectBank(1); studio.assign(all: true)
+        let assigned = SoundEngine.native(studio.session.pads[17], in: studio.session)
+        XCTAssertTrue(assigned.reverse && assigned.gate && assigned.loop)
+        XCTAssertNil(studio.session.pads[24].sample)
+        studio.suspend()
+        let restored = Studio(folder: root); await restored.open()
+        defer { restored.suspend() }
+        XCTAssertEqual(restored.sample?.count, 8)
+        XCTAssertEqual(restored.sample?.voice(1).play, .loop)
+        XCTAssertEqual(restored.session.pads[17].chopRegion, studio.session.pads[17].chopRegion)
+        XCTAssertEqual(SoundEngine.native(restored.session.pads[15], in: restored.session).start, initial.start)
+    }
+
+    func testGridAndTransientBoundaries() throws {
+        let source = Sample(id: UUID(), name: "Loop", file: "loop.wav", frames: 352800,
+                            peaks: [], attacks: [0, 2000, 8000, 16000, 352800], cuts: [0,352800], attackOrder: [8000,16000,2000])
+        var map = ChopMap(source, selected: 0)
+        try map.regenerate(.grid, sample: source, tempo: 120)
+        XCTAssertEqual(map.count, 16)
+        XCTAssertEqual(map.cuts[1], 22050)
+        XCTAssertThrowsError(try map.regenerate(.grid, sample: source, tempo: 240))
+        map.options.sensitivity = 33
+        try map.regenerate(.transient, sample: source, tempo: 120)
+        XCTAssertEqual(map.cuts, [0,8000,352800])
+        map.options.sensitivity = 100
+        try map.regenerate(.transient, sample: source, tempo: 120)
+        XCTAssertEqual(map.cuts, source.attacks)
+        map.insert(at: 8000)
+        XCTAssertEqual(map.count, 4)
+    }
+
     func testAdvancedEffectSettingsRestoreAndLegacyProjectsRemainDry() throws {
         var session = Session()
         session.rack.compressor = CompressorSettings(threshold: -24, ratio: 6, attack: 3, release: 240, knee: 9, makeup: 2)
