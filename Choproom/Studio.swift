@@ -36,6 +36,14 @@ import SwiftUI
     @Published var message: String?
     @Published var exportURL: URL?
     let sound = SoundEngine()
+    private var scopeOwner: UUID?
+    func showScope(owner: UUID, target: Int) {
+        scopeOwner = owner; cr_scope_select(sound.core, Int32(target))
+    }
+    func hideScope(owner: UUID) {
+        guard scopeOwner == owner else { return }
+        scopeOwner = nil; cr_scope_select(sound.core, -1)
+    }
     private let folder: URL
     private var saveWork: Task<Void, Never>?
     private var dirty = false

@@ -563,7 +563,7 @@ struct ParameterKnob: View {
         }, set: { fraction in
             let mapped = lower + fraction * (upper - lower)
             value = logarithmic ? exp(mapped) : mapped
-        })).frame(minWidth: 58, minHeight: 62)
+        })).frame(minWidth: 58, minHeight: 56)
     }
 }
 struct PadSettings: View {
@@ -645,6 +645,7 @@ struct EffectsView: View {
     @State private var selectedEffect = RackEffect.graphic
     @State private var showLimiter = false
     @State private var showResponse = false
+    @State private var scopeOwner = UUID()
     init(studio: Studio, pad: Int? = nil, busID: UUID? = nil, masteringDesk: Bool = false, initialEffect: RackEffect = .graphic, initialLimiter: Bool = false) {
         self.studio = studio; self.pad = pad; self.busID = busID; self.masteringDesk = masteringDesk
         _selectedEffect = State(initialValue: initialEffect); _showLimiter = State(initialValue: initialLimiter)
@@ -685,9 +686,9 @@ struct EffectsView: View {
         Group {
             if masteringDesk { masterWorkspace } else { inlineRack }
         }
-        .onAppear {cr_scope_select(studio.sound.core,Int32(scopeTarget))}
-        .onChange(of:scopeTarget) {_,next in cr_scope_select(studio.sound.core,Int32(next))}
-        .onDisappear {cr_scope_select(studio.sound.core,-1)}
+        .onAppear { studio.showScope(owner: scopeOwner, target: scopeTarget) }
+        .onChange(of:scopeTarget) {_,next in studio.showScope(owner: scopeOwner, target: next) }
+        .onDisappear { studio.hideScope(owner: scopeOwner) }
         .sheet(isPresented:$plugins,onDismiss:{ studio.savePluginStates(); studio.flush() }) {
             PluginDesk(pad:pad,masterOnly:pad == nil,studio:studio)
         }
@@ -727,10 +728,10 @@ struct EffectsView: View {
             if busID == nil { Button("AUv3 effect…") { plugins = true } }
         } label: { Label("Add FX", systemImage: "plus.circle.fill") }.buttonStyle(.bordered)
     }
-    private func response(_ effect: RackEffect) -> some View {
+    private func response(_ effect: RackEffect, height: CGFloat) -> some View {
         TimelineView(.animation(minimumInterval: 0.08, paused: !studio.playing || studio.session.automation?.isEmpty != false)) { _ in
             RackPlot(effect: effect, rack: busID != nil ? rack : studio.displayRack(rack, target: pad ?? 64),
-                     bpm: studio.session.tempo, height: masteringDesk ? 138 : 82)
+                     bpm: studio.session.tempo, height: height)
         }.frame(maxWidth: .infinity)
     }
     private func bandGain(_ i: Int) -> Binding<Double> {
@@ -850,8 +851,7 @@ struct EffectsView: View {
     private func effectDisplay(_ effect: RackEffect, height: CGFloat) -> some View {
         Group {
             if showResponse && effect != .reverb && effect != .delay {
-                RackPlot(effect: effect, rack: busID != nil ? rack : studio.displayRack(rack, target: pad ?? 64),
-                         bpm: studio.session.tempo, height: max(40, height - 20))
+                response(effect, height: max(40, height - 20))
             } else {
                 EffectWaveforms(studio: studio, target: scopeTarget, stage: effect.scopeStage, height: height)
             }
@@ -873,13 +873,13 @@ struct EffectsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     if showLimiter {
                         if let settings = studio.session.limiter {
-                            LimiterPanel(studio: studio, settings: settings, compact: true, displayHeight: min(180, max(90, geo.size.height * 0.44)))
+                            LimiterPanel(studio: studio, settings: settings, compact: true, displayHeight: geo.size.height < 300 ? 90 : min(180, geo.size.height * 0.44))
                         } else {
                             Button("Add master limiter") { studio.setLimiter(MasterLimit()) }.buttonStyle(.bordered)
                         }
                     } else {
                         effectTitle(selectedEffect)
-                        effectDisplay(selectedEffect, height: min(260, max(90, geo.size.height * 0.44)))
+                        effectDisplay(selectedEffect, height: geo.size.height < 300 ? 90 : min(260, geo.size.height * 0.44))
                         ScrollView {
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 66), spacing: 4)], spacing: 4) {
                                 controls(selectedEffect)
@@ -896,7 +896,7 @@ struct EffectsView: View {
             DeskCaption("Master chain")
             ForEach(RackEffect.allCases.filter { $0.active(rack) || $0 == .graphic || $0 == selectedEffect }, id: \.self) { effect in
                 Button { selectedEffect = effect; showLimiter = false } label: {
-                    chainLabel(effect.rawValue, enabled: effect.active(rack), selected: !showLimiter && selectedEffect == effect)
+                    chainLabel(effect == .reverb ? "Reverb" : effect.rawValue, enabled: effect.active(rack), selected: !showLimiter && selectedEffect == effect)
                 }.buttonStyle(.plain)
             }
             Button { showLimiter = true } label: {
@@ -907,18 +907,18 @@ struct EffectsView: View {
             }
             addMenu.font(.caption)
             Toggle(isOn: $studio.writeAutomation) {
-                Text("WRITE AUTOMATION").font(.system(size: 10, weight: .medium))
+                Text("WRITE AUTO").font(.system(size: 10, weight: .medium)).lineLimit(1)
                     .frame(maxWidth: .infinity, minHeight: 36)
             }.toggleStyle(.button)
             Button { Task { await studio.bounce(resample: false) } } label: {
-                Label("Bounce WAV", systemImage: "square.and.arrow.up").font(.caption.bold()).frame(maxWidth: .infinity)
+                Label("Bounce WAV", systemImage: "square.and.arrow.up").font(.system(size: 10, weight: .medium)).lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: .infinity)
             }.buttonStyle(.borderedProminent).foregroundStyle(Paint.ground)
         }.deskPanel()
     }
     private func chainLabel(_ title: String, enabled: Bool, selected: Bool) -> some View {
         HStack(spacing: 5) {
             Circle().fill(enabled ? Paint.mint : Color.secondary.opacity(0.4)).frame(width: 6, height: 6)
-            Text(title).font(.caption.bold()).lineLimit(2)
+            Text(title).font(.system(size: 11, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.65)
             Spacer()
         }.padding(7).background(selected ? Paint.accent.opacity(0.12) : Paint.raised, in: RoundedRectangle(cornerRadius: 2))
             .overlay { RoundedRectangle(cornerRadius: 2).strokeBorder(selected ? Paint.accent : Paint.line) }
@@ -926,7 +926,7 @@ struct EffectsView: View {
     }
     private var outputPanel: some View {
         VStack(alignment: .leading, spacing: 6) {
-            DeskCaption("Master output")
+            DeskCaption("Output")
             HStack {
                 StereoPeakMeter(studio: studio, target: 64).frame(width: 22, height: 70)
                 DeskDial(label: "Gain", valueText: gainReadout(studio.session.outputLevel ?? 1),
@@ -946,7 +946,7 @@ struct EffectsView: View {
     }
     private func meterValue(_ title: String, _ reading: Float, _ unit: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            DeskCaption(title)
+            DeskCaption(title).minimumScaleFactor(0.65)
             Text(reading <= -199 ? "—" : String(format: "%.1f %@", reading, unit)).font(.caption.monospacedDigit())
         }
     }
@@ -954,10 +954,16 @@ struct EffectsView: View {
                            enabled: WritableKeyPath<Rack, Bool?>, initial: Double) -> some View {
         VStack(spacing: 0) {
             knob(title, Binding(get: { rack[keyPath:frequency] ?? initial }, set: { value in
-                var next = rack; next[keyPath:frequency] = value; next[keyPath:enabled] = true; setRack(next)
+                var next = rack; next[keyPath:frequency] = value; next[keyPath:enabled] = true
+                next.enabledEffects = RackEffect.allCases.filter { $0 == .graphic || $0.active(rack) }.map(\.rawValue)
+                setRack(next)
             }), 20...20000, "%.0f Hz", log: true)
             Button(rack[keyPath:enabled] == true ? "ON" : "OFF") {
-                var next = rack; next[keyPath:enabled] = next[keyPath:enabled] != true; setRack(next)
+                var next = rack; next[keyPath:enabled] = next[keyPath:enabled] != true
+                if next[keyPath:enabled] == true {
+                    next.enabledEffects = RackEffect.allCases.filter { $0 == .graphic || $0.active(rack) }.map(\.rawValue)
+                }
+                setRack(next)
             }.font(.system(size: 9, weight: .medium)).frame(height: 20)
                 .accessibilityLabel(title + " enabled")
         }

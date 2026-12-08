@@ -49,16 +49,19 @@ import CoreMIDI
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 820, height: 315))
         defer { window.isHidden = true }
         for size in [CGSize(width: 580, height: 260), CGSize(width: 820, height: 315), CGSize(width: 1194, height: 680)] {
-            for effect in [RackEffect.graphic, .compression, .crush, .reverb] {
-                let host = UIHostingController(rootView: EffectsView(studio: studio, masteringDesk: true, initialEffect: effect).preferredColorScheme(.dark))
+            for index in 0..<5 {
+                let effect = [RackEffect.graphic, .compression, .crush, .reverb, .graphic][index]
+                let host = UIHostingController(rootView: EffectsView(studio: studio, masteringDesk: true, initialEffect: effect, initialLimiter: index == 4).preferredColorScheme(.dark))
                 window.frame = CGRect(origin: .zero, size: size); window.rootViewController = host; window.isHidden = false
                 host.view.frame = window.bounds; window.layoutIfNeeded()
                 try await Task.sleep(nanoseconds: 500_000_000)
                 host.view.layoutIfNeeded()
+                var bins = Array(repeating: CRWaveBin(), count: 192)
+                XCTAssertGreaterThan(cr_scope_read(studio.sound.core, 64, Int32(index == 4 ? 7 : effect.scopeStage), &bins, 192), 0, "Live display must survive an effect view change")
                 let renderer = UIGraphicsImageRenderer(bounds: host.view.bounds)
                 let image = renderer.image { _ in host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) }
                 let attachment = XCTAttachment(image: image)
-                attachment.name = "Master-\(effect.rawValue)-\(Int(size.width))"
+                attachment.name = "Master-\(index == 4 ? "Limiter" : effect.rawValue)-\(Int(size.width))"
                 attachment.lifetime = .keepAlways; add(attachment)
             }
         }
