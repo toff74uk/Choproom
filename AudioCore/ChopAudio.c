@@ -52,7 +52,9 @@ float cr_transfer(CRMix m,int stage,float x) {
 typedef struct {
     EQState eq;
     CRMix mix;
-    float filterG, filterK, filterA, s1[2], s2[2], detector, driveGain, driveNorm;
+    EQFilter filter;
+    double filterState[EQ_MAX_SECTIONS][2][2];
+    float detector, driveGain, driveNorm;
     float echo[2][ECHO], comb[2][4][COMB], diffuser[2][2][DIFF];
     int echoPos, combPos[2][4], diffPos[2][2];
     float attack, release, makeup, crushLevels, crushDrive, crushFilter, crushState[2], held[2], phase;
@@ -110,11 +112,16 @@ struct CREngine {
 };
 
 static void apply_mix(RackDSP *e, CRMix fx) {
+    if(e->mix.cutoff!=fx.cutoff || e->mix.resonance!=fx.resonance ||
+       e->mix.filterSlope!=fx.filterSlope || e->mix.filterHighPass!=fx.filterHighPass || e->eq.gain==0) {
+        EQFilter next=rack_filter_design(&fx);
+        if(next.count!=e->filter.count || e->mix.filterHighPass!=fx.filterHighPass ||
+           cut_order(e->mix.filterSlope)!=cut_order(fx.filterSlope))
+            memset(e->filterState,0,sizeof(e->filterState));
+        e->filter=next;
+    }
     eq_update(&e->eq, &e->mix, &fx);
     e->mix = fx;
-    e->filterG = tanf(3.14159265f * clampf(fx.cutoff, 40, 18000) / CR_RATE);
-    e->filterK = 1.f / (.707f + 4.f * clampf(fx.resonance, 0, 1));
-    e->filterA = 1.f / (1.f + e->filterG * (e->filterG + e->filterK));
     e->driveGain = 1 + fx.drive * 14;
     e->driveNorm = 1.f / tanhf(e->driveGain);
     e->attack=1-expf(-1/(CR_RATE*clampf(fx.compressor.attackMS,.1f,200)/1000));
@@ -433,7 +440,7 @@ static double step_length(const CREngine *e) {
     return CR_RATE * 15. / e->bpm * (1 + (e->step % 2 ? -1 : 1) * e->swing);
 }
 static bool has_fx(CRMix m) {
-    return m.cutoff<17999 || m.resonance || m.drive || m.crush || m.delay || m.reverb ||
+    return filter_active(&m) || m.drive || m.crush || m.delay || m.reverb ||
            m.compression || eq_active(&m);
 }
 static void set_rack(CREngine *e,int n,CRMix m) {
@@ -820,10 +827,7 @@ static void process_rack(RackDSP *e,double bpm,float *left,float *right,int fram
                 } else x=roundf(x*levels)/levels;
             }
             if(scope) taps[3][ch]=x;
-            float hp=(x-(e->filterK+e->filterG)*e->s1[ch]-e->s2[ch])*e->filterA;
-            float band=e->filterG*hp+e->s1[ch], low=e->filterG*band+e->s2[ch];
-            e->s1[ch]=e->filterG*hp+band; e->s2[ch]=e->filterG*band+low;
-            if (e->mix.cutoff<17999 || e->mix.resonance>0) x=low;
+            x=(float)filter_process(&e->filter,e->filterState,ch,x);
             if(scope) taps[4][ch]=x;
             x=eq_process(&e->eq,ch,x);
             if(scope) taps[5][ch]=x;

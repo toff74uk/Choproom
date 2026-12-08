@@ -48,6 +48,8 @@ typedef struct {
     CRCrusher crusher;
     CRReverb room;
     CREQOptions equalizer;
+    bool filterHighPass;
+    int32_t filterSlope; // Zero retains the original 12 dB/oct low-pass and open-cutoff bypass.
 } CRMix;
 
 // Frequency magnitude in dB, or steady-state output amplitude for a transfer plot.

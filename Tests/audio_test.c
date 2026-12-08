@@ -79,6 +79,50 @@ static void advanced_effect_tests(void) {
     puts("Advanced FX passed: compression timing/knee/makeup/linking, crusher rate/depth/filter, reverb delay/decay/size/width/damping, dry bypass.");
 }
 
+static void resonant_filter_tests(void) {
+    CREngine *e=cr_create(); assert(e);
+    const double pi=3.141592653589793;
+    const int slopes[]={6,12,18,24,30,36,48,72,96};
+    for(int hp=0;hp<=1;hp++) for(size_t i=0;i<sizeof(slopes)/sizeof(slopes[0]);i++) {
+        CRMix m={.cutoff=1000,.filterHighPass=hp,.filterSlope=slopes[i]};
+        double hz=hp ? 500 : 2000;
+        double ratio=tan(pi*hz/CR_RATE)/tan(pi*m.cutoff/CR_RATE);
+        if(hp) ratio=1/ratio;
+        double expected=-10*log10(1+pow(ratio,slopes[i]/3.));
+        assert(fabs(cr_response(m,false,hz)-expected)<.01);
+        assert(fabs(cr_response(m,false,hp ? 5000 : 200))<.2);
+        assert(fabs(cr_response(m,true,hz))<1e-9); // Independent of the parametric EQ.
+        double atCutoff=cr_response(m,false,m.cutoff);
+        m.resonance=.45f;
+        assert(cr_response(m,false,m.cutoff)-atCutoff>(slopes[i]==6 ? -1e-9 : 10));
+        // Measure stereo tones at cutoff and in the stop band against the plotted response.
+        for(int tone=0;tone<2;tone++) {
+            double frequency=tone==0 ? hz : m.cutoff;
+            assert(cr_mix(e,m));
+            for(int block=0;block<12;block++) {
+                cr_begin_block(e,left,right,882);
+                for(int j=0;j<882;j++) {
+                    left[j]=.05f*(float)sin(2*pi*frequency*(882*block+j)/CR_RATE);
+                    right[j]=-left[j]/2;
+                }
+                cr_process_master(e,left,right,882);
+            }
+            double measured=10*log10(energy(left,0,882)/(.05*.05*441));
+            assert(fabs(measured-cr_response(m,false,frequency))<.01);
+            assert(fabs(energy(right,0,882)/energy(left,0,882)-.25)<.0001);
+        }
+    }
+    CRMix legacy={.cutoff=830,.resonance=.23f};
+    double r=tan(pi*1500/CR_RATE)/tan(pi*legacy.cutoff/CR_RATE);
+    assert(fabs(cr_response(legacy,false,1500)+20*log10(hypot(1-r*r,r/(.707+4*legacy.resonance))))<.00001);
+    legacy.cutoff=18000; legacy.resonance=0;
+    assert(cr_response(legacy,false,200)==0);
+    legacy.filterHighPass=true;
+    assert(cr_response(legacy,false,200)<-70);
+    cr_destroy(e);
+    puts("Resonant filter passed: high-pass and low-pass audio, nine slopes, stereo, resonance and legacy response.");
+}
+
 static void mastering_eq_tests(void) {
     CREngine *e=cr_create(); assert(e);
     cr_scope_select(e,64);
@@ -200,6 +244,7 @@ static void chop_loop_tests(void) {
 int main(void) {
     chop_loop_tests();
     mastering_eq_tests();
+    resonant_filter_tests();
     advanced_effect_tests();
     CREngine *e=cr_create(); assert(e);
     for(int i=0;i<N;i++) { src[i*2]=.52f; src[i*2+1]=.24f; }

@@ -72,6 +72,7 @@ import CoreMIDI
         session.pads[3].fx?.crush = 0.6
         session.rack.room = ReverbSettings(decay: 3, preDelay: 42, size: 0.8, damping: 4000, lowCut: 200, width: 0.6)
         session.rack.reverb = 0.2
+        session.rack.filterHighPass = true; session.rack.filterSlope = 48
         let data = try JSONEncoder().encode(session)
         let restored = try JSONDecoder().decode(Session.self, from: data).validated()
         XCTAssertEqual(restored.rack.compressor, session.rack.compressor)
@@ -79,14 +80,20 @@ import CoreMIDI
         XCTAssertEqual(restored.pads[3].fx?.crusher, session.pads[3].fx?.crusher)
         XCTAssertEqual(restored.rack.native.compressor.attackMS, 3)
         XCTAssertEqual(restored.rack.native.room.preDelayMS, 42)
+        XCTAssertTrue(restored.rack.native.filterHighPass)
+        XCTAssertEqual(restored.rack.native.filterSlope, 48)
         XCTAssertEqual(restored.pads[3].fx?.native.crusher.rate, 8000)
         let legacyData = Data(#"{"cutoff":18000,"resonance":0,"drive":0,"crush":0.4,"compression":0.2,"delay":0,"reverb":0.3}"#.utf8)
         let legacy = try JSONDecoder().decode(Rack.self, from: legacyData)
         XCTAssertNil(legacy.compressor); XCTAssertNil(legacy.crusher); XCTAssertNil(legacy.room)
+        XCTAssertFalse(legacy.native.filterHighPass)
+        XCTAssertEqual(legacy.native.filterSlope, 0)
         XCTAssertFalse(legacy.native.compressor.enabled)
         XCTAssertFalse(legacy.native.crusher.enabled)
         XCTAssertFalse(legacy.native.room.enabled)
-        var invalid = restored; invalid.rack.room?.decay = -1
+        var invalid = restored; invalid.rack.filterSlope = 11
+        XCTAssertThrowsError(try invalid.validated())
+        invalid = restored; invalid.rack.room?.decay = -1
         XCTAssertThrowsError(try invalid.validated())
     }
 
@@ -123,17 +130,18 @@ import CoreMIDI
         rack.crusher = CrusherSettings(); rack.crush = 0.4
         rack.room = ReverbSettings(); rack.reverb = 0.15
         rack.bands = [3, -3, 1, 2]
+        rack.cutoff = 600; rack.filterHighPass = true; rack.filterSlope = 24
         var eq = EQSettings(); eq.highPassSlope = 24; eq.lowPassSlope = 48
         rack.eqSettings = eq; rack.highPassOn = true; rack.highPassHz = 38
         rack.lowPassOn = true; rack.lowPassHz = 15800
-        rack.enabledEffects = [RackEffect.graphic.rawValue, RackEffect.compression.rawValue, RackEffect.crush.rawValue, RackEffect.reverb.rawValue]
+        rack.enabledEffects = [RackEffect.graphic.rawValue, RackEffect.compression.rawValue, RackEffect.crush.rawValue, RackEffect.reverb.rawValue, RackEffect.cutoff.rawValue]
         studio.setMasterRack(rack); studio.setLimiter(MasterLimit())
         studio.transport()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 820, height: 315))
         defer { window.isHidden = true }
         for size in [CGSize(width: 580, height: 260), CGSize(width: 820, height: 315), CGSize(width: 1194, height: 680)] {
-            for index in 0..<5 {
-                let effect = [RackEffect.graphic, .compression, .crush, .reverb, .graphic][index]
+            for index in 0..<6 {
+                let effect = [RackEffect.graphic, .compression, .crush, .reverb, .graphic, .cutoff][index]
                 let host = UIHostingController(rootView: EffectsView(studio: studio, masteringDesk: true, initialEffect: effect, initialLimiter: index == 4).preferredColorScheme(.dark))
                 window.frame = CGRect(origin: .zero, size: size); window.rootViewController = host; window.isHidden = false
                 host.view.frame = window.bounds; window.layoutIfNeeded()
@@ -146,7 +154,7 @@ import CoreMIDI
                 let renderer = UIGraphicsImageRenderer(bounds: host.view.bounds)
                 let image = renderer.image { _ in host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true) }
                 let attachment = XCTAttachment(image: image)
-                attachment.name = "Master-\(index == 4 ? "Limiter" : effect.rawValue)-\(Int(size.width))"
+                attachment.name = "Master-\(index == 4 ? "Limiter" : effect.title)-\(Int(size.width))"
                 attachment.lifetime = .keepAlways; add(attachment)
                 if index == 1 {
                     var adjusted = rack

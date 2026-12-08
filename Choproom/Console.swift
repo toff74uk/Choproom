@@ -89,7 +89,7 @@ struct Console: View {
                         }
                     }
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, page == .chop ? 3 : 6)
                 .padding(.horizontal, landscape && page == .pads ? 8 : 6)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 HStack(spacing: 0) {
@@ -99,13 +99,17 @@ struct Console: View {
                             Text(destination.rawValue.uppercased())
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(current ? Color.white : Color(white: 0.8))
-                                .frame(maxWidth: .infinity).frame(height: 30)
-                                .background(current ? Paint.accent : Paint.panel)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .contentShape(Rectangle())
+                                .background { Rectangle().fill(current ? Paint.accent : Paint.panel) }
                                 .overlay(alignment: .trailing) { Rectangle().fill(Paint.line).frame(width: 1) }
                         }.buttonStyle(.plain).accessibilityAddTraits(current ? .isSelected : [])
                     }
-                }.frame(height: 30).background(Paint.panel)
-            }.background(Paint.ground.ignoresSafeArea())
+                }.frame(height: 25)
+            }
+            .padding(.bottom, min(geo.safeAreaInsets.bottom, 13))
+            .background(Paint.ground.ignoresSafeArea())
+            .ignoresSafeArea(.container, edges: .bottom)
         }
         .onAppear { cr_monitor_peaks(studio.sound.core, page == .mixer || page == .fx) }
         .onChange(of: page) { _, next in cr_monitor_peaks(studio.sound.core, next == .mixer || next == .fx) }

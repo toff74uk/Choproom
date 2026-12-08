@@ -515,7 +515,13 @@ struct PadSettings: View {
 enum RackEffect: String, CaseIterable {
     case compression = "Compressor", drive = "Saturation", crush = "Bitcrusher"
     case graphic = "Graphic EQ", cutoff = "Low-pass filter", delay = "Tempo delay", reverb = "Room reverb"
-    var title: String { self == .graphic ? "Parametric EQ" : rawValue }
+    var title: String {
+        switch self {
+        case .graphic: return "Parametric EQ"
+        case .cutoff: return "Filter"
+        default: return rawValue
+        }
+    }
     var scopeStage:Int {
         switch self {case .compression:return 0;case .drive:return 1;case .crush:return 2
         case .cutoff:return 3;case .graphic:return 4;case .delay:return 5;case .reverb:return 6}
@@ -534,7 +540,8 @@ enum RackEffect: String, CaseIterable {
     func active(_ rack: Rack) -> Bool {
         if let enabled = rack.enabledEffects { return enabled.contains(rawValue) }
         if self == .graphic { return rack.highPassOn == true || rack.lowPassOn == true || (0..<4).contains { rack.band($0) != 0 } }
-        return self == .cutoff ? rack.cutoff < 18_000 || rack.resonance > 0 : rack[keyPath:key] > 0
+        if self == .cutoff { return rack.filterHighPass == true || rack.filterSlope != nil || rack.cutoff < 18_000 || rack.resonance > 0 }
+        return rack[keyPath:key] > 0
     }
 }
 
@@ -579,6 +586,7 @@ struct EffectsView: View {
             next.eqSettings = nil; next.eqAlternate = nil; next.eqSlotB = nil
         } else if effect == .cutoff {
             next.cutoff = on ? 8000 : 18000; next.resonance = 0
+            next.filterHighPass = nil; next.filterSlope = on ? 12 : nil
         } else { next[keyPath:effect.key] = on ? 0.25 : 0 }
         if on {
             if effect == .compression { next.compressor = next.compressor ?? CompressorSettings(); next.compression = 1 }
@@ -719,8 +727,24 @@ struct EffectsView: View {
             knob("Width", roomBinding(\.width), 0...1, "%.2f")
             wetKnob(effect)
         } else if effect == .cutoff {
+            Picker("Filter type", selection: Binding(get: { rack.filterHighPass == true }, set: { highPass in
+                var next = rack
+                next.filterHighPass = highPass
+                next.filterSlope = rack.filterSlope ?? 12
+                setRack(next)
+            })) {
+                Text("Low-pass").tag(false)
+                Text("High-pass").tag(true)
+            }.pickerStyle(.menu).font(.caption).labelsHidden().accessibilityLabel("Filter type")
+            Picker("Filter slope", selection: Binding(get: { rack.filterSlope ?? 12 }, set: { slope in
+                var next = rack; next.filterSlope = slope; setRack(next)
+            })) {
+                ForEach(EQSettings.slopes, id: \.self) { slope in Text("\(slope) dB/oct").tag(slope) }
+            }.pickerStyle(.menu).font(.caption).labelsHidden().accessibilityLabel("Filter slope")
             knob("Cutoff", Binding(get: { rack.cutoff }, set: { change(\.cutoff, $0) }), 40...18000, "%.0f Hz", log: true)
-            knob("Resonance", Binding(get: { rack.resonance*100 }, set: { change(\.resonance, $0/100) }), 0...100, "%.0f%%")
+            if rack.filterSlope != 6 {
+                knob("Resonance", Binding(get: { rack.resonance*100 }, set: { change(\.resonance, $0/100) }), 0...100, "%.0f%%")
+            }
         } else {
             knob("Amount", Binding(get: { rack[keyPath:effect.key]*100 }, set: { change(effect.key, $0/100) }), 0...100, "%.0f%%")
         }

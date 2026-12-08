@@ -49,25 +49,39 @@ private struct ChopDesk: View {
 
     var body: some View {
         GeometryReader { geo in
-            let height = max(226, geo.size.height)
-            ScrollView(.vertical) {
+            let railWidth = min(268, max(184, geo.size.width * 0.28))
+            HStack(spacing: 6) {
                 VStack(spacing: 4) {
-                    header.frame(height: controlHeight)
                     ChopWave(studio: studio, source: source, span: $span, origin: $origin, touched: waveTap)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     HStack(spacing: 4) {
-                        tab("Pads", active: !inspector) { inspector = false }
-                        tab("Slice", active: inspector) { inspector = true }
-                        modeTools
-                        Spacer(minLength: 2)
-                        previewTools
-                        editTools
+                        trimDial("Start", part)
+                        trimDial("End", part + 1)
+                        Spacer(minLength: 0)
+                        previewTools.fixedSize(horizontal: true, vertical: false)
+                        ViewThatFits(in: .horizontal) {
+                            editTools.fixedSize(horizontal: true, vertical: false)
+                            editMenu
+                        }
                     }.frame(height: controlHeight)
-                    if inspector { sliceInspector.frame(height: max(82, height*0.30)) }
-                    else { padGrid.frame(height: max(82, height*0.30)) }
-                }.frame(minWidth: geo.size.width, maxWidth: .infinity)
-                    .frame(height: height)
-            }.scrollBounceBehavior(.basedOnSize)
+                }
+                ScrollView(.vertical) {
+                    VStack(spacing: 4) {
+                        sampleRow.frame(height: controlHeight)
+                        HStack(spacing: 4) {
+                            methodMenu
+                            modeTools
+                        }.frame(height: controlHeight)
+                        HStack(spacing: 4) {
+                            tab("Pads", active: !inspector) { inspector = false }
+                            tab("Slice", active: inspector) { inspector = true }
+                            Spacer(minLength: 0)
+                            bankMenu
+                        }.frame(height: controlHeight)
+                        if inspector { sliceInspector } else { padGrid }
+                        sendButton.frame(height: controlHeight)
+                    }.frame(height: max(geo.size.height, 4 * controlHeight + 132))
+                }.scrollBounceBehavior(.basedOnSize).frame(width: railWidth)
+            }
         }.font(.caption).buttonStyle(.plain)
             .onDisappear { studio.stopChopPreview(); studio.endChopGesture() }
             .task(id: sent) {
@@ -84,7 +98,7 @@ private struct ChopDesk: View {
             }
     }
 
-    private var header: some View {
+    private var sampleRow: some View {
         HStack(spacing: 5) {
             Menu {
                 Button("Sample library", action: library)
@@ -102,21 +116,36 @@ private struct ChopDesk: View {
                 }
             }.accessibilityLabel("Sample library, " + source.name)
             Spacer(minLength: 2)
-            ForEach(ChopMethod.allCases, id: \.self) { method in
-                tab(method.rawValue, active: options.method == method) { choose(method) }
-            }
             key("Undo", "arrow.uturn.backward", disabled: studio.undoChops.isEmpty) { studio.recallChops(redo: false) }
             key("Redo", "arrow.uturn.forward", disabled: studio.redoChops.isEmpty) { studio.recallChops(redo: true) }
-            Menu {
-                ForEach(bankLetters.indices, id: \.self) { b in
-                    Button("Bank " + bankLetters[b]) { studio.selectBank(b) }
-                }
-            } label: { Text("Bank " + bankLetters[studio.bank]).lineLimit(1).padding(.horizontal, 4) }
-            Button { requestSend(all: true) } label: {
-                Text(sent ?? "Send \(source.count)").bold().lineLimit(1).padding(.horizontal, 9)
-                    .frame(minHeight: controlHeight).background(Paint.accent, in: RoundedRectangle(cornerRadius: 4))
-            }.accessibilityLabel(sent ?? "Send \(source.count) slices to bank " + bankLetters[studio.bank])
         }
+    }
+
+    private var methodMenu: some View {
+        Menu {
+            Picker("Chop method", selection: Binding(get: { options.method }, set: { choose($0) })) {
+                ForEach(ChopMethod.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+        } label: {
+            HStack(spacing: 3) { Text(options.method.rawValue).bold(); Image(systemName: "chevron.down") }
+                .lineLimit(1).fixedSize().padding(.horizontal, 4)
+        }.accessibilityLabel("Chop method, " + options.method.rawValue)
+    }
+
+    private var bankMenu: some View {
+        Menu {
+            ForEach(bankLetters.indices, id: \.self) { b in
+                Button("Bank " + bankLetters[b]) { studio.selectBank(b) }
+            }
+        } label: { Text("Bank " + bankLetters[studio.bank]).lineLimit(1).padding(.horizontal, 4) }
+    }
+
+    private var sendButton: some View {
+        Button { requestSend(all: true) } label: {
+            Text(sent ?? "Send \(source.count) to bank " + bankLetters[studio.bank]).bold().lineLimit(1)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Paint.accent, in: RoundedRectangle(cornerRadius: 4))
+        }.accessibilityLabel(sent ?? "Send \(source.count) slices to bank " + bankLetters[studio.bank])
     }
 
     private func tab(_ title: String, active: Bool, _ action: @escaping () -> Void) -> some View {
@@ -149,14 +178,12 @@ private struct ChopDesk: View {
     @ViewBuilder private var modeTools: some View {
         switch options.method {
         case .transient:
-            HStack(spacing: 3) {
-                Slider(value: Binding(get: { Double(options.sensitivity) }, set: { value in
-                    choose(.transient) { $0.sensitivity = Int(value) }
-                }), in: 0...100, step: 1, onEditingChanged: { active in
-                    if active { studio.beginChopGesture() } else { studio.endChopGesture() }
-                }).frame(minWidth: 45, maxWidth: 110).accessibilityLabel("Transient sensitivity")
-                Text("\(options.sensitivity)%").monospacedDigit()
-            }
+            DeskDial(label: "Sensitivity", valueText: "\(options.sensitivity)%", value: Binding(get: {
+                Double(options.sensitivity) / 100
+            }, set: { fraction in
+                let sensitivity = Int((fraction * 100).rounded())
+                if sensitivity != options.sensitivity { choose(.transient) { $0.sensitivity = sensitivity } }
+            }), compact: true, onEditingChanged: chopGesture)
         case .equal:
             HStack(spacing: 3) {
                 key("Fewer slices", "minus", disabled: options.equalCount == 1) { choose(.equal) { $0.equalCount -= 1 } }
@@ -171,7 +198,7 @@ private struct ChopDesk: View {
             }
         case .manual:
             tab("Snap 1/16", active: options.snap) { studio.editChops { $0.options.snap.toggle() } }
-            ViewThatFits { Text(source.count < 16 ? "Tap wave to chop" : "16 of 16 slices").foregroundStyle(.secondary); EmptyView() }
+
         }
     }
 
@@ -193,21 +220,31 @@ private struct ChopDesk: View {
         }
     }
 
+    private func split() {
+        studio.editChops { $0.insert(at: (region.start + region.end) / 2) }
+    }
+    private var cannotSplit: Bool { source.count == 16 || region.end - region.start < 2 }
     private var editTools: some View {
         HStack(spacing: 3) {
-            key("Split selected slice", "scissors", disabled: source.count == 16 || region.end-region.start < 2) {
-                studio.editChops { $0.insert(at: (region.start+region.end)/2) }
-            }
-            key("Merge with next slice", "arrow.right.and.line.vertical.and.arrow.left", disabled: part+1 >= source.count) {
-                studio.editChops { $0.remove(boundary: part+1) }
-            }
-            key("Remove selected chop marker", "trash", disabled: part == 0) { studio.editChops { $0.remove(boundary: part) } }
+            key("Split selected slice", "scissors", disabled: cannotSplit, split)
             key("Zoom out", "minus.magnifyingglass", disabled: span >= 1) { zoom(span*2) }
             key("Zoom in", "plus.magnifyingglass", disabled: span <= 1/Double(source.frames)) { zoom(span/2) }
-        }.contextMenu {
+            editMenu
+        }
+    }
+    private var editMenu: some View {
+        Menu {
+            Button("Split selected slice", action: split).disabled(cannotSplit)
+            Button("Merge with next slice") { studio.editChops { $0.remove(boundary: part+1) } }.disabled(part+1 >= source.count)
+            Button("Remove selected chop marker") { studio.editChops { $0.remove(boundary: part) } }.disabled(part == 0)
+            Divider()
+            Button("Zoom in") { zoom(span/2) }.disabled(span <= 1/Double(source.frames))
+            Button("Zoom out") { zoom(span*2) }.disabled(span >= 1)
             Button("Fit selected slice") { zoom(Double(region.end-region.start)/Double(source.frames)*1.12) }
             Button("Show whole sample") { zoom(1) }
-        }
+        } label: {
+            Image(systemName: "ellipsis.circle").frame(width: 30, height: controlHeight)
+        }.accessibilityLabel("Slice edits and zoom")
     }
 
     private func zoom(_ proposed: Double) {
@@ -238,10 +275,10 @@ private struct ChopDesk: View {
 
     private var padGrid: some View {
         VStack(spacing: 4) {
-            ForEach([1,0], id: \.self) { row in
+            ForEach((0..<4).reversed(), id: \.self) { row in
                 HStack(spacing: 4) {
-                    ForEach(0..<8, id: \.self) { col in
-                        pad(row*8+col)
+                    ForEach(0..<4, id: \.self) { col in
+                        pad(row*4+col)
                     }
                 }
             }
@@ -254,7 +291,7 @@ private struct ChopDesk: View {
         let duration = filled ? "\(Int((Double(source.cuts[index+1]-source.cuts[index])*1000/Double(sampleRate)).rounded())) ms" : "Empty"
         return VStack(alignment: .leading, spacing: 2) {
             Text(name).bold()
-            Text(duration).foregroundStyle(.secondary)
+            Text(duration).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.65)
         }.font(.caption2.monospacedDigit()).padding(.leading, 6)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .background(filled ? Paint.raised : Paint.panel, in: RoundedRectangle(cornerRadius: 4))
@@ -272,45 +309,51 @@ private struct ChopDesk: View {
 
     private var sliceInspector: some View {
         VStack(alignment: .leading, spacing: 4) {
+            Text("Slice \(part+1) → " + padName(studio.bank*16+part)).font(.caption.bold())
             HStack {
-                Text("Slice \(part+1) → " + padName(studio.bank*16+part)).font(.subheadline.bold())
-                Spacer()
-                boundary("Start", part)
-                boundary("End", part+1)
-            }
-            HStack(spacing: 4) {
-                ForEach(ChopPlay.allCases, id: \.self) { mode in
-                    tab(mode.rawValue, active: voice.play == mode) { studio.editChops { $0.options.voices[part].play = mode } }
-                }
+                Picker("Trigger", selection: Binding(get: { voice.play }, set: { play in
+                    studio.editChops { $0.options.voices[part].play = play }
+                })) { ForEach(ChopPlay.allCases, id: \.self) { Text($0.rawValue).tag($0) } }
+                    .labelsHidden().fixedSize()
                 tab("Reverse", active: voice.reverse) { studio.editChops { $0.options.voices[part].reverse.toggle() } }
-                Spacer()
-                Menu {
-                    ForEach(bankLetters.indices, id: \.self) { bank in
-                        Menu("Bank " + bankLetters[bank]) {
-                            ForEach(0..<16, id: \.self) { n in
-                                Button(padName(bank*16+n)) { studio.pad = bank*16+n; requestSend(all: false) }
-                            }
+            }.frame(maxHeight: controlHeight)
+            nudgeRow("Start", part)
+            nudgeRow("End", part+1)
+            Menu {
+                ForEach(bankLetters.indices, id: \.self) { bank in
+                    Menu("Bank " + bankLetters[bank]) {
+                        ForEach(0..<16, id: \.self) { n in
+                            Button(padName(bank*16+n)) { studio.pad = bank*16+n; requestSend(all: false) }
                         }
                     }
-                } label: { Label("Send slice", systemImage: "square.and.arrow.up").padding(5) }
-            }
-        }.padding(.horizontal, 6).background(Paint.panel, in: RoundedRectangle(cornerRadius: 4))
+                }
+            } label: { Label("Send slice…", systemImage: "square.and.arrow.up") }
+        }.padding(.horizontal, 6).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(Paint.panel, in: RoundedRectangle(cornerRadius: 4))
     }
 
-    private func boundary(_ title: String, _ index: Int) -> some View {
+    private func chopGesture(_ active: Bool) {
+        if active { studio.beginChopGesture() } else { studio.endChopGesture() }
+    }
+
+    private func trimDial(_ title: String, _ index: Int) -> some View {
+        let bounds = source.bounds(for: index), frame = source.cuts[index]
+        let travel = Double(bounds.upperBound - bounds.lowerBound)
+        return DeskDial(label: title, valueText: String(format: "%.4f s", Double(frame)/Double(sampleRate)),
+                        value: Binding(get: { Double(frame - bounds.lowerBound) / max(1, travel) }, set: { fraction in
+                            studio.move(index, to: bounds.lowerBound + Int((fraction * travel).rounded()))
+                        }), compact: true, onEditingChanged: chopGesture)
+            .frame(minWidth: 70, maxWidth: 100, maxHeight: .infinity).layoutPriority(1).disabled(travel == 0)
+    }
+
+    private func nudgeRow(_ title: String, _ index: Int) -> some View {
         let frame = source.cuts[index], bounds = source.bounds(for: index)
-        return HStack(spacing: 3) {
-            key("Nudge " + title + " earlier", "chevron.left", disabled: frame == bounds.lowerBound) {
-                studio.move(index, to: frame-1)
-            }
-            VStack {
-                Text(title).foregroundStyle(.secondary)
-                Text(String(format: "%.4f s", Double(frame)/Double(sampleRate))).monospacedDigit()
-            }.font(.caption2)
-            key("Nudge " + title + " later", "chevron.right", disabled: frame == bounds.upperBound) {
-                studio.move(index, to: frame+1)
-            }
-        }
+        return HStack(spacing: 4) {
+            Text(title)
+            Spacer()
+            key("Nudge " + title + " one frame earlier", "minus", disabled: frame == bounds.lowerBound) { studio.move(index, to: frame-1) }
+            key("Nudge " + title + " one frame later", "plus", disabled: frame == bounds.upperBound) { studio.move(index, to: frame+1) }
+        }.frame(maxHeight: controlHeight)
     }
 
     private func requestSend(all: Bool) {
