@@ -194,7 +194,7 @@ struct Session: Codable {
     }
 
     func validated() throws -> Self {
-        let racks = [rack] + pads.compactMap(\.fx) + (groups ?? []).map(\.fx)
+        let racks: [Rack] = [rack] + pads.compactMap(\.fx) + (groups ?? []).compactMap(\.fx)
         guard racks.allSatisfy({ ($0.compressor?.valid ?? true) && ($0.crusher?.valid ?? true) && ($0.room?.valid ?? true) })
         else { throw StudioError("An effect contains an invalid parameter value.") }
         let mixerGroups=groups ?? []
