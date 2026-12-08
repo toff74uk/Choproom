@@ -469,26 +469,8 @@ struct StepEditor: View {
     private var trackSettings: some View {
         NavigationStack {
             Form {
-                Section("Track · " + padName(studio.pad) + " · " + studio.padTitle(studio.pad)) {
-                    Picker("Step interval", selection: Binding(get: { lane.interval }, set: { studio.setTrackTiming(interval: $0, gate: lane.gate) })) {
-                        ForEach([1, 2, 4, 8], id: \.self) { Text(note($0)).tag($0) }
-                    }
-                    Picker("Note length", selection: Binding(get: { lane.gate }, set: { studio.setTrackTiming(interval: lane.interval, gate: $0) })) {
-                        Text("Natural").tag(0)
-                        ForEach(1...128, id: \.self) { Text(note($0)).tag($0) }
-                    }
-                    Picker("Track loop", selection: Binding(get: { lane.beats ?? 0 }, set: { studio.setLaneBeats($0 == 0 ? nil : $0) })) {
-                        Text("Follow pattern").tag(0)
-                        ForEach(1...32, id: \.self) { Text("\($0) beats").tag($0) }
-                    }
-                    Button("Apply timing to bank " + bankLetters[studio.bank]) { applyBank = true }
-                    Button("Clear track steps", role: .destructive) { clear = true }
-                }
-                Section("Pattern " + bankLetters[studio.pattern]) {
-                    Stepper("Length · \(studio.session.beats(studio.pattern)) beats", value: Binding(get: { studio.session.beats(studio.pattern) }, set: studio.setBeats), in: 1...32)
-                    Stepper("\(Int(studio.session.tempo)) BPM", value: Binding(get: { Int(studio.session.tempo) }, set: { studio.clock(tempo: Double($0)) }), in: 40...240)
-                    ValueSlider(label: "Swing", readout: "\(Int((50 + studio.session.swing * 50).rounded()))%", value: Binding(get: { studio.session.swing }, set: { studio.clock(swing: $0) }), range: 0...0.5)
-                }
+                Section("Track · " + padName(studio.pad)) { trackTimingSettings }
+                Section("Pattern " + bankLetters[studio.pattern]) { patternTimingSettings }
                 Section("Automation") { AutomationEditor(studio: studio) }
                 Section("Audio") {
                     Button("Resample pattern") { settings = false; Task { await studio.bounce(resample: true) } }
@@ -496,12 +478,46 @@ struct StepEditor: View {
                 }
             }.navigationTitle("Track & pattern").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Done") { settings = false } }
-        .confirmationDialog("Clear steps on " + padName(studio.pad) + "?", isPresented: $clear, titleVisibility: .visible) {
-            Button("Clear steps", role: .destructive) { studio.clearLane() }
+                .confirmationDialog("Clear steps on " + padName(studio.pad) + "?", isPresented: $clear, titleVisibility: .visible) {
+                    Button("Clear steps", role: .destructive) { studio.clearLane() }
+                }
+                .confirmationDialog("Apply timing to all tracks in bank " + bankLetters[studio.bank] + "?", isPresented: $applyBank, titleVisibility: .visible) {
+                    Button("Apply to bank") { studio.setTrackTiming(interval: lane.interval, gate: lane.gate, bankWide: true) }
+                }
         }
-        .confirmationDialog("Apply this timing to all 16 tracks in bank " + bankLetters[studio.bank] + "?", isPresented: $applyBank, titleVisibility: .visible) {
-            Button("Apply to bank") { studio.setTrackTiming(interval: lane.interval, gate: lane.gate, bankWide: true) }
+    }
+    private var trackTimingSettings: some View {
+        let interval = Binding<Int>(get: { lane.interval }, set: { studio.setTrackTiming(interval: $0, gate: lane.gate) })
+        let gate = Binding<Int>(get: { lane.gate }, set: { studio.setTrackTiming(interval: lane.interval, gate: $0) })
+        let beats = Binding<Int>(get: { lane.beats ?? 0 }, set: { studio.setLaneBeats($0 == 0 ? nil : $0) })
+        return Group {
+            Text(studio.padTitle(studio.pad)).foregroundStyle(.secondary)
+            Picker("Step interval", selection: interval) {
+                Text("1/16").tag(1)
+                Text("1/8").tag(2)
+                Text("1/4").tag(4)
+                Text("1/2").tag(8)
+            }
+            Picker("Note length", selection: gate) {
+                Text("Natural").tag(0)
+                ForEach(1...128, id: \.self) { value in Text(note(value)).tag(value) }
+            }
+            Picker("Track loop", selection: beats) {
+                Text("Follow pattern").tag(0)
+                ForEach(1...32, id: \.self) { value in Text("\(value) beats").tag(value) }
+            }
+            Button("Apply timing to bank " + bankLetters[studio.bank]) { applyBank = true }
+            Button("Clear track steps", role: .destructive) { clear = true }
         }
+    }
+    private var patternTimingSettings: some View {
+        let beats = Binding<Int>(get: { studio.session.beats(studio.pattern) }, set: studio.setBeats)
+        let tempo = Binding<Int>(get: { Int(studio.session.tempo) }, set: { studio.clock(tempo: Double($0)) })
+        let swing = Binding<Double>(get: { studio.session.swing }, set: { studio.clock(swing: $0) })
+        return Group {
+            Stepper("Length · \(studio.session.beats(studio.pattern)) beats", value: beats, in: 1...32)
+            Stepper("\(Int(studio.session.tempo)) BPM", value: tempo, in: 40...240)
+            ValueSlider(label: "Swing", readout: "\(Int((50 + studio.session.swing * 50).rounded()))%", value: swing, range: 0...0.5)
         }
     }
 }

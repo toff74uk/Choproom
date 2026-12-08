@@ -4,6 +4,8 @@ A native iPhone and iPad sampler and beat maker. **Choproom** is the waveform ed
 
 Existing sessions can add the demo from **Studio menu → Add disco-house demo**. It uses a free bank and pattern at the current session tempo.
 
+The workspaces share flat charcoal panels, restrained blue selection states and plain text tabs: **Pads, Seq, Sample, Mix, Master**. Red indicates recording and green meters show audio level.
+
 Tap **BPM** beside Play to type the session tempo or adjust it by one BPM, then tap **Set**.
 
 ## Make a beat
@@ -12,7 +14,7 @@ Tap **BPM** beside Play to type the session tempo or adjust it by one BPM, then 
 2. In Choproom, choose equal regions or transient detection. Tap a region to select it, audition it, drag a boundary, or split the selected region. Pinch to zoom, drag the waveform to pan, or tap Fit chop. Drag the START and END handles or use their sliders, including at the outer edges of the sample.
 3. Choose a destination pad, or map all chops to the current bank. Four 4×4 banks provide 64 assignments. Several pads can share a sample with different tuning and playback settings.
 4. In **Edit pad**, sample pads default to **Stretch**. Set length to 25–400% or fit the slice to 1–32 beats at the tempo of the next hit. Pitch moves independently by up to two octaves. **Repitch** links speed and note like a traditional sampler. Previously tuned pads reopen in Repitch. Use the same editor for level, pan, semitone tuning, reverse, hold-to-play, mute and choke groups.
-5. Open **Steps** for an XOX grid with a row per pad. Tap the speaker to audition without recording. Select a row and choose **Sound…** to see, preview and assign a sample or chop, then tap cells to place hits. **Track timing** sets step spacing (1/16 through 1/2), note length (Natural or 1–128 sixteenths), and track loop length. You can copy interval and note length to the whole bank. Hold a step to set velocity (1–127), playback chance (0–100%) and 1–4 evenly spaced hits. Chance is decided once for the whole roll. Starting playback resets the chance sequence so a fresh render and a WAV bounce follow the same variation. Each of the four patterns accepts any whole length from 1 to 32 beats. A pad can follow the sequence or repeat on its own beat count. Use the arrows to edit later beats. Switch between patterns, set 40–240 BPM, and add swing. The record-circle button overdubs live pad hits onto the nearest sixteenth. The mic button records audio.
+5. Open **Seq** for the step grid. Tap a track name to select it, **M** to mute, and a step to toggle a hit. Hold a step to edit velocity (1–127), chance (0–100%) and ratchets (1–4 evenly spaced hits). Changes apply immediately. Drag the bars beneath the grid to shape velocity or choose **Chance** from the lane menu. **Sound** previews and assigns samples or chops. The **Track** panel holds step interval (1/16 through 1/2), note length (Natural or 1–128 sixteenths), track loop length, pattern length, tempo, swing and automation. Each of the four patterns supports 1–32 beats; shorter tracks repeat within the pattern. The arrows page through eight steps on narrower screens or sixteen on wider screens, with a pinned inspector when space permits. Editing pauses playhead following; tap **Follow playhead** to resume. Chance is checked once per ratchet roll, with repeatable variation after starting transport. The record-circle button overdubs live pad hits onto the nearest sixteenth.
 6. Use **Mixer** to set each pad’s volume, mute or solo across all four banks. Open a pad’s **FX → Add FX** for its own built-in processors and one stereo AUv3 insert. Choose **Enable instrument channel** on a mapped instrument pad to give its note an independent audio path. Use **Master → Add FX** to set resonant low-pass filtering, compression, saturation, bitcrushing, tempo delay and room reverb on the master bus.
 7. Open **Studio menu → Plug-ins** or **Master → Add FX → AUv3 effect** for the master insert. Choose one installed AUv3 instrument and one stereo master insert. Loading the first instrument maps 16 chromatic notes to the last empty bank. Use the slot’s mapping control to choose another bank. The pads play notes on touch and release them on lift. Recorded step notes last one sixteenth including swing. **Open** shows the plug-in’s editor, or its published parameters and presets when a custom editor is unavailable.
 8. **Export WAV** shares the full pattern of stereo 44.1 kHz, 16-bit audio with the effects printed. **Resample** puts the same pattern back in the library to chop again. Both use the live audio engine and end on the loop boundary.
@@ -27,7 +29,7 @@ Choose **Mixer → Create bus**, name it Drums or Instruments, and select pads a
 
 Choose **Add FX → Graphic EQ** in Mixer or Master to boost or cut four fixed bands by up to 12 dB. Its separate high-pass and low-pass switches add 12 dB/octave filters with cutoffs from 20 Hz to 20 kHz. Every stock effect shows aligned live IN and OUT waveforms on a shared scale, captured directly before and after its processing stage. The EQ and filter also draw their frequency response. Compressor, saturation and bitcrusher show their input/output curves. Delay shows the repeats at the current tempo. Reverb shows the peak envelope of its wet impulse response.
 
-Enable **Write automation**, play a pattern and move a pad volume, pan or stock FX control. Open **Steps → Automation** to select a pad or the master, choose a control, and add, adjust or remove a point at a sixteenth-note step. The pattern holds each value until its next point, including across the loop boundary. Export and resample include those moves.
+Enable **Write automation**, play a pattern and move a pad volume, pan or stock FX control. Open **Seq → Track → Automation** to select a pad or the master, choose a control, and add, adjust or remove a point at a sixteenth-note step. The pattern holds each value until its next point, including across the loop boundary. Export and resample include those moves.
 
 ## Master limiter
 
@@ -50,7 +52,7 @@ cc -std=c11 -Wall -Wextra -Werror -O2 Tests/audio_test.c AudioCore/ChopAudio.c -
 /tmp/light-studio-test
 ```
 
-GitHub Actions runs the engine checks and the app integration tests on both simulator families.
+GitHub Actions runs the engine checks and the app integration tests on both simulator families. The workspace-screenshots artifacts contain native landscape captures for reviewing the compact phone and wide tablet layouts.
 
 ## Feature direction
 
