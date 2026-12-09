@@ -235,6 +235,8 @@ private struct ChopDesk: View {
     }
     private var editMenu: some View {
         Menu {
+            Button(voice.reverse ? "Play forward":"Reverse slice"){studio.editChops{$0.options.voices[part].reverse.toggle()}}
+            Menu("Trigger"){ForEach(ChopPlay.allCases,id:\.self){play in Button(play.rawValue){studio.editChops{$0.options.voices[part].play=play}}}}
             Button("Split selected slice", action: split).disabled(cannotSplit)
             Button("Merge with next slice") { studio.editChops { $0.remove(boundary: part+1) } }.disabled(part+1 >= source.count)
             Button("Remove selected chop marker") { studio.editChops { $0.remove(boundary: part) } }.disabled(part == 0)

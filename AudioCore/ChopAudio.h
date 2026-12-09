@@ -39,6 +39,18 @@ typedef struct {
     float mix, rate, depth, delayMS, feedback, width;
 } CRModulation;
 typedef struct {
+    bool enabled,highOn,lowOn;
+    int32_t model,highSlope,lowSlope;
+    float highHz,lowHz,highRes,lowRes,driveDB;
+} CRDualFilter;
+typedef struct {
+    float mix,rate,depth,centre,feedback,width;
+} CRPhaser;
+typedef struct {
+    float mix,beats,phase;
+    float curve[16]; // one loop, piecewise linear
+} CRShape;
+typedef struct {
     float hz, q; // Zero selects the legacy centre frequency and Q.
     int32_t shape; // 0 bell, 1 low shelf, 2 high shelf, 3 notch
     bool bypass;
@@ -60,11 +72,14 @@ typedef struct {
     int32_t filterSlope; // Zero retains the original 12 dB/oct low-pass and open-cutoff bypass.
     CRSaturation saturation;
     CRModulation chorus, flanger;
+    CRDualFilter dual;
+    CRPhaser phaser;
+    CRShape shape;
     uint32_t bypassMask; // stage bits, applied after automation
 } CRMix;
 enum { CR_BYPASS_COMP=1u<<0, CR_BYPASS_SAT=1u<<1, CR_BYPASS_CRUSH=1u<<2,
        CR_BYPASS_FILTER=1u<<3, CR_BYPASS_EQ=1u<<4, CR_BYPASS_DELAY=1u<<5,
-       CR_BYPASS_ROOM=1u<<6, CR_BYPASS_CHORUS=1u<<8, CR_BYPASS_FLANGER=1u<<9 };
+       CR_BYPASS_ROOM=1u<<6, CR_BYPASS_CHORUS=1u<<8, CR_BYPASS_FLANGER=1u<<9, CR_BYPASS_PHASER=1u<<10, CR_BYPASS_SHAPE=1u<<11 };
 
 // Frequency magnitude in dB, or steady-state output amplitude for a transfer plot.
 double cr_response(CRMix mix, bool graphic, double hz);

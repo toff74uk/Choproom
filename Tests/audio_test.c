@@ -309,7 +309,30 @@ static void arrangement_tests(void) {
     cr_destroy(e);
     puts("Song scene transitions and scene-specific automation passed.");
 }
+static void creative_effect_tests(void) {
+    static float signal[8192],a[8192],b[8192],c[8192],d[8192];
+    CRMix m={.cutoff=18000};
+    m.dual=(CRDualFilter){.enabled=true,.highOn=true,.lowOn=true,.highSlope=24,.lowSlope=24,.highHz=400,.lowHz=3000};
+    assert(cr_response(m,false,100)<-30);assert(cr_response(m,false,1000)>-2);assert(cr_response(m,false,12000)<-40);
+    for(int model=0;model<6;model++) {
+        m.dual.model=model; m.dual.highRes=.8f;m.dual.lowRes=.8f;
+        for(int i=0;i<8192;i++)signal[i]=.15f*sinf(6.2831853f*1000*i/CR_RATE);
+        effect_signal(m,signal,8192,a,b);assert(energy(a,2000,8192)>0);
+    }
+    m.dual.highOn=m.dual.lowOn=false;
+    m.phaser=(CRPhaser){.mix=.6f,.rate=.35f,.depth=.7f,.centre=900,.feedback=.6f,.width=1};
+    effect_signal(m,signal,8192,a,b);
+    assert(energy(a,2000,8192)>0 && memcmp(signal,a,sizeof(a))!=0);
+    m.bypassMask=CR_BYPASS_PHASER;effect_signal(m,signal,8192,c,d);
+    assert(memcmp(signal,c,sizeof(c))==0);
+    m.phaser.mix=0;m.bypassMask=0;m.shape=(CRShape){.mix=1,.beats=1};
+    effect_signal(m,signal,8192,a,b);assert(energy(a,2000,8192)<1e-6);
+    for(int i=0;i<16;i++)m.shape.curve[i]=1;
+    effect_signal(m,signal,8192,a,b);assert(memcmp(a,signal,sizeof(a))==0);
+    puts("Dual-filter response and six model stability, phaser and drawable volume curve passed.");
+}
 int main(void) {
+    creative_effect_tests();
     arrangement_tests();
     bypass_tests();
     modulation_and_saturation_tests();

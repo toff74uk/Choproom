@@ -50,9 +50,28 @@ static EQFilter cut_design(double hz,bool highPass,int slope,double resonance) {
     return f;
 }
 static bool filter_active(const CRMix *m) {
+    if(m->dual.enabled)return m->dual.highOn || m->dual.lowOn;
     return m->filterHighPass || m->filterSlope!=0 || m->cutoff<17999 || m->resonance>0;
 }
+// Linearized characteristics of original analogue-inspired models. The nonlinear
+// drive in the render path is intentionally not represented by a fixed response.
+static EQFilter dual_design(CRDualFilter d,bool high) {
+    if(!(high?d.highOn:d.lowOn))return (EQFilter){0};
+    int slope=high?d.highSlope:d.lowSlope;
+    double resonance=fmin(1,fmax(0,high?d.highRes:d.lowRes));
+    double q=1+5*resonance;
+    switch(d.model) {
+        case 1:slope=12;q=1+7*resonance;break;
+        case 2:slope=12;q=1+4*resonance;break;
+        case 3:slope=high?12:24;q=1+3*resonance;break;
+        case 4:slope=12;q=1+2.5*resonance;break;
+        case 5:slope=high?12:18;q=1+5*resonance;break;
+        default:break;
+    }
+    return cut_design(fmin(20000,fmax(20,high?d.highHz:d.lowHz)),high,slope,q);
+}
 static EQFilter rack_filter_design(const CRMix *m) {
+    if(m->dual.enabled)return dual_design(m->dual,true);
     if(!filter_active(m)) return (EQFilter){0};
     // Match the original two-pole filter's Q range, including existing automation.
     double q=.707+4*fmin(1,fmax(0,m->resonance));
@@ -137,6 +156,7 @@ static double response_filters(const CRMix *m,bool graphic,EQFilter filters[EQ_B
     }
     if(!graphic) {
         filters[0]=rack_filter_design(m);
+        filters[1]=m->dual.enabled?dual_design(m->dual,false):(EQFilter){0};
         return 0;
     }
     for(int i=0;i<EQ_BANDS;i++) filters[i]=eq_design(m,i);
@@ -145,12 +165,12 @@ static double response_filters(const CRMix *m,bool graphic,EQFilter filters[EQ_B
 double cr_response(CRMix m,bool graphic,double hz) {
     EQFilter filters[EQ_BANDS];
     double trim=response_filters(&m,graphic,filters);
-    return response_at(filters,graphic ? EQ_BANDS : 1,trim,hz);
+    return response_at(filters,graphic ? EQ_BANDS : 2,trim,hz);
 }
 void cr_response_curve(CRMix m,bool graphic,float *db,int count) {
     if(!db || count<2) return;
     EQFilter filters[EQ_BANDS];
     double trim=response_filters(&m,graphic,filters);
     for(int i=0;i<count;i++)
-        db[i]=(float)response_at(filters,graphic ? EQ_BANDS : 1,trim,20*pow(1000.,(double)i/(count-1)));
+        db[i]=(float)response_at(filters,graphic ? EQ_BANDS : 2,trim,20*pow(1000.,(double)i/(count-1)));
 }

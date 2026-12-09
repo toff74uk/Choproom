@@ -63,6 +63,15 @@ import CoreMIDI
         XCTAssertEqual(map.count, 4)
     }
 
+    func testCreativeEffectsRestore() throws {
+        var p=Session()
+        p.rack.dualFilter=DualFilterSettings(highOn:true,lowOn:true,highHz:180,lowHz:6000,model:.ms20Early)
+        p.rack.phaser=0.4;p.rack.shape=0.8
+        let restored=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(p)).validated()
+        XCTAssertEqual(restored.rack.dualFilter,p.rack.dualFilter)
+        XCTAssertTrue(restored.rack.native.dual.highOn && restored.rack.native.dual.lowOn)
+        XCTAssertEqual(restored.rack.phaser,0.4);XCTAssertEqual(restored.rack.shape,0.8)
+    }
     func testTrackClipMoveAndArrangementRoundTrip() throws {
         var p=Session()
         p.tracks=(0..<4).map{BankTrack(name:"Track "+String($0+1),source:.chops)}

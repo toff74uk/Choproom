@@ -521,7 +521,7 @@ struct PadSettings: View {
 enum RackEffect: String, CaseIterable {
     case compression = "Compressor", drive = "Saturation", crush = "Bitcrusher"
     case graphic = "Graphic EQ", cutoff = "Low-pass filter", delay = "Tempo delay", reverb = "Room reverb"
-    case chorus = "Chorus", flanger = "Flanger"
+    case chorus = "Chorus", flanger = "Flanger", phaser = "Phaser", shape = "Light Shape"
     var title: String {
         switch self {
         case .graphic: return "Parametric EQ"
@@ -532,7 +532,7 @@ enum RackEffect: String, CaseIterable {
     var scopeStage:Int {
         switch self {case .compression:return 0;case .drive:return 1;case .crush:return 2
         case .cutoff:return 3;case .graphic:return 4;case .delay:return 5;case .reverb:return 6
-        case .chorus:return 8;case .flanger:return 9}
+        case .chorus:return 8;case .flanger:return 9;case .phaser:return 10;case .shape:return 11}
     }
     var key: WritableKeyPath<Rack,Double> {
         switch self {
@@ -545,11 +545,14 @@ enum RackEffect: String, CaseIterable {
         case .reverb: return \.reverb
         case .chorus: return \.chorus
         case .flanger: return \.flanger
+        case .phaser:return \.phaser
+        case .shape:return \.shape
         }
     }
     func active(_ rack: Rack) -> Bool {
         if let enabled = rack.enabledEffects { return enabled.contains(rawValue) }
         if self == .graphic { return rack.highPassOn == true || rack.lowPassOn == true || (0..<4).contains { rack.band($0) != 0 } }
+        if self == .cutoff,let dual=rack.dualFilter {return dual.highOn || dual.lowOn}
         if self == .cutoff { return rack.filterHighPass == true || rack.filterSlope != nil || rack.cutoff < 18_000 || rack.resonance > 0 }
         return rack[keyPath:key] > 0
     }
@@ -598,6 +601,7 @@ struct EffectsView: View {
         } else if effect == .cutoff {
             next.cutoff = on ? 8000 : 18000; next.resonance = 0
             next.filterHighPass = nil; next.filterSlope = on ? 12 : nil
+            next.dualFilter=on ? (next.dualFilter ?? DualFilterSettings()):nil
         } else { next[keyPath:effect.key] = on ? 0.25 : 0 }
         if on {
             if effect == .compression { next.compressor = next.compressor ?? CompressorSettings(); next.compression = 1 }
@@ -748,6 +752,64 @@ struct EffectsView: View {
             setRack(next)
         })
     }
+    private func filterBinding(_ key:WritableKeyPath<DualFilterSettings,Double>)->Binding<Double>{
+        Binding(get:{filterSettings[keyPath:key]},set:{v in var next=rack,s=filterSettings;s[keyPath:key]=v;next.dualFilter=s;setRack(next)})
+    }
+    private var filterSettings:DualFilterSettings {
+        if let dual=rack.dualFilter{return dual}
+        var s=DualFilterSettings()
+        s.highOn=rack.filterHighPass==true;s.lowOn = !s.highOn
+        if s.highOn{s.highHz=rack.cutoff;s.highRes=rack.resonance;s.highSlope=rack.filterSlope ?? 12}
+        else{s.lowHz=rack.cutoff;s.lowRes=rack.resonance;s.lowSlope=rack.filterSlope ?? 12}
+        return s
+    }
+    private func editFilter(_ change:(inout DualFilterSettings)->Void) {
+        var next=rack,s=filterSettings;change(&s);next.dualFilter=s;setRack(next)
+    }
+    private func phaseBinding(_ key:WritableKeyPath<PhaserSettings,Double>)->Binding<Double>{
+        Binding(get:{(rack.phaserSettings ?? PhaserSettings())[keyPath:key]},set:{v in
+            var next=rack,s=rack.phaserSettings ?? PhaserSettings();s[keyPath:key]=v;next.phaserSettings=s;setRack(next)
+        })
+    }
+    private func shapeBinding(_ key:WritableKeyPath<ShapeSettings,Double>)->Binding<Double>{
+        Binding(get:{(rack.shapeSettings ?? ShapeSettings())[keyPath:key]},set:{v in
+            var next=rack,s=rack.shapeSettings ?? ShapeSettings();s[keyPath:key]=v;next.shapeSettings=s;setRack(next)
+        })
+    }
+    private var shapeEditor:some View {
+        let settings=rack.shapeSettings ?? ShapeSettings()
+        return VStack(alignment:.leading,spacing:3){
+            Text("VOLUME CURVE · TAP OR DRAW").font(.caption2).foregroundStyle(.secondary)
+            GeometryReader {geo in
+                Canvas {ctx,size in
+                    var grid=Path(),p=Path()
+                    for i in 0...4 {
+                        let x=CGFloat(i)*size.width/4,y=CGFloat(i)*size.height/4
+                        grid.move(to:CGPoint(x:x,y:0));grid.addLine(to:CGPoint(x:x,y:size.height))
+                        grid.move(to:CGPoint(x:0,y:y));grid.addLine(to:CGPoint(x:size.width,y:y))
+                    }
+                    ctx.stroke(grid,with:.color(Paint.line),lineWidth:0.6)
+                    for i in 0..<16 {
+                        let pt=CGPoint(x:CGFloat(i)*size.width/15,y:(1-settings.curve[i])*size.height)
+                        if i==0{p.move(to:pt)}else{p.addLine(to:pt)}
+                        ctx.fill(Path(ellipseIn:CGRect(x:pt.x-2,y:pt.y-2,width:4,height:4)),with:.color(.white))
+                    }
+                    ctx.stroke(p,with:.color(.white),lineWidth:1.5)
+                }.contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance:0).onChanged{g in
+                        let i=min(15,max(0,Int((g.location.x/max(1,geo.size.width)*15).rounded())))
+                        var next=rack,s=next.shapeSettings ?? ShapeSettings()
+                        s.curve[i]=min(1,max(0,1-g.location.y/max(1,geo.size.height)))
+                        next.shapeSettings=s;setRack(next)
+                    })
+            }.background(Paint.ground)
+            HStack{
+                Button("Pump"){var n=rack,s=n.shapeSettings ?? ShapeSettings();s.curve=ShapeSettings().curve;n.shapeSettings=s;setRack(n)}
+                Button("Gate"){var n=rack,s=n.shapeSettings ?? ShapeSettings();s.curve=(0..<16).map{$0<8 ? 1:0};n.shapeSettings=s;setRack(n)}
+                Button("Sine"){var n=rack,s=n.shapeSettings ?? ShapeSettings();s.curve=(0..<16).map{0.5-0.5*cos(Double($0)*Double.pi/8)};n.shapeSettings=s;setRack(n)}
+            }.font(.caption2).buttonStyle(.bordered)
+        }.padding(4)
+    }
     @ViewBuilder private func controls(_ effect: RackEffect) -> some View {
         if effect == .graphic {
             eqInspector
@@ -781,6 +843,21 @@ struct EffectsView: View {
             knob("Feedback",modulationBinding(effect,\.feedback),-0.85...0.85,"%+.2f")
             knob("Spread",modulationBinding(effect,\.width),0...1,"%.2f")
             wetKnob(effect)
+        } else if effect == .phaser {
+            knob("Rate",phaseBinding(\.rate),0.01...10,"%.2f Hz",log:true)
+            knob("Depth",phaseBinding(\.depth),0...1,"%.2f")
+            knob("Centre",phaseBinding(\.centre),80...6000,"%.0f Hz",log:true)
+            knob("Feedback",phaseBinding(\.feedback),-0.8...0.8,"%+.2f")
+            knob("Spread",phaseBinding(\.width),0...1,"%.2f")
+            wetKnob(effect)
+        } else if effect == .shape {
+            Picker("Sync",selection:shapeBinding(\.beats)){
+                ForEach([0.25,0.5,1.0,2.0,4.0,8.0],id:\.self){b in
+                    Text(b<1 ? "1/"+String(Int(4/b)) : String(format:"%g beat",b)).tag(b)
+                }
+            }.pickerStyle(.menu).labelsHidden()
+            knob("Phase",shapeBinding(\.phase),0...1,"%.2f")
+            wetKnob(effect)
         } else if effect == .crush {
             knob("Bit depth", crusherBinding(\.bits), 2...24, "%.1f bit")
             knob("Sample rate", crusherBinding(\.rate), 200...44100, "%.0f Hz", log: true)
@@ -796,23 +873,25 @@ struct EffectsView: View {
             knob("Width", roomBinding(\.width), 0...1, "%.2f")
             wetKnob(effect)
         } else if effect == .cutoff {
-            Picker("Filter type", selection: Binding(get: { rack.filterHighPass == true }, set: { highPass in
-                var next = rack
-                next.filterHighPass = highPass
-                next.filterSlope = rack.filterSlope ?? 12
-                setRack(next)
-            })) {
-                Text("Low-pass").tag(false)
-                Text("High-pass").tag(true)
-            }.pickerStyle(.menu).font(.caption).labelsHidden().accessibilityLabel("Filter type")
-            Picker("Filter slope", selection: Binding(get: { rack.filterSlope ?? 12 }, set: { slope in
-                var next = rack; next.filterSlope = slope; setRack(next)
-            })) {
-                ForEach(EQSettings.slopes, id: \.self) { slope in Text("\(slope) dB/oct").tag(slope) }
-            }.pickerStyle(.menu).font(.caption).labelsHidden().accessibilityLabel("Filter slope")
-            knob("Cutoff", Binding(get: { rack.cutoff }, set: { change(\.cutoff, $0) }), 40...18000, "%.0f Hz", log: true)
-            if rack.filterSlope != 6 {
-                knob("Resonance", Binding(get: { rack.resonance*100 }, set: { change(\.resonance, $0/100) }), 0...100, "%.0f%%")
+            Picker("Character",selection:Binding(get:{filterSettings.model},set:{v in editFilter{$0.model=v}})){
+                ForEach(FilterCharacter.allCases,id:\.self){Text($0.title).tag($0)}
+            }.pickerStyle(.menu).labelsHidden()
+            knob("Drive",filterBinding(\.driveDB),0...18,"%.1f dB")
+            Button(filterSettings.highOn ? "HP ON":"HP OFF"){editFilter{$0.highOn.toggle()}}.buttonStyle(.bordered)
+            knob("HP cutoff",filterBinding(\.highHz),20...20000,"%.0f Hz",log:true)
+            knob("HP res",filterBinding(\.highRes),0...1,"%.2f")
+            if filterSettings.model == .digital {
+                Picker("HP slope",selection:Binding(get:{filterSettings.highSlope},set:{v in editFilter{$0.highSlope=v}})){
+                    ForEach(EQSettings.slopes,id:\.self){Text("\($0) dB/oct").tag($0)}
+                }.pickerStyle(.menu).labelsHidden()
+            }
+            Button(filterSettings.lowOn ? "LP ON":"LP OFF"){editFilter{$0.lowOn.toggle()}}.buttonStyle(.bordered)
+            knob("LP cutoff",filterBinding(\.lowHz),20...20000,"%.0f Hz",log:true)
+            knob("LP res",filterBinding(\.lowRes),0...1,"%.2f")
+            if filterSettings.model == .digital {
+                Picker("LP slope",selection:Binding(get:{filterSettings.lowSlope},set:{v in editFilter{$0.lowSlope=v}})){
+                    ForEach(EQSettings.slopes,id:\.self){Text("\($0) dB/oct").tag($0)}
+                }.pickerStyle(.menu).labelsHidden()
             }
         } else {
             knob("Amount", Binding(get: { rack[keyPath:effect.key]*100 }, set: { change(effect.key, $0/100) }), 0...100, "%.0f%%")
@@ -847,13 +926,14 @@ struct EffectsView: View {
     }
     private func effectDisplay(_ effect: RackEffect, height: CGFloat) -> some View {
         Group {
-            if masteringDesk || effect == .graphic || effect == .cutoff || effect == .compression {
+            if effect == .shape {shapeEditor}
+            else if masteringDesk || effect == .graphic || effect == .cutoff || effect == .compression {
                 TimelineView(.animation(minimumInterval: 0.08, paused: !studio.playing || studio.session.automation?.isEmpty != false)) { _ in
                     MasteringSpectrum(studio: studio, target: scopeTarget, stage: effect.scopeStage,
                                       rack: busID != nil ? rack : studio.displayRack(rack, target: pad ?? 64),
                                       node: $eqNode, move: moveEQ)
                 }
-            } else if showResponse && effect != .reverb && effect != .delay && effect != .chorus && effect != .flanger {
+            } else if showResponse && effect != .reverb && effect != .delay && effect != .chorus && effect != .flanger && effect != .phaser && effect != .shape {
                 response(effect, height: max(40, height - 20))
             } else {
                 EffectWaveforms(studio: studio, target: scopeTarget, stage: effect.scopeStage, height: height)
@@ -1081,7 +1161,7 @@ private struct RackPlot: View {
                         case .reverb:
                             let peak=Double(Self.room[min(159,Int(t*160))])*rack.reverb
                             v=(20*log10(max(0.0001,peak))+80)/80
-                        case .delay,.chorus,.flanger: v=0
+                        case .delay,.chorus,.flanger,.phaser,.shape: v=0
                         }
                         let point=CGPoint(x:w*t,y:h*(1-min(1,max(0,v))))
                         if i==0 { line.move(to:point) } else { line.addLine(to:point) }
@@ -1703,7 +1783,7 @@ private struct EffectWaveforms: View {
             VStack(spacing: 2) {
                 HStack(spacing: 8) {
                     Text("BEFORE").foregroundStyle(Color(white: 0.65))
-                    Text("AFTER").foregroundStyle(Paint.accent)
+                    Text("AFTER").foregroundStyle(Paint.wave)
                     Spacer()
                     if !compact { Text("418 ms · same scale").foregroundStyle(.secondary) }
                 }.font(.system(size: 9, weight: .medium))

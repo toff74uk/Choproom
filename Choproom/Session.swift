@@ -154,7 +154,58 @@ struct ModulationSettings: Codable, Equatable {
         CRModulation(mix:Float(mix),rate:Float(rate),depth:Float(depth),delayMS:Float(delayMS),feedback:Float(feedback),width:Float(width))
     }
 }
+enum FilterCharacter:Int,Codable,CaseIterable {
+    case digital,ms20Early,ms20Late,ladder,sem,acid
+    var title:String {["Clean digital","MS-20 early inspired","MS-20 late inspired","Ladder inspired","SEM inspired","Acid inspired"][rawValue]}
+}
+struct DualFilterSettings:Codable,Equatable {
+    var highOn=false,lowOn=true
+    var highHz=80.0,lowHz=8000.0,highRes=0.0,lowRes=0.0,driveDB=0.0
+    var highSlope=12,lowSlope=24
+    var model=FilterCharacter.digital
+    var valid:Bool {
+        (20...20000).contains(highHz) && (20...20000).contains(lowHz) &&
+        (0...1).contains(highRes) && (0...1).contains(lowRes) && (0...18).contains(driveDB) &&
+        EQSettings.slopes.contains(highSlope) && EQSettings.slopes.contains(lowSlope)
+    }
+    var native:CRDualFilter {
+        CRDualFilter(enabled:true,highOn:highOn,lowOn:lowOn,model:Int32(model.rawValue),
+            highSlope:Int32(highSlope),lowSlope:Int32(lowSlope),highHz:Float(highHz),lowHz:Float(lowHz),
+            highRes:Float(highRes),lowRes:Float(lowRes),driveDB:Float(driveDB))
+    }
+}
+struct PhaserSettings:Codable,Equatable {
+    var mix=0.0,rate=0.25,depth=0.65,centre=900.0,feedback=0.4,width=0.5
+    var valid:Bool {(0...1).contains(mix) && (0.01...10).contains(rate) && (0...1).contains(depth) &&
+        (80...6000).contains(centre) && (-0.8...0.8).contains(feedback) && (0...1).contains(width)}
+    var native:CRPhaser {CRPhaser(mix:Float(mix),rate:Float(rate),depth:Float(depth),centre:Float(centre),feedback:Float(feedback),width:Float(width))}
+}
+struct ShapeSettings:Codable,Equatable {
+    var mix=0.0,beats=1.0,phase=0.0
+    var curve:[Double]=(0..<16).map { 1-exp(-Double($0)*0.38) }
+    var valid:Bool {(0...1).contains(mix) && (0.0625...16).contains(beats) && (0...1).contains(phase) &&
+        curve.count==16 && curve.allSatisfy{(0...1).contains($0)}}
+    var native:CRShape {
+        var s=CRShape();s.mix=Float(mix);s.beats=Float(beats);s.phase=Float(phase)
+        withUnsafeMutableBytes(of:&s.curve){bytes in
+            let values=bytes.bindMemory(to:Float.self)
+            for i in 0..<min(curve.count,16){values[i]=Float(curve[i])}
+        }
+        return s
+    }
+}
 struct Rack: Codable {
+    var dualFilter:DualFilterSettings?
+    var phaserSettings:PhaserSettings?
+    var shapeSettings:ShapeSettings?
+    var phaser:Double {
+        get {phaserSettings?.mix ?? 0}
+        set {var s=phaserSettings ?? PhaserSettings();s.mix=newValue;phaserSettings=s}
+    }
+    var shape:Double {
+        get {shapeSettings?.mix ?? 0}
+        set {var s=shapeSettings ?? ShapeSettings();s.mix=newValue;shapeSettings=s}
+    }
     var saturation: SaturationSettings?
     var chorusSettings: ModulationSettings?
     var flangerSettings: ModulationSettings?
@@ -185,7 +236,7 @@ struct Rack: Codable {
         }
     }
     var bypassMask:UInt32 {
-        let names=["Compressor","Saturation","Bitcrusher","Low-pass filter","Graphic EQ","Tempo delay","Room reverb","","Chorus","Flanger"]
+        let names=["Compressor","Saturation","Bitcrusher","Low-pass filter","Graphic EQ","Tempo delay","Room reverb","","Chorus","Flanger","Phaser","Light Shape"]
         return names.enumerated().reduce(UInt32(0)) { result,pair in
             result | (!pair.element.isEmpty && isBypassed(pair.element) ? UInt32(1)<<pair.offset : 0)
         }
@@ -222,7 +273,7 @@ struct Rack: Codable {
               equalizer: eqSettings?.native ?? CREQOptions(),
               filterHighPass: filterHighPass == true, filterSlope: Int32(filterSlope ?? 0),
               saturation: saturation?.native ?? CRSaturation(),
-              chorus: chorusSettings?.native ?? CRModulation(), flanger: flangerSettings?.native ?? CRModulation(), bypassMask:bypassMask)
+              chorus: chorusSettings?.native ?? CRModulation(), flanger: flangerSettings?.native ?? CRModulation(), dual:dualFilter?.native ?? CRDualFilter(), phaser:phaserSettings?.native ?? CRPhaser(), shape:shapeSettings?.native ?? CRShape(), bypassMask:bypassMask)
     }
 }
 
@@ -352,6 +403,7 @@ struct Session: Codable {
     func validated() throws -> Self {
         let racks: [Rack] = [rack] + pads.compactMap(\.fx) + (groups ?? []).compactMap(\.fx)
         guard racks.allSatisfy({ ($0.compressor?.valid ?? true) && ($0.crusher?.valid ?? true) && ($0.room?.valid ?? true) && ($0.saturation?.valid ?? true)
+            && ($0.dualFilter?.valid ?? true) && ($0.phaserSettings?.valid ?? true) && ($0.shapeSettings?.valid ?? true)
             && ($0.chorusSettings?.valid(flange:false) ?? true) && ($0.flangerSettings?.valid(flange:true) ?? true)
             && EQSettings.slopes.contains($0.filterSlope ?? 12) && EQSnapshot($0).valid && ($0.eqAlternate?.valid ?? true) })
         else { throw StudioError("An effect contains an invalid parameter value.") }
