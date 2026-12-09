@@ -406,7 +406,26 @@ static void multiband_tests(void) {
     assert(memcmp(x,c,sizeof(x))==0);
     puts("Three-band LR4 crossover reconstruction, independent band drive and bypass passed.");
 }
+static void independent_timeline_tests(void) {
+    CREngine *e=cr_create();assert(e);
+    float sample[1024];for(int i=0;i<1024;i++)sample[i]=.4f;
+    assert(cr_load(e,0,sample,512));
+    for(int i=0;i<7;i++)assert(cr_pad(e,i,(CRPad){.clip=0,.end=512,.level=.2f}));
+    CRTrackEvent events[8]={0};
+    for(int i=0;i<7;i++)events[i]=(CRTrackEvent){.frame=i*1000,.strip=i,.token=i+1,.clip=0,.start=64,.end=320,.velocity=1,.durationRatio=1};
+    events[7]=(CRTrackEvent){.frame=7800,.strip=6,.token=7,.clip=-1,.release=true};
+    assert(cr_timeline_set(e,events,8,9000,false));assert(cr_timeline_play(e));
+    cr_render(e,left,right,9000);
+    for(int i=0;i<7;i++){assert(energy(left,i*1000+40,i*1000+200)>.5);assert(energy(left,i*1000+600,i*1000+900)<1e-7);}
+    cr_render(e,left,right,64);assert(cr_timeline_frame(e)==-1);
+    assert(cr_timeline_set(e,events,8,9000,true));assert(cr_timeline_play(e));
+    cr_render(e,left,right,18000);
+    assert(energy(left,9040,9200)>.5);
+    cr_transport(e,false);cr_render(e,left,right,64);assert(cr_timeline_frame(e)==-1);
+    cr_destroy(e);puts("Independent timeline: seven strips, absolute frame events, loop and stop passed.");
+}
 int main(void) {
+    independent_timeline_tests();
     multiband_tests();
     true_peak_guard_tests();
     synth_tests();

@@ -9,16 +9,16 @@ enum { PEAK_STRIDE = 64 };
 typedef struct { float *data; int frames; bool owned; float *extrema; } Clip;
 typedef struct {
     CRPad pad; double cursor, rate; float left, right, envelope;
-    int number, age; bool active, releasing;
+    int number, age, token; bool active, releasing;
     int outputFrames, hop, phase;
     double pitch, grain, previousGrain,oscPhase,modPhase,frequency;
     float attackFrames,decayFrames,sustain,releaseCoeff,svfA,svfG,ic1,ic2,oscNorm;
 } Voice;
-typedef enum { LIMITER, RESET_METER, GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, DETAILS, PATTERN_LENGTH, OUTPUT_LEVEL, MIX, CLOCK, ARRANGE, TRANSPORT, KEYBOARD, HIT, RELEASE, AUDITION, STOP_AUDITION } Kind;
+typedef enum { LIMITER, RESET_METER, GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, DETAILS, PATTERN_LENGTH, OUTPUT_LEVEL, MIX, CLOCK, ARRANGE, TRANSPORT, TIMELINE_PLAY, TRACK_HIT, TRACK_RELEASE, KEYBOARD, HIT, RELEASE, AUDITION, STOP_AUDITION } Kind;
 typedef struct {
     union { float points[128]; CRStepDetail details[128]; };
     uint16_t pages[8];
-    Kind kind; int index, bank; double a, b; CRPad pad; CRMix mix;
+    Kind kind; int index, bank; double a, b; CRPad pad; CRMix mix; CRTrackEvent track;
 } Command;
 #include "Equalizer.inc"
 static float clampf(float x, float lo, float hi) { return fminf(hi, fmaxf(lo, x)); }
@@ -213,6 +213,12 @@ struct CREngine {
     RackDSP master, strips[CR_PADS];
     float bus[CR_PADS][2][CR_BLOCK];
     uint64_t active, wet, solos;
+    CRTrackEvent *timeline;
+    int timelineCount,timelineIndex;
+    int64_t timelineLength,timelineFrame;
+    bool timelineLoop,timelinePlaying;
+    _Atomic int64_t visibleTimeline;
+    uint8_t timelineNotes[CR_PADS][128];
 
 };
 
@@ -285,7 +291,7 @@ CREngine *cr_create(void) {
     CREngine *e = calloc(1, sizeof(*e));
     if (!e) return NULL;
     atomic_init(&e->head, 0); atomic_init(&e->tail, 0);
-    atomic_init(&e->auditionFrame, -1); atomic_init(&e->visibleStep, -1); atomic_init(&e->nearest, 0);atomic_init(&e->visibleSection,-1);
+    atomic_init(&e->auditionFrame, -1); atomic_init(&e->visibleStep, -1);atomic_init(&e->visibleTimeline,-1); atomic_init(&e->nearest, 0);atomic_init(&e->visibleSection,-1);
     for (int i = 0; i < CR_PADS; i++) e->pads[i].clip = -1;
     for (int b=0;b<CR_PATTERNS;b++) e->patternBeats[b]=4;
     for(int n=0;n<=64;n++) e->baseMix[n].cutoff=18000;
@@ -302,7 +308,7 @@ void cr_destroy(CREngine *e) {
     if (!e) return;
     for (int i = 0; i < CR_CLIPS; i++) if (e->clips[i].owned) { free(e->clips[i].data); free(e->clips[i].extrema); }
     for(int i=0;i<64;i++) free(e->allocatedGroups[i]);
-    free(e);
+    free(e->timeline);free(e);
 }
 bool cr_load(CREngine *e, int slot, const float *samples, int frames) {
     if (!samples || slot < 0 || slot >= CR_CLIPS || e->clips[slot].data || frames <= 0 || frames > CR_RATE * 600) return false;
@@ -525,6 +531,33 @@ bool cr_arrange(CREngine *e,const int32_t *scenes,int count) {
 }
 int cr_song_position(const CREngine *e){return atomic_load(&e->visibleSection);}
 bool cr_transport(CREngine *e,bool on) { return send(e,(Command){.kind=TRANSPORT,.a=on}); }
+bool cr_timeline_set(CREngine *e,const CRTrackEvent *events,int count,int64_t length,bool loop) {
+    if(!e||count<0||count>131072||length<=0||length>(int64_t)CR_RATE*3600*4||(!events&&count))return false;
+    for(int i=0;i<count;i++){
+        CRTrackEvent v=events[i];
+        if(v.frame<0||v.frame>length||(!v.release&&v.frame==length)||v.strip<0||v.strip>=CR_PADS||
+            v.note<0||v.note>127||v.clip< -1||v.clip>=CR_CLIPS||
+            (v.clip>=0&&(v.start<0||v.end<=v.start))||v.semitones< -24||v.semitones>24||
+            !isfinite(v.velocity)||!isfinite(v.durationRatio)||(i&&events[i-1].frame>v.frame))return false;
+    }
+    CRTrackEvent *copy=count?malloc((size_t)count*sizeof(*copy)):NULL;
+    if(count&&!copy)return false;
+    if(count)memcpy(copy,events,(size_t)count*sizeof(*copy));
+    free(e->timeline);e->timeline=copy;e->timelineCount=count;e->timelineLength=length;e->timelineLoop=loop;
+    e->timelineIndex=0;e->timelineFrame=0;e->timelinePlaying=false;
+    atomic_store(&e->visibleTimeline,-1);
+    return true;
+}
+bool cr_timeline_play(CREngine *e){return send(e,(Command){.kind=TIMELINE_PLAY});}
+int64_t cr_timeline_frame(const CREngine *e){return atomic_load(&e->visibleTimeline);}
+bool cr_track_hit(CREngine *e,CRTrackEvent v){
+    if(v.strip<0||v.strip>=CR_PADS||v.note<0||v.note>127||v.clip< -1||v.clip>=CR_CLIPS)return false;
+    return send(e,(Command){.kind=TRACK_HIT,.track=v});
+}
+bool cr_track_release(CREngine *e,int strip,int token,int note){
+    if(strip<0||strip>=CR_PADS||note<0||note>127)return false;
+    return send(e,(Command){.kind=TRACK_RELEASE,.track={.strip=strip,.token=token,.note=note,.release=true,.clip=-1}});
+}
 bool cr_keyboard(CREngine *e,int pad,int channel,int note,int velocity) {
     return pad>=0 && pad<CR_PADS && channel>=0 && channel<16 && note>=0 && note<128 && velocity>=0 && velocity<128 &&
         send(e,(Command){.kind=KEYBOARD,.index=pad,.bank=channel,.a=note,.b=velocity});
@@ -548,7 +581,7 @@ CRHostClock *cr_host_clock_create(void) {
 void cr_host_clock_destroy(CRHostClock *clock) { free(clock); }
 void cr_host_publish(CRHostClock *clock,const CREngine *e) {
     uint64_t tempo=(uint64_t)llround(e->bpm*1000);
-    uint64_t value=(tempo<<32)|((uint64_t)e->patternBeats[e->pattern]<<50)|(uint32_t)e->blockStart|((uint64_t)e->playing<<63);
+    uint64_t value=(tempo<<32)|((uint64_t)e->patternBeats[e->pattern]<<50)|(uint32_t)e->blockStart|((uint64_t)(e->playing||e->timelinePlaying)<<63);
     atomic_store_explicit(&clock->value,value,memory_order_relaxed);
 }
 CRTime cr_host_time(const CRHostClock *clock) {
@@ -609,15 +642,15 @@ static float synth_sample(CREngine *e,Voice *v) {
     if(v->releasing && v->envelope<.0001f)v->active=false;
     return v2*v->envelope;
 }
-static void trigger(CREngine *e,int number,CRPad p,float velocity) {
-    if (p.muted || (number>=0 && !audible(e,number))) return;
+static Voice *trigger(CREngine *e,int number,CRPad p,float velocity) {
+    if (p.muted || (number>=0 && !audible(e,number))) return NULL;
     if (number>=0 && p.midiNotePlusOne>0 && p.midiNotePlusOne<=128) {
         note_off(e,number);
-        if (p.level<=0 && !p.isolated) return;
+        if (p.level<=0 && !p.isolated) return NULL;
         int key=(int)clampf(p.midiNotePlusOne+p.semitones,1,128);
         e->held[number]=key;
         emit(e,number,0x90,key-1,(int)clampf(roundf(velocity*(p.isolated?1.f:p.level)*127),1,127));
-        return;
+        return NULL;
     }
     if(p.synth.enabled && number>=0) {
         for(int i=0;i<VOICES;i++) {
@@ -643,11 +676,11 @@ static void trigger(CREngine *e,int number,CRPad p,float velocity) {
         v->svfA=1/(1+v->svfG*(v->svfG+k));
         float norm=0;for(int i=0;i<8;i++)norm+=fabsf(clampf(p.synth.harmonics[i],-1,1));
         v->oscNorm=p.synth.mode==1?1/fmaxf(1,norm):.55f;
-        return;
+        return v;
     }
-    if (p.clip < 0 || p.clip >= CR_CLIPS) return;
+    if (p.clip < 0 || p.clip >= CR_CLIPS) return NULL;
     Clip c = e->clips[p.clip];
-    if (!c.data || p.end > c.frames || p.start < 0 || p.end <= p.start) return;
+    if (!c.data || p.end > c.frames || p.start < 0 || p.end <= p.start) return NULL;
     for (int i=0;i<VOICES;i++) {
         Voice *old=&e->voices[i];
         if (old->active && (old->number==number || (p.choke && old->pad.choke==p.choke))) old->releasing=true;
@@ -671,6 +704,45 @@ static void trigger(CREngine *e,int number,CRPad p,float velocity) {
             v->hop=(int)fmax(1,fmin(512,floor((length-1)/(2*v->pitch))));
         }
     }
+    return &e->voices[slot];
+}
+// The track event overrides the region or note, not the mixer strip. This
+// allows multiple independent clip instances to share a source without sharing edits.
+static void track_event(CREngine *e,CRTrackEvent v) {
+    int n=v.strip;CRPad p=e->pads[n];
+    if(v.release) {
+        if(p.midiNotePlusOne>0 && e->timelineNotes[n][v.note]){
+            e->timelineNotes[n][v.note]=0;emit(e,n,0x80,v.note,0);
+        }
+        for(int i=0;i<VOICES;i++)if(e->voices[i].active&&e->voices[i].number==n&&e->voices[i].token==v.token)e->voices[i].releasing=true;
+        return;
+    }
+    if(!audible(e,n))return;
+    if(p.midiNotePlusOne>0&&!p.synth.enabled) {
+        if(e->timelineNotes[n][v.note])emit(e,n,0x80,v.note,0);
+        e->timelineNotes[n][v.note]=1;emit(e,n,0x90,v.note,(int)clampf(roundf(v.velocity*127),1,127));return;
+    }
+    if(p.synth.enabled)p.synth.note=v.note;
+    else if(v.clip>=0){p.clip=v.clip;p.start=v.start;p.end=v.end;p.semitones=v.semitones;p.reverse=v.reverse;
+        p.stretch=v.stretch;p.durationRatio=v.durationRatio>0?v.durationRatio:1;p.fitBeats=0;p.loop=false;}
+    Voice *voice=trigger(e,n,p,v.velocity);
+    if(voice)voice->token=v.token;
+}
+static void timeline_notes_off(CREngine *e) {
+    for(int n=0;n<CR_PADS;n++)for(int k=0;k<128;k++)if(e->timelineNotes[n][k]) {
+        e->timelineNotes[n][k]=0;emit(e,n,0x80,k,0);
+    }
+    for(int i=0;i<VOICES;i++)if(e->voices[i].active&&e->voices[i].token)e->voices[i].releasing=true;
+}
+static void timeline_tick(CREngine *e) {
+    if(!e->timelinePlaying)return;
+    if(e->timelineFrame>=e->timelineLength) {
+        timeline_notes_off(e);
+        if(!e->timelineLoop){e->timelinePlaying=false;atomic_store(&e->visibleTimeline,-1);return;}
+        e->timelineFrame=0;e->timelineIndex=0;
+    }
+    while(e->timelineIndex<e->timelineCount&&e->timeline[e->timelineIndex].frame<=e->timelineFrame)
+        track_event(e,e->timeline[e->timelineIndex++]);
 }
 static double step_length(const CREngine *e) {
     return CR_RATE * 15. / e->bpm * (1 + (e->step % 2 ? -1 : 1) * e->swing);
@@ -766,6 +838,7 @@ static void step_on(CREngine *e) {
     for(e->nextPhase=1;e->nextPhase<12 && !e->rollAt[e->nextPhase];e->nextPhase++) {}
 }
 static void stop_song(CREngine *e) {
+    e->timelinePlaying=false;timeline_notes_off(e);atomic_store(&e->visibleTimeline,-1);
     e->playing=false;
     for(int i=0;i<CR_PADS;i++)note_off(e,i);
     for(int i=0;i<VOICES;i++)e->voices[i].releasing=true;
@@ -870,7 +943,17 @@ static void consume(CREngine *e) {
                     e->section=0;atomic_store(&e->visibleSection,-1);
                 }
                 break;
+            case TIMELINE_PLAY:
+                stop_song(e);
+                if(e->timelineLength>0){
+                    e->timelinePlaying=true;e->timelineFrame=0;e->timelineIndex=0;
+                    atomic_store(&e->visibleTimeline,0);
+                }
+                break;
+            case TRACK_HIT:track_event(e,c.track);break;
+            case TRACK_RELEASE:track_event(e,c.track);break;
             case TRANSPORT:
+                if(e->timelinePlaying){e->timelinePlaying=false;timeline_notes_off(e);atomic_store(&e->visibleTimeline,-1);}
                 e->random=0x51f15e5du;memset(e->admitted,0,sizeof(e->admitted));
                 memset(e->remainingGate,0,sizeof(e->remainingGate));
                 e->playing=c.a!=0; e->step=0; e->position=0;
@@ -983,6 +1066,11 @@ static void next_grain(Voice *v,const float *src) {
 }
 int cr_prepare_block(CREngine *e,int limit) {
     e->eventCount=0; e->offset=0; consume(e); e->prepared=true;
+    if(e->timelinePlaying) {
+        int64_t remaining=e->timelineLength-e->timelineFrame;
+        if(remaining>0&&remaining<limit)return (int)remaining;
+        return limit;
+    }
     if(!e->playing) return limit;
     if(e->position>=step_length(e)) {
         advance_step(e);
@@ -1013,10 +1101,12 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
     }
     double stepFrames=CR_RATE*15./e->bpm;
     double barFrame=(e->step+(e->step%2?e->swing:0))*stepFrames+e->position;
-    e->blockStart=e->playing?(int)fmod(barFrame,stepFrames*4*e->patternBeats[e->pattern]):0;
+    e->blockStart=e->timelinePlaying?(int)(e->timelineFrame%INT32_MAX):
+        e->playing?(int)fmod(barFrame,stepFrames*4*e->patternBeats[e->pattern]):0;
     int auditionFrame=-1;
     for (int f=0;f<frames;f++) {
         e->offset=f;
+        timeline_tick(e);
         if (e->playing && e->position>=step_length(e)) {
             advance_step(e);
         }
@@ -1079,7 +1169,9 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
         }
         left[f]=pair[0]; right[f]=pair[1];
         if (e->playing) e->position++;
+        if(e->timelinePlaying)e->timelineFrame++;
     }
+    if(e->timelinePlaying)atomic_store(&e->visibleTimeline,e->timelineFrame);
     atomic_store_explicit(&e->auditionFrame,auditionFrame,memory_order_relaxed);
     if (e->playing) atomic_store_explicit(&e->nearest,(e->step+(e->position>=step_length(e)/2))%(4*e->patternBeats[e->pattern]),memory_order_relaxed);
 }
@@ -1222,7 +1314,7 @@ uint64_t cr_active_buses(const CREngine *e) {
 }
 void cr_strip_fx(CREngine *e,int n,int frames) {
     ScopeTap *scope=atomic_load(&e->scope.active)==n ? e->scope.taps : NULL;
-    if ((e->wet>>n)&1) process_rack(&e->strips[n],e->bpm,e->playing?e->blockStart*e->bpm/(60.*CR_RATE):-1,e->bus[n][0],e->bus[n][1],frames,false,scope);
+    if ((e->wet>>n)&1) process_rack(&e->strips[n],e->bpm,(e->playing||e->timelinePlaying)?e->blockStart*e->bpm/(60.*CR_RATE):-1,e->bus[n][0],e->bus[n][1],frames,false,scope);
     else if(scope) scope_dry(scope,e->bus[n][0],e->bus[n][1],frames);
 }
 void cr_sum_strip(CREngine *e,int n,float *left,float *right,int frames) {
@@ -1245,7 +1337,7 @@ void cr_sum_groups(CREngine *e,float *left,float *right,int frames) {
         Submix *g=e->groups[__builtin_ctzll(mask)];
         float *l=g->channels[0],*r=g->channels[1];
         ScopeTap *scope=atomic_load(&e->scope.active)==65+__builtin_ctzll(mask) ? e->scope.taps : NULL;
-        if(g->wet) process_rack(&g->rack,e->bpm,e->playing?e->blockStart*e->bpm/(60.*CR_RATE):-1,l,r,frames,false,scope);
+        if(g->wet) process_rack(&g->rack,e->bpm,(e->playing||e->timelinePlaying)?e->blockStart*e->bpm/(60.*CR_RATE):-1,l,r,frames,false,scope);
         else if(scope) scope_dry(scope,l,r,frames);
         if(!g->audible) continue;
         collect_peak(e,65+__builtin_ctzll(mask),l,r,g->gain,g->gain,frames);
@@ -1277,7 +1369,7 @@ static void render_blocks(CREngine *e,float *left,float *right,int frames,bool m
 }
 void cr_render_sources(CREngine *e,float *left,float *right,int frames) { render_blocks(e,left,right,frames,false); }
 void cr_process_master(CREngine *e,float *left,float *right,int frames) {
-    process_rack(&e->master,e->bpm,e->playing?e->blockStart*e->bpm/(60.*CR_RATE):-1,left,right,frames,!e->limiter.enabled && !e->limiter.factor,atomic_load(&e->scope.active)==64 ? e->scope.taps : NULL);
+    process_rack(&e->master,e->bpm,(e->playing||e->timelinePlaying)?e->blockStart*e->bpm/(60.*CR_RATE):-1,left,right,frames,!e->limiter.enabled && !e->limiter.factor,atomic_load(&e->scope.active)==64 ? e->scope.taps : NULL);
 }
 void cr_render(CREngine *e,float *left,float *right,int frames) {
     render_blocks(e,left,right,frames,true);

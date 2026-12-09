@@ -145,6 +145,19 @@ void cr_scale_output(CREngine *e,float *left,float *right,int frames);
 bool cr_mix(CREngine *e, CRMix settings);
 bool cr_clock(CREngine *e, double bpm, double swing, int pattern);
 bool cr_transport(CREngine *e, bool playing);
+// Independent timeline. Install a sorted immutable event list only with the
+// audio callback stopped. All events use absolute output sample frames.
+typedef struct {
+    int64_t frame;
+    int32_t strip,token,note,clip,start,end,semitones;
+    float velocity,durationRatio;
+    bool release,reverse,stretch;
+} CRTrackEvent;
+bool cr_timeline_set(CREngine *e,const CRTrackEvent *events,int count,int64_t length,bool loop);
+bool cr_timeline_play(CREngine *e);
+int64_t cr_timeline_frame(const CREngine *e);
+bool cr_track_hit(CREngine *e,CRTrackEvent event);
+bool cr_track_release(CREngine *e,int strip,int token,int note);
 // A song is a sequence of existing scene/pattern slots, switched on audio-clock boundaries.
 bool cr_arrange(CREngine *e,const int32_t *scenes,int count);
 int cr_song_position(const CREngine *e);
