@@ -591,6 +591,7 @@ struct EffectsView: View {
     private func enable(_ effect: RackEffect, _ on: Bool) {
         var next = rack
         next.enabledEffects = RackEffect.allCases.filter { $0 == effect ? on : $0.active(rack) }.map(\.rawValue)
+        next.setBypass(effect.rawValue,false)
         if effect == .graphic {
             next.bands = nil; next.highPassOn = false; next.lowPassOn = false
             next.eqSettings = nil; next.eqAlternate = nil; next.eqSlotB = nil
@@ -606,6 +607,25 @@ struct EffectsView: View {
             if effect == .chorus || effect == .flanger { next[keyPath:effect.key] = 0.5 }
         }
         setRack(next)
+    }
+    private func toggleBypass(_ effect:RackEffect) {
+        guard effect.active(rack) else {return}
+        var next=rack
+        next.setBypass(effect.rawValue,!rack.isBypassed(effect.rawValue))
+        setRack(next)
+    }
+    private func power(_ effect:RackEffect,compact:Bool=false) -> some View {
+        let bypassed=rack.isBypassed(effect.rawValue)
+        return Button { toggleBypass(effect) } label: {
+            HStack(spacing:3) {
+                Image(systemName:"power").font(.system(size:12,weight:.semibold))
+                if !compact {Text(bypassed ? "BYPASSED" : "ON").font(.system(size:9,weight:.semibold))}
+            }.foregroundStyle(bypassed ? Color.secondary : Color.white)
+                .frame(minWidth:28,minHeight:32)
+                .padding(.horizontal,compact ? 0 : 5)
+                .background(bypassed ? Paint.ground : Paint.raised,in:RoundedRectangle(cornerRadius:3))
+        }.buttonStyle(.plain).accessibilityLabel((bypassed ? "Enable " : "Bypass ")+effect.title)
+            .accessibilityValue(bypassed ? "Bypassed" : "On")
     }
     var body: some View {
         Group {
@@ -740,12 +760,15 @@ struct EffectsView: View {
             knob("Makeup", compressorBinding(\.makeup), -12...24, "%+.1f dB")
             wetKnob(effect)
         } else if effect == .drive {
-            Picker("Character",selection:Binding(get:{ rack.saturation?.model ?? .softClip },set:{ model in
-                var next=rack, s=rack.saturation ?? SaturationSettings();s.model=model;next.saturation=s;setRack(next)
-            })) {
-                if rack.saturation == nil { Text("Legacy").tag(SaturationModel.softClip) }
-                ForEach(SaturationModel.allCases.filter{ rack.saturation != nil || $0 != .softClip },id:\.self) { Text($0.title).tag($0) }
-            }.pickerStyle(.menu).labelsHidden().accessibilityLabel("Saturation character")
+            Menu {
+                ForEach(SaturationModel.allCases,id:\.self) { model in
+                    Button(model.title) {
+                        var next=rack, s=rack.saturation ?? SaturationSettings();s.model=model;next.saturation=s;setRack(next)
+                    }
+                }
+                Button("Legacy drive") {var next=rack;next.saturation=nil;setRack(next)}
+            } label: {Label(rack.saturation?.model.title ?? "Legacy",systemImage:"chevron.down")}
+                .accessibilityLabel("Saturation character")
             knob("Drive",satBinding(\.driveDB),0...36,"%+.1f dB")
             knob("Tone",satBinding(\.tone),-1...1,"%+.2f")
             knob("Output",satBinding(\.outputDB),-24...12,"%+.1f dB")
@@ -806,18 +829,17 @@ struct EffectsView: View {
             if effect == .graphic {
                 Button(rack.eqSlotB == true ? "B ⇄ A" : "A ⇄ B") { var next = rack; next.compareEQ(); setEQ(next) }
                     .accessibilityLabel("Compare EQ settings, slot " + (rack.eqSlotB == true ? "B" : "A"))
-                Button(rack.equalizer.bypass ? "Enable EQ" : "Bypass") {
-                    var next = rack, settings = rack.equalizer; settings.bypass.toggle()
-                    next.eqSettings = settings; setEQ(next)
-                }
             } else if !masteringDesk && (effect == .drive || effect == .crush) {
                 Button(showResponse ? "LIVE" : "CURVE") { showResponse.toggle() }
                     .font(.system(size: 10, weight: .medium)).frame(minHeight: 28)
                     .accessibilityLabel(showResponse ? "Show live before and after waveforms" : "Show response curve")
             }
             if effect.active(rack) {
-                Button { enable(effect, false) } label: { Image(systemName: "minus.circle").frame(width: 28, height: 28) }
-                    .accessibilityLabel("Remove " + effect.title)
+                power(effect)
+                Menu {
+                    Button("Remove "+effect.title,role:.destructive) { enable(effect,false) }
+                } label: {Image(systemName:"ellipsis").frame(width:32,height:32)}
+                    .accessibilityLabel("Options for "+effect.title)
             } else {
                 Button("Add") { enable(effect, true) }.font(.caption).frame(minHeight: 28)
             }
@@ -880,12 +902,15 @@ struct EffectsView: View {
         VStack(alignment: .leading, spacing: 6) {
             DeskCaption("Master chain")
             ForEach(RackEffect.allCases.filter { $0.active(rack) || $0 == .graphic || $0 == selectedEffect }, id: \.self) { effect in
-                Button { selectedEffect = effect; showLimiter = false } label: {
-                    chainLabel(effect == .reverb ? "Reverb" : effect.title, enabled: effect.active(rack), selected: !showLimiter && selectedEffect == effect)
-                }.buttonStyle(.plain)
+                HStack(spacing:2) {
+                    if effect.active(rack) {power(effect,compact:true)}
+                    Button { selectedEffect = effect; showLimiter = false } label: {
+                        chainLabel(effect == .reverb ? "Reverb" : effect.title, enabled: effect.active(rack) && !rack.isBypassed(effect.rawValue), selected: !showLimiter && selectedEffect == effect)
+                    }.buttonStyle(.plain)
+                }
             }
             Button { showLimiter = true } label: {
-                chainLabel("Limiter", enabled: studio.session.limiter != nil, selected: showLimiter)
+                chainLabel("Limiter", enabled: studio.session.limiter != nil && studio.session.limiter?.bypassed != true, selected: showLimiter)
             }.buttonStyle(.plain)
             if let insert {
                 Button(insert.name, systemImage: "puzzlepiece.extension") { plugins = true }.font(.caption).lineLimit(2)
@@ -907,7 +932,7 @@ struct EffectsView: View {
             Spacer()
         }.padding(7).background(selected ? Paint.accent.opacity(0.12) : Paint.raised, in: RoundedRectangle(cornerRadius: 2))
             .overlay { RoundedRectangle(cornerRadius: 2).strokeBorder(selected ? Paint.accent : Paint.line) }
-            .accessibilityValue(enabled ? "In chain" : "Available").accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityValue(enabled ? "Processing" : "Inactive").accessibilityAddTraits(selected ? .isSelected : [])
     }
     private var outputPanel: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -1618,8 +1643,16 @@ private struct LimiterPanel: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text("Master limiter").font(.system(size: 13, weight: .semibold)); Spacer()
-                Button { studio.setLimiter(nil) } label: { Image(systemName: "minus.circle").frame(width: 28, height: 28) }
-                    .accessibilityLabel("Remove master limiter")
+                Button {
+                    var next=settings;next.bypassed=settings.bypassed != true;studio.setLimiter(next)
+                } label: {
+                    Label(settings.bypassed == true ? "BYPASSED" : "ON",systemImage:"power")
+                        .font(.caption2.bold()).padding(6).background(Paint.raised)
+                }.buttonStyle(.plain).accessibilityLabel(settings.bypassed == true ? "Enable master limiter" : "Bypass master limiter")
+                Menu {
+                    Button("Remove master limiter",role:.destructive) {studio.setLimiter(nil)}
+                } label: {Image(systemName:"ellipsis").frame(width:32,height:32)}
+                    .accessibilityLabel("Master limiter options")
             }
             if compact {
                 MasteringSpectrum(studio: studio, target: 64, stage: 7, rack: studio.session.rack, node: .constant(.one))

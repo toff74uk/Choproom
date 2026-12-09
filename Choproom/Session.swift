@@ -169,6 +169,25 @@ struct Rack: Codable {
     var crusher: CrusherSettings?
     var room: ReverbSettings?
     var enabledEffects: [String]?
+    // Presence in the rack and processing state are deliberately independent.
+    var bypassedEffects: [String]?
+    func isBypassed(_ name:String) -> Bool {
+        (bypassedEffects?.contains(name) ?? false) || (name == "Graphic EQ" && equalizer.bypass)
+    }
+    mutating func setBypass(_ name:String,_ bypass:Bool) {
+        var names=Set(bypassedEffects ?? [])
+        if bypass { names.insert(name) } else { names.remove(name) }
+        bypassedEffects=names.isEmpty ? nil : names.sorted()
+        if name == "Graphic EQ" {
+            var settings=equalizer;settings.bypass=false;eqSettings=settings
+        }
+    }
+    var bypassMask:UInt32 {
+        let names=["Compressor","Saturation","Bitcrusher","Low-pass filter","Graphic EQ","Tempo delay","Room reverb","","Chorus","Flanger"]
+        return names.enumerated().reduce(UInt32(0)) { result,pair in
+            result | (!pair.element.isEmpty && isBypassed(pair.element) ? UInt32(1)<<pair.offset : 0)
+        }
+    }
     var cutoff = 18_000.0
     var resonance = 0.0
     var filterHighPass: Bool?
@@ -201,7 +220,7 @@ struct Rack: Codable {
               equalizer: eqSettings?.native ?? CREQOptions(),
               filterHighPass: filterHighPass == true, filterSlope: Int32(filterSlope ?? 0),
               saturation: saturation?.native ?? CRSaturation(),
-              chorus: chorusSettings?.native ?? CRModulation(), flanger: flangerSettings?.native ?? CRModulation())
+              chorus: chorusSettings?.native ?? CRModulation(), flanger: flangerSettings?.native ?? CRModulation(), bypassMask:bypassMask)
     }
 }
 
@@ -482,7 +501,8 @@ enum DeliveryReference:String,Codable,CaseIterable {
 struct MasterLimit:Codable {
     var reference=DeliveryReference.stream
     var drive=0.0,ceiling = -1.0,release=100.0
+    var bypassed:Bool?
     func sync(_ core:OpaquePointer,enabled:Bool) {
-        cr_limiter(core,enabled,Float(drive),Float(ceiling),Float(release))
+        cr_limiter(core,enabled && bypassed != true,Float(drive),Float(ceiling),Float(release))
     }
 }

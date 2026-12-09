@@ -267,7 +267,31 @@ static void modulation_and_saturation_tests(void) {
     for(int i=0;i<8192;i++)assert(a[i]==signal[i]);
     puts("Separate chorus/flanger, eight saturation characters and dry bypass passed.");
 }
+static void bypass_tests(void) {
+    static float signal[8192],a[8192],b[8192];
+    for(int i=0;i<8192;i++)signal[i]=.2f*sinf(6.28318530718f*440*i/CR_RATE);
+    CRMix m={.cutoff=2000,.resonance=.2f,.filterSlope=24,.drive=.8f,.compression=.7f,.crush=.3f,.delay=.4f,.reverb=.5f,.eq={4}};
+    m.chorus=(CRModulation){.mix=.5f,.rate=.3f,.depth=2,.delayMS=12};
+    m.flanger=(CRModulation){.mix=.5f,.rate=.2f,.depth=2,.delayMS=3,.feedback=.4f};
+    m.bypassMask=CR_BYPASS_COMP|CR_BYPASS_SAT|CR_BYPASS_CRUSH|CR_BYPASS_FILTER|CR_BYPASS_EQ|CR_BYPASS_DELAY|CR_BYPASS_ROOM|CR_BYPASS_CHORUS|CR_BYPASS_FLANGER;
+    effect_signal(m,signal,8192,a,b);
+    for(int i=0;i<8192;i++){assert(a[i]==signal[i]);assert(b[i]==signal[i]*.5f);}
+    assert(cr_response(m,true,400)==0 && cr_response(m,false,400)==0);
+    m.bypassMask&=~CR_BYPASS_SAT;effect_signal(m,signal,8192,a,b);
+    assert(memcmp(a,signal,sizeof(a))!=0);
+    // The mask must win over a held performance control.
+    CREngine *e=cr_create();assert(e);
+    m.bypassMask|=CR_BYPASS_SAT;
+    assert(cr_mix(e,m));assert(cr_perform(e,64,5,.95f));
+    cr_begin_block(e,a,b,512);
+    for(int i=0;i<512;i++)a[i]=b[i]=signal[i];
+    cr_process_master(e,a,b,512);
+    for(int i=0;i<512;i++)assert(a[i]==signal[i]);
+    cr_destroy(e);
+    puts("Bypass preserves dry audio and wins over modulation/automation.");
+}
 int main(void) {
+    bypass_tests();
     modulation_and_saturation_tests();
     chop_loop_tests();
     mastering_eq_tests();

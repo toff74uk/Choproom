@@ -21,6 +21,21 @@ typedef struct {
 } Command;
 #include "Equalizer.inc"
 static float clampf(float x, float lo, float hi) { return fminf(hi, fmaxf(lo, x)); }
+// Apply bypass at the last stage of parameter evaluation so automation cannot
+// accidentally turn a bypassed processor back on. Saved controls remain intact.
+static CRMix effective_mix(CRMix m) {
+    uint32_t b=m.bypassMask;
+    if(b&CR_BYPASS_COMP)m.compression=0;
+    if(b&CR_BYPASS_SAT)m.drive=0;
+    if(b&CR_BYPASS_CRUSH)m.crush=0;
+    if(b&CR_BYPASS_FILTER){m.cutoff=18000;m.resonance=0;m.filterSlope=0;m.filterHighPass=false;}
+    if(b&CR_BYPASS_EQ)m.equalizer.bypass=true;
+    if(b&CR_BYPASS_DELAY)m.delay=0;
+    if(b&CR_BYPASS_ROOM)m.reverb=0;
+    if(b&CR_BYPASS_CHORUS)m.chorus.mix=0;
+    if(b&CR_BYPASS_FLANGER)m.flanger.mix=0;
+    return m;
+}
 static float compression_db(CRCompressor c,float db) {
     float over=db-clampf(c.threshold,-60,0), knee=clampf(c.kneeDB,0,24);
     float slope=1.f/clampf(c.ratio,1,20)-1;
@@ -41,6 +56,7 @@ static float saturation_shape(int model,float x) {
     }
 }
 float cr_transfer(CRMix m,int stage,float x) {
+    if(stage>=0 && stage<=2 && (m.bypassMask&(1u<<stage)))return x;
     if(stage==0) {
         if(m.compressor.enabled) {
             float db=20*log10f(fmaxf(1e-10f,fabsf(x)));
@@ -165,6 +181,7 @@ struct CREngine {
 };
 
 static void apply_mix(RackDSP *e, CRMix fx) {
+    fx=effective_mix(fx);
     if(e->mix.cutoff!=fx.cutoff || e->mix.resonance!=fx.resonance ||
        e->mix.filterSlope!=fx.filterSlope || e->mix.filterHighPass!=fx.filterHighPass || e->eq.gain==0) {
         EQFilter next=rack_filter_design(&fx);
@@ -390,8 +407,13 @@ static void collect_peak(CREngine *e, int target, const float *left, const float
 void cr_scale_output(CREngine *e,float *left,float *right,int frames) {
     if(e->limiter.enabled) {
         limiter_render(&e->limiter,e->outputLevel,left,right,frames,atomic_load(&e->scope.active)==64 ? e->scope.taps+8 : NULL);
-    } else if(e->outputLevel!=1) {
-        for(int i=0;i<frames;i++) {left[i]*=e->outputLevel;right[i]*=e->outputLevel;}
+    } else {
+        ScopeTap *scope=atomic_load(&e->scope.active)==64 ? e->scope.taps+8 : NULL;
+        for(int i=0;i<frames;i++) {
+            if(scope)scope_sample(scope,left[i],right[i]);
+            left[i]*=e->outputLevel;right[i]*=e->outputLevel;
+            if(scope)scope_sample(scope+1,left[i],right[i]);
+        }
     }
     if (!e->collectingPeaks) return;
     collect_peak(e,64,left,right,1,1,frames);
@@ -501,6 +523,7 @@ static double step_length(const CREngine *e) {
     return CR_RATE * 15. / e->bpm * (1 + (e->step % 2 ? -1 : 1) * e->swing);
 }
 static bool has_fx(CRMix m) {
+    m=effective_mix(m);
     return filter_active(&m) || m.drive || m.crush || m.delay || m.reverb ||
            m.compression || m.chorus.mix>0 || m.flanger.mix>0 || eq_active(&m);
 }
@@ -903,7 +926,7 @@ static void process_rack(RackDSP *e,double bpm,float *left,float *right,int fram
             x=eq_process(&e->eq,ch,x);
             if(scope) taps[5][ch]=x;
             float wet=e->echo[ch][read]; e->echo[ch][e->echoPos]=x*e->mix.delay+wet*.38f;
-            x+=wet;
+            if(!(e->mix.bypassMask&CR_BYPASS_DELAY))x+=wet;
             if(scope) taps[6][ch]=x;
             reverberated[ch]=room(e,ch,e->mix.room.enabled ? x : x*e->mix.reverb)*.65f;
             pair[ch]=x;
@@ -914,7 +937,7 @@ static void process_rack(RackDSP *e,double bpm,float *left,float *right,int fram
                 float mid=(reverberated[0]+reverberated[1])*.5f;
                 float wet=mid+(reverberated[ch]-mid)*clampf(e->mix.room.width,0,1);
                 x+=(wet-x)*clampf(e->mix.reverb,0,1);
-            } else x+=reverberated[ch];
+            } else if(!(e->mix.bypassMask&CR_BYPASS_ROOM))x+=reverberated[ch];
             if(scope) {taps[7][ch]=x;modTaps[0][ch]=x;}
             x=mod_sample(&e->chorus,e->mix.chorus,ch,x,false);
             if(scope)modTaps[1][ch]=x;

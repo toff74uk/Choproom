@@ -60,7 +60,11 @@ typedef struct {
     int32_t filterSlope; // Zero retains the original 12 dB/oct low-pass and open-cutoff bypass.
     CRSaturation saturation;
     CRModulation chorus, flanger;
+    uint32_t bypassMask; // stage bits, applied after automation
 } CRMix;
+enum { CR_BYPASS_COMP=1u<<0, CR_BYPASS_SAT=1u<<1, CR_BYPASS_CRUSH=1u<<2,
+       CR_BYPASS_FILTER=1u<<3, CR_BYPASS_EQ=1u<<4, CR_BYPASS_DELAY=1u<<5,
+       CR_BYPASS_ROOM=1u<<6, CR_BYPASS_CHORUS=1u<<8, CR_BYPASS_FLANGER=1u<<9 };
 
 // Frequency magnitude in dB, or steady-state output amplitude for a transfer plot.
 double cr_response(CRMix mix, bool graphic, double hz);

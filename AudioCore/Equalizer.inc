@@ -132,6 +132,9 @@ static double response_at(const EQFilter *filters,int count,double db,double hz)
     return db;
 }
 static double response_filters(const CRMix *m,bool graphic,EQFilter filters[EQ_BANDS]) {
+    if(m->bypassMask&(graphic?CR_BYPASS_EQ:CR_BYPASS_FILTER)) {
+        memset(filters,0,EQ_BANDS*sizeof(*filters));return 0;
+    }
     if(!graphic) {
         filters[0]=rack_filter_design(m);
         return 0;

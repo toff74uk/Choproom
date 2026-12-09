@@ -63,6 +63,25 @@ import CoreMIDI
         XCTAssertEqual(map.count, 4)
     }
 
+    func testEffectBypassPreservesSettings() throws {
+        var project=Session()
+        project.rack.enabledEffects=["Saturation","Chorus","Compressor"]
+        project.rack.drive=0.7
+        project.rack.saturation=SaturationSettings(model:.tape,driveDB:12,tone:0.2,outputDB:-3)
+        project.rack.chorus=0.6
+        project.rack.setBypass("Saturation",true)
+        project.rack.setBypass("Chorus",true)
+        var limiter=MasterLimit();limiter.bypassed=true;project.limiter=limiter
+        var restored=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(project)).validated()
+        XCTAssertEqual(restored.rack.enabledEffects,project.rack.enabledEffects)
+        XCTAssertEqual(restored.rack.saturation,project.rack.saturation)
+        XCTAssertEqual(restored.rack.chorus,0.6)
+        XCTAssertEqual(restored.rack.native.bypassMask,UInt32(1<<1|1<<8))
+        XCTAssertEqual(restored.limiter?.bypassed,true)
+        restored.rack.setBypass("Saturation",false)
+        XCTAssertEqual(restored.rack.native.bypassMask,UInt32(1<<8))
+        XCTAssertEqual(restored.rack.drive,0.7)
+    }
     func testModulationAndSaturationRoundTrip() throws {
         var project=Session()
         project.rack.saturation=SaturationSettings(model:.tape,driveDB:12,tone:0.2,outputDB:-3)
