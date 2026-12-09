@@ -149,6 +149,34 @@ import CoreMIDI
         let reopened=try JSONDecoder().decode(Session.self,from:Data(contentsOf:root.appendingPathComponent("session.json"))).validated()
         XCTAssertEqual(reopened.trackSong?.clips.first?.notes.count,2)
     }
+    func testNoteDeskAndEventInspectorLandscape() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root,trackFirst:true);await studio.open()
+        defer{studio.suspend()}
+        let id=try XCTUnwrap(studio.addSongTrack(.instrument))
+        let clipID=try XCTUnwrap(studio.createSongClip(track:id,length:16))
+        let noteID=try XCTUnwrap(studio.toggleSongNote(clip:clipID,key:60,tick:0,length:2,velocity:0.6,probability:50))
+        studio.editSongNote(clip:clipID,note:noteID,length:6,velocity:0.42,probability:25)
+        let track=try XCTUnwrap(studio.song.track(id)),clip=try XCTUnwrap(studio.song.clip(clipID))
+        XCTAssertEqual(clip.notes.first?.length,6)
+        XCTAssertEqual(clip.notes.first?.chancePercent,25)
+        let window=UIWindow(frame:CGRect(x:0,y:0,width:820,height:315))
+        let host=UIHostingController(rootView:SongNoteDesk(studio:studio,track:track,clip:clip).preferredColorScheme(.dark))
+        window.rootViewController=host;window.isHidden=false
+        defer{window.isHidden=true}
+        for size in [CGSize(width:580,height:260),CGSize(width:820,height:315),CGSize(width:1194,height:680)] {
+            window.frame=CGRect(origin:.zero,size:size);host.view.frame=window.bounds
+            window.layoutIfNeeded()
+            try await Task.sleep(for:.milliseconds(150))
+            let renderer=UIGraphicsImageRenderer(bounds:host.view.bounds)
+            let attachment=XCTAttachment(image:renderer.image{_ in host.view.drawHierarchy(in:host.view.bounds,afterScreenUpdates:true)})
+            attachment.name="Event controls-"+String(Int(size.width))
+            attachment.lifetime = .keepAlways;add(attachment)
+        }
+        studio.deleteSongNote(clip:clipID,note:noteID)
+        XCTAssertEqual(studio.song.clip(clipID)?.notes.count,0)
+    }
     func testPerEventLengthVelocityProbabilityAndLegacyTail() throws {
         var project=Session()
         let asset=Sample(id:UUID(),name:"Test",file:"test.wav",frames:44100,peaks:[0.3],attacks:[],cuts:[0,44100])

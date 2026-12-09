@@ -568,96 +568,268 @@ private struct SongPerformanceKey:View {
             .onDisappear{if let token{studio.releaseSongNote(track:track.id,key:key,token:token)}}
     }
 }
-private struct SongNoteDesk:View {
+// Compact inspector: edits the selected event, rather than a global velocity lane.
+struct SongEventControls: View {
+    let title:String
+    let length:Int,maxLength:Int,velocity:Double,probability:Int
+    var sampleGate:Bool?=nil
+    let setLength:(Int)->Void
+    let setVelocity:(Double)->Void
+    let setProbability:(Int)->Void
+    var setGate:((Bool)->Void)?=nil
+    private var lengthLabel:String {"\(length) step"+(length==1 ? "":"s")}
+    private var lengthPresets:[Int]{[1,2,3,4,6,8,12,16,24,32,64,128].filter{$0<=maxLength}}
+    var body:some View {
+        HStack(spacing:8){
+            Text(title).font(.system(size:10,weight:.semibold)).lineLimit(1)
+                .frame(minWidth:66,alignment:.leading)
+            lengthControl
+            if let gate=sampleGate,let setGate {
+                Button(gate ? "Gate":"Full tail"){setGate(!gate)}
+                    .accessibilityLabel(gate ? "Sample gate enabled":"Play full sample tail")
+                    .buttonStyle(.bordered).font(.caption2)
+            }
+            DeskDial(label:"Velocity",valueText:"\(Int((velocity*100).rounded()))%",
+                     value:Binding(get:{(velocity-0.01)/0.99},set:{setVelocity((1+($0*99).rounded())/100)}),compact:true)
+                .frame(width:83)
+            DeskDial(label:"Chance",valueText:"\(probability)%",
+                     value:Binding(get:{Double(probability)/100},set:{setProbability(Int(($0*100).rounded()))}),compact:true)
+                .frame(width:83)
+            Menu {
+                ForEach([0,10,25,50,75,90,100],id:\.self){p in Button("\(p)%"){setProbability(p)}}
+            }label:{Image(systemName:"dice").frame(minWidth:28,minHeight:32)}
+                .accessibilityLabel("Probability presets")
+        }.padding(.horizontal,6)
+    }
+    private var lengthControl:some View {
+        HStack(spacing:2){
+            Button {setLength(max(1,length-1))}label:{Image(systemName:"minus").frame(width:24,height:28)}
+                .disabled(length<=1).accessibilityLabel("Shorten event")
+            Menu(lengthLabel) {
+                ForEach(lengthPresets,id:\.self){n in Button("\(n) steps"){setLength(n)}}
+                if maxLength>0 && !lengthPresets.contains(maxLength){Button("To clip end"){setLength(maxLength)}}
+            }.font(.caption2.monospacedDigit()).frame(minWidth:48)
+                .accessibilityLabel("Event length").accessibilityValue(lengthLabel)
+            Button {setLength(min(maxLength,length+1))}label:{Image(systemName:"plus").frame(width:24,height:28)}
+                .disabled(length>=maxLength).accessibilityLabel("Lengthen event")
+        }.font(.caption2).buttonStyle(.plain)
+            .background(Paint.ground,in:RoundedRectangle(cornerRadius:2))
+    }
+}
+
+struct SongNoteDesk:View {
     @ObservedObject var studio:Studio
     let track:SongTrack,clip:SongClip
     @State private var octave=4
     @State private var noteLength=2
     @State private var velocity=0.8
+    @State private var probability=100
+    @State private var sampleLength=1
+    @State private var gateNewSamples=false
+    @State private var selectedNote:UUID?
+    private var current:SongClip{studio.song.clip(clip.id) ?? clip}
+    private var selection:SongNote?{current.notes.first{$0.id==selectedNote}}
+    private var isSample:Bool{track.kind == .oneShot || track.kind == .chops}
     private var keys:[Int]{
         if track.kind == .instrument{return Array((octave*12+12)...min(127,octave*12+35)).reversed()}
         if track.kind == .chops{
             let source=studio.session.samples.first{$0.id==studio.session.pads[track.strip].sample}
-            return Array(0..<(source?.count ?? 1)).reversed()
+            // Retain access to pinned events even if the source has subsequently been re-chopped.
+            let count=max(source?.count ?? 1,(current.notes.map(\.key).max() ?? 0)+1)
+            return Array(0..<min(128,count)).reversed()
         }
         return [0]
     }
     private func name(_ key:Int)->String{track.kind == .instrument ? Studio.noteName(key):track.kind == .chops ? String(format:"Chop %02d",key+1):"Hit"}
     var body:some View{
         VStack(spacing:4){
-            HStack(spacing:5){
-                Text(clip.name).font(.caption.bold()).lineLimit(1)
-                Text("\(clip.length) steps").font(.caption2).foregroundStyle(.secondary)
-                Spacer(minLength:0)
-                if track.kind == .instrument{
-                    Button("Oct −"){octave=max(0,octave-1)}
-                    Button("Oct +"){octave=min(8,octave+1)}
-                    Menu("Gate \(noteLength)"){
-                        ForEach([1,2,4,8,16],id:\.self){n in Button("\(n) steps"){noteLength=n}}
-                    }
-                }
-                Menu("Vel \(Int(velocity*100))%"){ForEach([0.4,0.6,0.8,1.0],id:\.self){v in Button("\(Int(v*100))%"){velocity=v}}}
-                Button(studio.playing ? "Stop":"Loop",systemImage:studio.playing ? "stop.fill":"play.fill"){
-                    if studio.playing{studio.stopTrackSong()}else{studio.playTrackSong(launch:[clip.id])}
-                }
-                Button(studio.trackRecording==clip.id ? "Keep take":"Record",systemImage:"record.circle"){
-                    if studio.trackRecording==clip.id{studio.stopTrackSong()}
-                    else if !studio.playing{studio.playTrackSong(launch:[clip.id],record:clip.id)}
-                }.disabled(studio.playing && studio.trackRecording != clip.id)
-            }.font(.caption).buttonStyle(.bordered)
-            if studio.trackRecording==clip.id{Text("Recording a quantised pass · new notes are kept when you stop").font(.caption2).foregroundStyle(.secondary)}
-            GeometryReader{geo in
-                let labelWidth=62.0,rowHeight=track.kind == .oneShot ? max(40,geo.size.height-25):26
-                let stepWidth=max(24,(geo.size.width-labelWidth)/CGFloat(max(16,min(clip.length,32))))
-                let height=Double(keys.count)*rowHeight+24,width=Double(clip.length)*stepWidth+labelWidth
-                ScrollView([.horizontal,.vertical]){
-                    Canvas{ctx,size in
-                        let font=Font.system(size:10,design:.monospaced)
-                        for i in keys.indices {
-                            let y=24+Double(i)*rowHeight
-                            let key=keys[i]
-                            ctx.fill(Path(CGRect(x:0,y:y,width:width,height:rowHeight-1)),with:.color(i.isMultiple(of:2) ? Paint.panel:Paint.ground))
-                            ctx.draw(Text(name(key)).font(font).foregroundStyle(Color.white),at:CGPoint(x:4,y:y+rowHeight/2),anchor:.leading)
-                        }
-                        var grid=Path()
-                        for t in 0...clip.length{
-                            let x=labelWidth+Double(t)*stepWidth
-                            if t%4==0 && t<clip.length{ctx.draw(Text(String(t/4+1)).font(font).foregroundStyle(.secondary),at:CGPoint(x:x+3,y:11),anchor:.leading)}
-                            grid.move(to:CGPoint(x:x,y:24));grid.addLine(to:CGPoint(x:x,y:height))
-                        }
-                        ctx.stroke(grid,with:.color(Paint.line),lineWidth:0.7)
-                        for n in clip.notes{
-                            if let row=keys.firstIndex(of:n.key){
-                                let rect=CGRect(x:labelWidth+Double(n.tick)*stepWidth+1,y:25+Double(row)*rowHeight,
-                                                width:max(2,Double(n.length)*stepWidth-2),height:rowHeight-3)
-                                ctx.fill(Path(roundedRect:rect,cornerRadius:2),with:.color(Paint.clip(track.strip).opacity(0.5+n.velocity*0.5)))
-                            }
-                        }
-                        if studio.playing {
-                            let x=labelWidth+studio.trackPlayhead.truncatingRemainder(dividingBy:Double(clip.length))*stepWidth
-                            var p=Path();p.move(to:CGPoint(x:x,y:24));p.addLine(to:CGPoint(x:x,y:height));ctx.stroke(p,with:.color(.white),lineWidth:1)
-                        }
-                    }.frame(width:width,height:height).contentShape(Rectangle())
-                     .gesture(SpatialTapGesture().onEnded{g in
-                        guard !studio.playing,g.location.y>=24,g.location.x>=labelWidth else{return}
-                        let row=Int((g.location.y-24)/rowHeight),tick=Int((g.location.x-labelWidth)/stepWidth)
-                        guard keys.indices.contains(row),(0..<clip.length).contains(tick) else{return}
-                        let key=keys[row]
-                        let existing=clip.notes.first{$0.key==key && tick >= $0.tick && tick<$0.tick+$0.length}
-                        studio.toggleSongNote(clip:clip.id,key:key,tick:existing?.tick ?? tick,length:track.kind == .instrument ? noteLength:1,velocity:velocity)
-                    })
-                }
+            toolbar
+            inspector
+            if studio.trackRecording==clip.id{
+                Text("Recording a quantised pass · new notes are kept when you stop").font(.caption2).foregroundStyle(.secondary)
             }
-            ScrollView(.horizontal,showsIndicators:false){
-                HStack(spacing:3){
-                    ForEach(Array(keys.reversed()),id:\.self){key in
-                        SongPerformanceKey(studio:studio,track:track,key:key,label:name(key)).frame(width:44,height:38)
-                    }
-                }
-            }.frame(height:40)
+            grid
+            keyboard
+        }.onChange(of:current.notes.map(\.id)){_,ids in
+            if let id=selectedNote,!ids.contains(id){selectedNote=nil}
         }
     }
+    private var toolbar:some View {
+        HStack(spacing:5){
+            Text(current.name).font(.caption.bold()).lineLimit(1)
+            Text("\(current.length) steps").font(.caption2).foregroundStyle(.secondary)
+            Spacer(minLength:0)
+            if track.kind == .instrument{
+                Button("Oct −"){octave=max(0,octave-1)}
+                Button("Oct +"){octave=min(8,octave+1)}
+            }
+            Button(studio.playing ? "Stop":"Loop",systemImage:studio.playing ? "stop.fill":"play.fill"){
+                if studio.playing{studio.stopTrackSong()}else{studio.playTrackSong(launch:[clip.id])}
+            }
+            Button(studio.trackRecording==clip.id ? "Keep take":"Record",systemImage:"record.circle"){
+                if studio.trackRecording==clip.id{studio.stopTrackSong()}
+                else if !studio.playing{studio.playTrackSong(launch:[clip.id],record:clip.id)}
+            }.disabled(studio.playing && studio.trackRecording != clip.id)
+        }.font(.caption).buttonStyle(.bordered)
+    }
+    private var inspector:some View {
+        ScrollView(.horizontal,showsIndicators:false){
+            HStack(spacing:4){
+                if let n=selection{
+                    selectedControls(n)
+                    Button{
+                        studio.deleteSongNote(clip:clip.id,note:n.id);selectedNote=nil
+                    }label:{Image(systemName:"trash").frame(width:32,height:30)}
+                        .accessibilityLabel("Delete selected event")
+                    Button("New"){selectedNote=nil}.font(.caption2).buttonStyle(.bordered)
+                        .accessibilityLabel("Edit defaults for new events")
+                }else{
+                    newControls
+                    Text("Tap a note to edit · drag its end to resize")
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }.padding(.trailing,6)
+        }.frame(height:42).background(Paint.panel).disabled(studio.playing)
+    }
+    private func selectedControls(_ n:SongNote)->some View {
+        SongEventControls(title:name(n.key)+" · "+String(n.tick+1),length:n.length,maxLength:max(1,current.length-n.tick),
+                          velocity:n.velocity,probability:n.chancePercent,sampleGate:isSample ? n.gateSample == true:nil,
+                          setLength:{studio.editSongNote(clip:clip.id,note:n.id,length:$0)},
+                          setVelocity:{studio.editSongNote(clip:clip.id,note:n.id,velocity:$0)},
+                          setProbability:{studio.editSongNote(clip:clip.id,note:n.id,probability:$0)},
+                          setGate:{studio.editSongNote(clip:clip.id,note:n.id,gateSample:$0)})
+    }
+    private var newControls:some View {
+        SongEventControls(title:"NEW EVENTS",length:isSample ? sampleLength:noteLength,
+                          maxLength:max(1,current.length),velocity:velocity,probability:probability,
+                          sampleGate:isSample ? gateNewSamples:nil,
+                          setLength:{n in
+                              if isSample{sampleLength=n;gateNewSamples=true}else{noteLength=n}
+                          },setVelocity:{velocity=$0},setProbability:{probability=$0},
+                          setGate:{gateNewSamples=$0})
+    }
+    private var grid:some View {
+        GeometryReader{geo in
+            let labelWidth:CGFloat=62,rowHeight:CGFloat=track.kind == .oneShot ? max(40,geo.size.height-25):26
+            let stepWidth=max(24,(geo.size.width-labelWidth)/CGFloat(max(16,min(current.length,32))))
+            let height=CGFloat(keys.count)*rowHeight+24
+            let width=CGFloat(current.length)*stepWidth+labelWidth
+            ScrollView([.horizontal,.vertical]){
+                ZStack(alignment:.topLeading){
+                    noteCanvas(labelWidth:labelWidth,rowHeight:rowHeight,stepWidth:stepWidth,width:width,height:height)
+                        .frame(width:width,height:height).contentShape(Rectangle())
+                        .gesture(SpatialTapGesture().onEnded{g in
+                            selectAt(g.location,labelWidth:labelWidth,rowHeight:rowHeight,stepWidth:stepWidth)
+                        })
+                    if !studio.playing,let n=selection,let row=keys.firstIndex(of:n.key){
+                        SongNoteEndHandle(length:n.length,maxLength:current.length-n.tick,stepWidth:stepWidth){
+                            studio.editSongNote(clip:clip.id,note:n.id,length:$0)
+                        }
+                        .frame(width:18,height:max(20,rowHeight-3))
+                        .position(x:labelWidth+CGFloat(n.tick+n.length)*stepWidth-9,y:24+CGFloat(row)*rowHeight+rowHeight/2)
+                    }
+                }.frame(width:width,height:height,alignment:.topLeading)
+            }
+        }
+    }
+    private func selectAt(_ point:CGPoint,labelWidth:CGFloat,rowHeight:CGFloat,stepWidth:CGFloat){
+        guard !studio.playing,point.y>=24,point.x>=labelWidth else{return}
+        let row=Int((point.y-24)/rowHeight),tick=Int((point.x-labelWidth)/stepWidth)
+        guard keys.indices.contains(row),(0..<current.length).contains(tick) else{return}
+        let key=keys[row]
+        // A newer overlapping event wins selection.
+        if let n=current.notes.filter({$0.key==key && tick >= $0.tick && tick<$0.tick+$0.length}).max(by:{$0.tick<$1.tick}){
+            selectedNote=n.id
+        }else{
+            selectedNote=studio.toggleSongNote(clip:clip.id,key:key,tick:tick,
+                                               length:isSample ? sampleLength:noteLength,
+                                               velocity:velocity,probability:probability,
+                                               gateSample:isSample && gateNewSamples)
+        }
+    }
+    private func noteCanvas(labelWidth:CGFloat,rowHeight:CGFloat,stepWidth:CGFloat,width:CGFloat,height:CGFloat)->some View {
+        Canvas{ctx,size in
+            let font=Font.system(size:10,design:.monospaced)
+            for i in keys.indices {
+                let y=24+CGFloat(i)*rowHeight
+                ctx.fill(Path(CGRect(x:0,y:y,width:width,height:rowHeight-1)),with:.color(i.isMultiple(of:2) ? Paint.panel:Paint.ground))
+                ctx.draw(Text(name(keys[i])).font(font).foregroundStyle(Color.white),at:CGPoint(x:4,y:y+rowHeight/2),anchor:.leading)
+            }
+            var fine=Path(),beats=Path()
+            for t in 0...current.length{
+                let x=labelWidth+CGFloat(t)*stepWidth
+                if t%4==0 {
+                    if t<current.length{ctx.draw(Text(String(t/4+1)).font(font).foregroundStyle(.secondary),at:CGPoint(x:x+3,y:11),anchor:.leading)}
+                    beats.move(to:CGPoint(x:x,y:24));beats.addLine(to:CGPoint(x:x,y:height))
+                }else{
+                    fine.move(to:CGPoint(x:x,y:24));fine.addLine(to:CGPoint(x:x,y:height))
+                }
+            }
+            ctx.stroke(fine,with:.color(Paint.line),lineWidth:0.6)
+            ctx.stroke(beats,with:.color(Color.white.opacity(0.23)),lineWidth:0.9)
+            for n in current.notes{
+                guard let row=keys.firstIndex(of:n.key) else{continue}
+                let rect=CGRect(x:labelWidth+CGFloat(n.tick)*stepWidth+1,y:25+CGFloat(row)*rowHeight,
+                                width:max(2,CGFloat(n.length)*stepWidth-2),height:rowHeight-3)
+                let path=Path(roundedRect:rect,cornerRadius:2)
+                let color=Paint.clip(track.strip)
+                ctx.fill(path,with:.color(color.opacity(n.chancePercent==0 ? 0.15:0.24+n.velocity*0.5)))
+                // Velocity is encoded on the event itself, not on a separate lane.
+                let fillHeight=max(1,rect.height*CGFloat(n.velocity)*0.32)
+                ctx.fill(Path(CGRect(x:rect.minX+1,y:rect.maxY-fillHeight-1,width:max(0,rect.width-2),height:fillHeight)),with:.color(color))
+                if n.chancePercent<100 {
+                    ctx.stroke(path,with:.color(.white.opacity(0.7)),style:StrokeStyle(lineWidth:0.9,dash:[3,2]))
+                }
+                if n.id==selectedNote{ctx.stroke(path,with:.color(.white),lineWidth:1.6)}
+                let readout=rect.width>=70 ? "V\(Int((n.velocity*100).rounded())) · P\(n.chancePercent)" :
+                            rect.width>=30 && n.chancePercent<100 ? "\(n.chancePercent)%" : ""
+                if !readout.isEmpty {
+                    ctx.draw(Text(readout).font(.system(size:9,weight:.semibold,design:.monospaced)).foregroundStyle(.white),
+                             at:CGPoint(x:rect.minX+3,y:rect.minY+7),anchor:.leading)
+                }
+            }
+            if studio.playing {
+                let tick=studio.trackPlayhead.truncatingRemainder(dividingBy:Double(current.length))
+                let x=labelWidth+CGFloat(tick)*stepWidth
+                var p=Path();p.move(to:CGPoint(x:x,y:24));p.addLine(to:CGPoint(x:x,y:height));ctx.stroke(p,with:.color(.white),lineWidth:1)
+            }
+        }
+    }
+    private var keyboard:some View {
+        ScrollView(.horizontal,showsIndicators:false){
+            HStack(spacing:3){
+                ForEach(Array(keys.reversed()),id:\.self){key in
+                    SongPerformanceKey(studio:studio,track:track,key:key,label:name(key)).frame(width:44,height:38)
+                }
+            }
+        }.frame(height:40)
+    }
 }
+
+private struct SongNoteEndHandle:View {
+    let length:Int,maxLength:Int
+    let stepWidth:CGFloat
+    let resize:(Int)->Void
+    @GestureState private var drag:CGFloat=0
+    private func target(_ dx:CGFloat)->Int {
+        min(max(1,maxLength),max(1,length+Int((dx/max(1,stepWidth)).rounded())))
+    }
+    var body:some View{
+        ZStack{
+            Color.white.opacity(0.08)
+            Capsule().fill(Color.white).frame(width:3,height:12)
+        }.contentShape(Rectangle())
+            .highPriorityGesture(DragGesture(minimumDistance:2)
+                .updating($drag){g,state,_ in state=CGFloat(target(g.translation.width)-length)*stepWidth}
+                .onEnded{g in resize(target(g.translation.width))})
+            .offset(x:drag)
+            .accessibilityElement()
+            .accessibilityLabel("Resize selected event")
+            .accessibilityValue("\(length) steps")
+            .accessibilityAdjustableAction{d in resize(min(max(1,maxLength),max(1,length+(d == .increment ? 1:-1))))}
+    }
+}
+
 private struct SongSampleDesk:View{
     @ObservedObject var studio:Studio
     let track:SongTrack,clip:SongClip?
@@ -730,6 +902,9 @@ private struct SongSampleDesk:View{
                         Button("Preview",systemImage:"speaker.wave.2"){if let c=clip,track.kind == .audio{studio.playTrackSong(launch:[c.id])}else{_=studio.auditionSongNote(track:track.id,key:0)}}
                         Button("Stop",systemImage:"stop.fill"){studio.stopChopPreview();studio.stopTrackSong();cr_release(studio.sound.core,Int32(track.strip))}
                     }.font(.caption).buttonStyle(.bordered).disabled(studio.playing)
+                    if track.kind == .audio,let c=clip,c.track==track.id,let n=c.notes.first {
+                        audioEventControls(c,n)
+                    }
                 }
             }else{
                 VStack(spacing:8){
@@ -740,6 +915,15 @@ private struct SongSampleDesk:View{
             }
         }.onAppear{if let s=source{studio.selectSample(s.id)}}.onChange(of:source?.id){_,id in if let id{studio.selectSample(id);span=1;origin=0}}
         .onDisappear{studio.stopChopPreview()}
+    }
+    private func audioEventControls(_ c:SongClip,_ n:SongNote)->some View {
+        ScrollView(.horizontal,showsIndicators:false) {
+            SongEventControls(title:"AUDIO CLIP",length:c.length,maxLength:TrackSong.maxTicks,
+                              velocity:n.velocity,probability:n.chancePercent,
+                              setLength:{studio.resizeSongClip(c.id,length:$0)},
+                              setVelocity:{studio.editSongNote(clip:c.id,note:n.id,velocity:$0)},
+                              setProbability:{studio.editSongNote(clip:c.id,note:n.id,probability:$0)})
+        }.frame(height:42).background(Paint.panel).disabled(studio.playing)
     }
     private func chopControls(_ s:Sample)->some View{
         let options=s.chopOptions ?? ChopOptions()
