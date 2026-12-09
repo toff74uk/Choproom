@@ -199,6 +199,49 @@ import CoreMIDI
         restored.suspend()
     }
 
+    func testTrackLabelPreviewsAssignedSoundDuringOverdub() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let studio = Studio(folder: root)
+        await studio.open()
+        defer { studio.suspend() }
+        studio.clock(pattern: 1)
+        studio.pad = 1
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 850, height: 380))
+        let host = UIHostingController(rootView: StepEditor(studio: studio, landscape: true))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+
+        func previewControl(in view: UIView) -> TriggerControl? {
+            if let control = view as? TriggerControl, control.accessibilityLabel?.hasPrefix("Preview A01,") == true {
+                return control
+            }
+            for child in view.subviews {
+                if let found = previewControl(in: child) { return found }
+            }
+            return nil
+        }
+        let control = try XCTUnwrap(previewControl(in: host.view))
+        let core = studio.sound.core
+        cr_monitor_peaks(core, true)
+        studio.overdub = true
+        studio.transport()
+        let original = studio.session.patterns[1][0].pages
+        XCTAssertTrue(control.accessibilityActivate())
+        XCTAssertEqual(studio.pad, 0)
+        var peak: Float = 0
+        for _ in 0..<100 {
+            peak = cr_channel_peak(core, 0).left
+            if peak > 0 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThan(peak, 0)
+        XCTAssertEqual(studio.session.patterns[1][0].pages, original)
+    }
+
     func testSequencerLandscapeLayoutsAndCaptureWorkspaces() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
