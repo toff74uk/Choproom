@@ -17,6 +17,10 @@ struct Sample: Codable, Identifiable {
     var cuts: [Int]
     var demo = false
     var discoKit: Bool?
+    var chopOptions: ChopOptions?
+    // Rebuilt from the immutable audio on load, including for legacy sessions.
+    var attackOrder: [Int]?
+    var rankedAttacks: [Int] { attackOrder ?? Array(attacks.dropFirst().dropLast()) }
 
     static func equal(_ count: Int, frames: Int) -> [Int] {
         let n = min(frames, max(1, count))
@@ -50,6 +54,8 @@ struct Pad: Codable {
     var playbackMode: SampleMode { sampleMode ?? (semitones == 0 ? .stretch : .repitch) }
     var reverse = false
     var gate = false
+    var chopLoop: Bool?
+    var chopRegion: ChopRegion?
     var mute = false
     var choke = 0
     // Optional fields keep the original session format readable.
@@ -130,6 +136,8 @@ struct Rack: Codable {
     var enabledEffects: [String]?
     var cutoff = 18_000.0
     var resonance = 0.0
+    var filterHighPass: Bool?
+    var filterSlope: Int?
     var drive = 0.0
     var crush = 0.0
     var compression = 0.0
@@ -155,7 +163,8 @@ struct Rack: Codable {
               highPass:highPassOn == true ? Float(highPassHz ?? 80) : 0,
               lowPass:lowPassOn == true ? Float(lowPassHz ?? 12000) : 0,
               compressor: compressor?.native ?? CRCompressor(), crusher: crusher?.native ?? CRCrusher(), room: room?.native ?? CRReverb(),
-              equalizer: eqSettings?.native ?? CREQOptions())
+              equalizer: eqSettings?.native ?? CREQOptions(),
+              filterHighPass: filterHighPass == true, filterSlope: Int32(filterSlope ?? 0))
     }
 }
 
@@ -254,7 +263,7 @@ struct Session: Codable {
     func validated() throws -> Self {
         let racks: [Rack] = [rack] + pads.compactMap(\.fx) + (groups ?? []).compactMap(\.fx)
         guard racks.allSatisfy({ ($0.compressor?.valid ?? true) && ($0.crusher?.valid ?? true) && ($0.room?.valid ?? true)
-            && EQSnapshot($0).valid && ($0.eqAlternate?.valid ?? true) })
+            && EQSettings.slopes.contains($0.filterSlope ?? 12) && EQSnapshot($0).valid && ($0.eqAlternate?.valid ?? true) })
         else { throw StudioError("An effect contains an invalid parameter value.") }
         let mixerGroups=groups ?? []
         guard mixerGroups.count<=64, Set(mixerGroups.map(\.id)).count==mixerGroups.count else {throw StudioError("Invalid mixer bus list.")}
@@ -277,10 +286,12 @@ struct Session: Codable {
               samples.allSatisfy({ s in
                   s.frames > 0 && s.frames <= 120 * sampleRate && s.file == URL(fileURLWithPath: s.file).lastPathComponent &&
                   (2...17).contains(s.cuts.count) && s.cuts[0] >= 0 && s.cuts[s.count] <= s.frames &&
+                  (s.chopOptions.map { (0...100).contains($0.sensitivity) && (1...16).contains($0.equalCount) &&
+                      [1,2,4].contains($0.gridBeats) && $0.voices.count == s.count } ?? true) &&
                   zip(s.cuts, s.cuts.dropFirst()).allSatisfy { $0.0 < $0.1 }
               }), pads.allSatisfy({ p in
                   guard let id = p.sample else { return true }
-                  return samples.contains { $0.id == id && (0..<$0.count).contains(p.slice) }
+                  return samples.contains { $0.id == id && (0..<16).contains(p.slice) && p.region(in: $0)?.valid(frames: $0.frames) == true }
               })
         else { throw StudioError("The saved session could not be read.") }
         return self

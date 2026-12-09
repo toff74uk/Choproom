@@ -139,7 +139,7 @@ struct MasteringSpectrum: View {
                     }
                     if response {
                         Picker("EQ gain scale", selection: $rangeDB) {
-                            ForEach([6, 12, 24], id: \.self) { Text("±\($0) dB").tag($0) }
+                            ForEach([6, 12, 24, 48, 96], id: \.self) { Text("±\($0) dB").tag($0) }
                         }
                     }
                 } label: { Image(systemName: "slider.horizontal.3") }.accessibilityLabel("Analyzer scales")

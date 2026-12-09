@@ -91,7 +91,7 @@ struct PadInspector: View {
                             Button(action: edit) { Image(systemName: "slider.horizontal.3") }.accessibilityLabel("Edit selected pad")
                         }.font(.subheadline)
                         if let sample = studio.session.samples.first(where: { $0.id == pad.sample }) {
-                            TrackWave(studio: studio, s: sample, slice: pad.slice, tint: Paint.pad(studio.pad))
+                            TrackWave(studio: studio, s: sample, slice: pad.slice, region: pad.chopRegion, tint: Paint.pad(studio.pad))
                                 .frame(height: size.size.height < 350 ? 22 : 38)
                         } else {
                             DeskCaption(pad.instrumentNote == nil ? "Empty pad" : "AUv3 instrument")
@@ -200,22 +200,36 @@ struct PadInspector: View {
 struct DeskDial: View {
     let label: String, valueText: String
     @Binding var value: Double
+    var compact = false
+    var onEditingChanged: (Bool) -> Void = { _ in }
     @State private var origin: Double?
+    private var face: some View {
+        ZStack {
+            Circle().trim(from: 0, to: 0.75).stroke(Paint.line, lineWidth: 2)
+            Circle().trim(from: 0, to: 0.75*max(0,min(1,value))).stroke(Paint.accent, lineWidth: 2)
+            Capsule().fill(.white).frame(width: 2, height: 7).offset(y: -7)
+                .rotationEffect(.degrees(90 + 270*value))
+        }.rotationEffect(.degrees(135)).frame(width: compact ? 23 : 28, height: compact ? 23 : 28)
+    }
+    private var readout: some View {
+        Text(valueText).font(.caption2.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.75)
+    }
     var body: some View {
-        VStack(spacing: 2) {
-            ZStack {
-                Circle().trim(from: 0, to: 0.75).stroke(Paint.line, lineWidth: 2)
-                Circle().trim(from: 0, to: 0.75*max(0,min(1,value))).stroke(Paint.accent, lineWidth: 2)
-                Capsule().fill(.white).frame(width: 2, height: 7).offset(y: -7)
-                    .rotationEffect(.degrees(90 + 270*value))
-            }.rotationEffect(.degrees(135)).frame(width: 28, height: 28)
-            Text(valueText).font(.caption2.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.75)
-            DeskCaption(label)
+        Group {
+            if compact {
+                HStack(spacing: 5) {
+                    face
+                    VStack(alignment: .leading, spacing: 1) { DeskCaption(label); readout }
+                }
+            } else {
+                VStack(spacing: 2) { face; readout; DeskCaption(label) }
+            }
         }.frame(maxWidth: .infinity).contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0).onChanged { g in
-            if origin == nil { origin = value }
+            if origin == nil { origin = value; onEditingChanged(true) }
             value = min(1, max(0, (origin ?? value) - g.translation.height / 100))
-        }.onEnded { _ in origin = nil })
+        }.onEnded { _ in origin = nil; onEditingChanged(false) })
+        .onDisappear { if origin != nil { origin = nil; onEditingChanged(false) } }
         .accessibilityElement().accessibilityLabel(label).accessibilityValue(valueText)
         .accessibilityAdjustableAction { d in value = min(1, max(0, value + (d == .increment ? 0.025 : -0.025))) }
     }
