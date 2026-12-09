@@ -217,6 +217,7 @@ struct CREngine {
     int timelineCount,timelineIndex;
     int64_t timelineLength,timelineFrame;
     bool timelineLoop,timelinePlaying;
+    uint32_t timelineRandom;
     _Atomic int64_t visibleTimeline;
     int32_t timelineNotes[CR_PADS][128];
 
@@ -538,7 +539,7 @@ bool cr_timeline_set(CREngine *e,const CRTrackEvent *events,int count,int64_t le
         if(v.frame<0||v.frame>length||(!v.release&&v.frame==length)||v.strip<0||v.strip>=CR_PADS||
             v.note<0||v.note>127||v.clip< -1||v.clip>=CR_CLIPS||
             (v.clip>=0&&(v.start<0||v.end<=v.start))||v.semitones< -24||v.semitones>24||
-            !isfinite(v.velocity)||!isfinite(v.durationRatio)||(i&&events[i-1].frame>v.frame))return false;
+            !isfinite(v.velocity)||!isfinite(v.durationRatio)||v.chancePlusOne>101||(i&&events[i-1].frame>v.frame))return false;
     }
     CRTrackEvent *copy=count?malloc((size_t)count*sizeof(*copy)):NULL;
     if(count&&!copy)return false;
@@ -548,7 +549,10 @@ bool cr_timeline_set(CREngine *e,const CRTrackEvent *events,int count,int64_t le
     atomic_store(&e->visibleTimeline,-1);
     return true;
 }
-bool cr_timeline_play(CREngine *e){return send(e,(Command){.kind=TIMELINE_PLAY});}
+bool cr_timeline_play_seeded(CREngine *e,uint32_t seed){
+    return send(e,(Command){.kind=TIMELINE_PLAY,.a=seed?seed:0x51f15e5du});
+}
+bool cr_timeline_play(CREngine *e){return cr_timeline_play_seeded(e,0x51f15e5du);}
 int64_t cr_timeline_frame(const CREngine *e){return atomic_load(&e->visibleTimeline);}
 bool cr_track_hit(CREngine *e,CRTrackEvent v){
     if(v.strip<0||v.strip>=CR_PADS||v.note<0||v.note>127||v.clip< -1||v.clip>=CR_CLIPS)return false;
@@ -734,6 +738,13 @@ static void timeline_notes_off(CREngine *e) {
     }
     for(int i=0;i<VOICES;i++)if(e->voices[i].active&&e->voices[i].token)e->voices[i].releasing=true;
 }
+static bool timeline_chance(CREngine *e,uint8_t chance) {
+    if(!chance||chance>=101)return true;
+    if(chance==1)return false;
+    uint32_t x=e->timelineRandom;
+    x^=x<<13;x^=x>>17;x^=x<<5;e->timelineRandom=x;
+    return (uint64_t)x*100/((uint64_t)UINT32_MAX+1)<(unsigned)(chance-1);
+}
 static void timeline_tick(CREngine *e) {
     if(!e->timelinePlaying)return;
     if(e->timelineFrame>=e->timelineLength) {
@@ -741,8 +752,12 @@ static void timeline_tick(CREngine *e) {
         if(!e->timelineLoop){e->timelinePlaying=false;atomic_store(&e->visibleTimeline,-1);return;}
         e->timelineFrame=0;e->timelineIndex=0;
     }
-    while(e->timelineIndex<e->timelineCount&&e->timeline[e->timelineIndex].frame<=e->timelineFrame)
-        track_event(e,e->timeline[e->timelineIndex++]);
+    while(e->timelineIndex<e->timelineCount&&e->timeline[e->timelineIndex].frame<=e->timelineFrame) {
+        CRTrackEvent event=e->timeline[e->timelineIndex++];
+        // Decide exactly once per note-on, per pass. Release always uses the original
+        // event token, so a skipped note cannot release another playing voice.
+        if(event.release||timeline_chance(e,event.chancePlusOne))track_event(e,event);
+    }
 }
 static double step_length(const CREngine *e) {
     return CR_RATE * 15. / e->bpm * (1 + (e->step % 2 ? -1 : 1) * e->swing);
@@ -947,6 +962,8 @@ static void consume(CREngine *e) {
                 stop_song(e);
                 if(e->timelineLength>0){
                     e->timelinePlaying=true;e->timelineFrame=0;e->timelineIndex=0;
+                    e->timelineRandom=(uint32_t)c.a;
+                    if(!e->timelineRandom)e->timelineRandom=0x51f15e5du;
                     atomic_store(&e->visibleTimeline,0);
                 }
                 break;

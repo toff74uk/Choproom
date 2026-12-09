@@ -424,7 +424,63 @@ static void independent_timeline_tests(void) {
     cr_transport(e,false);cr_render(e,left,right,64);assert(cr_timeline_frame(e)==-1);
     cr_destroy(e);puts("Independent timeline: seven strips, absolute frame events, loop and stop passed.");
 }
+static void timeline_event_controls_tests(void) {
+    CREngine *e=cr_create();assert(e);
+    static float sound[4096];
+    for(int i=0;i<4096;i++)sound[i]=.4f;
+    assert(cr_load(e,0,sound,2048));
+    assert(cr_pad(e,0,(CRPad){.clip=0,.end=2048,.level=.5f}));
+    CRTrackEvent events[]={
+        {.frame=0,.strip=0,.token=1,.clip=0,.start=0,.end=2048,.velocity=1,.durationRatio=1,.chancePlusOne=1},
+        {.frame=512,.strip=0,.token=1,.clip=-1,.release=true},
+        {.frame=2048,.strip=0,.token=2,.clip=0,.start=0,.end=2048,.velocity=.25f,.durationRatio=1,.chancePlusOne=101},
+        {.frame=2304,.strip=0,.token=2,.clip=-1,.release=true},
+        {.frame=4096,.strip=0,.token=3,.clip=0,.start=0,.end=2048,.velocity=1,.durationRatio=1,.chancePlusOne=101},
+        {.frame=4352,.strip=0,.token=3,.clip=-1,.release=true}
+    };
+    assert(cr_timeline_set(e,events,6,8192,false));
+    assert(cr_timeline_play_seeded(e,12345));
+    cr_render(e,left,right,8192);
+    assert(energy(left,0,2048)==0); // 0% never plays.
+    assert(fabs(left[2100]-.05f)<1e-6 && fabs(left[4148]-.2f)<1e-6);
+    assert(energy(left,3000,3900)<1e-8 && energy(left,5100,6000)<1e-8); // gate ends the sample.
+    cr_render(e,left,right,64);
+    CRTrackEvent loop[]={
+        {.frame=0,.strip=0,.token=1,.clip=0,.start=0,.end=256,.velocity=1,.durationRatio=1,.chancePlusOne=51},
+        {.frame=512,.strip=0,.token=1,.clip=-1,.release=true}
+    };
+    assert(cr_timeline_set(e,loop,2,1024,true));assert(cr_timeline_play_seeded(e,12345));
+    cr_render(e,left,right,64*1024);
+    int admitted=0;bool heard[64];
+    for(int i=0;i<64;i++){heard[i]=energy(left,i*1024+40,i*1024+200)>1;admitted+=heard[i];}
+    assert(admitted>12 && admitted<52); // intermediate probability rerolls on each pass.
+    cr_transport(e,false);cr_render(e,left,right,1024);
+    assert(cr_timeline_set(e,loop,2,1024,true));assert(cr_timeline_play_seeded(e,12345));
+    for(int i=0;i<64;i++){cr_render(e,left,right,1024);assert((energy(left,40,200)>1)==heard[i]);}
+    cr_transport(e,false);cr_render(e,left,right,1024);
+    // A skipped AUv3 note's off event must not cancel an earlier sounding note of the same pitch.
+    CRPad midi={.clip=-1,.midiNotePlusOne=61,.isolated=true,.level=1};
+    assert(cr_pad(e,1,midi));
+    CRTrackEvent overlap[]={
+        {.frame=0,.strip=1,.token=11,.note=60,.clip=-1,.velocity=.5f,.chancePlusOne=101},
+        {.frame=128,.strip=1,.token=12,.note=60,.clip=-1,.velocity=1,.chancePlusOne=1},
+        {.frame=256,.strip=1,.token=12,.note=60,.clip=-1,.release=true},
+        {.frame=512,.strip=1,.token=11,.note=60,.clip=-1,.release=true}
+    };
+    assert(cr_timeline_set(e,overlap,4,1024,false));assert(cr_timeline_play_seeded(e,1));
+    cr_render(e,left,right,1024);
+    const CRMidiEvent *midiEvents=cr_midi_events(e);
+    int ons=0,offs=0;
+    for(int i=0;i<cr_midi_count(e);i++){
+        if(midiEvents[i].pad!=1)continue;
+        if((midiEvents[i].status&0xf0)==0x90){ons++;assert(midiEvents[i].offset==0 && midiEvents[i].velocity==64);}
+        if((midiEvents[i].status&0xf0)==0x80){offs++;assert(midiEvents[i].offset==512);}
+    }
+    assert(ons==1 && offs==1);
+    cr_destroy(e);puts("Per-event gate, velocity, 0/50/100% chance, repeatable seed and safe skipped MIDI release passed.");
+}
 int main(void) {
+    timeline_event_controls_tests();
     independent_timeline_tests();
     multiband_tests();
     true_peak_guard_tests();

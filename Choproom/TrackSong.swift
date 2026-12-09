@@ -30,6 +30,11 @@ struct SongNote:Codable,Identifiable {
     var id=UUID()
     var tick:Int,length:Int,key:Int
     var velocity:Double=0.8
+    // Optional for backwards compatibility with earlier track-first sessions.
+    // Old events retain 100% probability and the original one-shot sample tails.
+    var probability:Int?
+    var gateSample:Bool?
+    var chancePercent:Int {probability ?? 100}
     // The audio region is pinned to the clip, not a mutable global chop index.
     var region:SongSampleRegion?
 }
@@ -78,7 +83,8 @@ struct TrackSong:Codable {
             if tr.kind == .audio && c.notes.count>1{return false}
             for n in c.notes {
                 guard (0..<c.length).contains(n.tick),(1...c.length-n.tick).contains(n.length),
-                      (0...127).contains(n.key),(0.01...1).contains(n.velocity) else{return false}
+                      (0...127).contains(n.key),(0.01...1).contains(n.velocity),
+                      (0...100).contains(n.chancePercent) else{return false}
                 if tr.kind == .instrument {if n.region != nil{return false}}
                 else {
                     guard let r=n.region,let a=project.samples.first(where:{$0.id==r.asset}),
@@ -142,10 +148,27 @@ struct TrackSong:Codable {
         }
         clips[i]=a;clips.append(b);return b.id
     }
+    mutating func editNote(clip clipID:UUID,note noteID:UUID,length:Int?=nil,velocity:Double?=nil,probability:Int?=nil,gateSample:Bool?=nil)throws {
+        guard let i=clips.firstIndex(where:{$0.id==clipID}),
+              let j=clips[i].notes.firstIndex(where:{$0.id==noteID}) else {throw StudioError("Select a note or hit first.")}
+        var note=clips[i].notes[j]
+        if let length {
+            note.length=min(max(1,length),clips[i].length-note.tick)
+            if let kind=track(clips[i].track)?.kind,kind == .oneShot || kind == .chops {note.gateSample=true}
+        }
+        if let velocity {
+            guard velocity.isFinite else{throw StudioError("Invalid velocity.")}
+            note.velocity=min(1,max(0.01,velocity))
+        }
+        if let probability {note.probability=min(100,max(0,probability))}
+        if let gateSample {note.gateSample=gateSample}
+        clips[i].notes[j]=note
+    }
     func nativeEvent(note:SongNote,track:SongTrack,project:Session,token:Int,frame:Int64=0)throws->CRTrackEvent {
         var v=CRTrackEvent()
         v.frame=frame;v.strip=Int32(track.strip);v.token=Int32(token);v.note=Int32(note.key);v.clip = -1
         v.velocity=Float(note.velocity);v.durationRatio=1
+        v.chancePlusOne=UInt8(min(100,max(0,note.chancePercent))+1)
         if let r=note.region {
             guard let index=project.samples.firstIndex(where:{$0.id==r.asset}) else{throw StudioError("An audio source is missing.")}
             v.clip=Int32(index);v.start=Int32(r.start);v.end=Int32(r.end);v.semitones=Int32(r.pitch)
@@ -183,7 +206,8 @@ struct TrackSong:Codable {
                 let v=try nativeEvent(note:n,track:t,project:project,token:token,frame:frame(start+n.tick))
                 events.append(v)
                 var off=v;off.release=true;off.clip = -1
-                off.frame=frame(start+(t.kind == .oneShot || t.kind == .chops ? c.length:n.tick+n.length))
+                let fullTail=(t.kind == .oneShot || t.kind == .chops) && n.gateSample != true
+                off.frame=frame(start+(fullTail ? c.length:n.tick+n.length))
                 events.append(off);token+=1
                 guard events.count<=131072 else{throw StudioError("This arrangement exceeds the real-time event budget.")}
             }

@@ -152,9 +152,13 @@ typedef struct {
     int32_t strip,token,note,clip,start,end,semitones;
     float velocity,durationRatio;
     bool release,reverse,stretch;
+    // 0 = legacy/default 100%, 1 = 0%, 101 = 100%.
+    uint8_t chancePlusOne;
 } CRTrackEvent;
 bool cr_timeline_set(CREngine *e,const CRTrackEvent *events,int count,int64_t length,bool loop);
 bool cr_timeline_play(CREngine *e);
+// Explicit seed for live playback. The default entry point is deterministic for bounces/tests.
+bool cr_timeline_play_seeded(CREngine *e,uint32_t seed);
 int64_t cr_timeline_frame(const CREngine *e);
 bool cr_track_hit(CREngine *e,CRTrackEvent event);
 bool cr_track_release(CREngine *e,int strip,int token,int note);

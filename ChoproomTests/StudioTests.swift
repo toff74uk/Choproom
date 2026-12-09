@@ -149,6 +149,39 @@ import CoreMIDI
         let reopened=try JSONDecoder().decode(Session.self,from:Data(contentsOf:root.appendingPathComponent("session.json"))).validated()
         XCTAssertEqual(reopened.trackSong?.clips.first?.notes.count,2)
     }
+    func testPerEventLengthVelocityProbabilityAndLegacyTail() throws {
+        var project=Session()
+        let asset=Sample(id:UUID(),name:"Test",file:"test.wav",frames:44100,peaks:[0.3],attacks:[],cuts:[0,44100])
+        project.samples=[asset]
+        let tr=SongTrack(name:"Kick",kind:.oneShot,strip:0)
+        let n=SongNote(tick:2,length:1,key:0,velocity:0.8,region:SongSampleRegion(asset:asset.id,start:0,end:asset.frames))
+        let other=SongNote(tick:8,length:1,key:0,region:n.region)
+        let clip=SongClip(track:tr.id,name:"Beat",position:0,length:16,notes:[n,other])
+        var song=TrackSong(tracks:[tr],clips:[clip])
+        project.pads[0]=Pad(sample:asset.id)
+        project.trackSong=song
+        let old=try song.schedule(project:project)
+        XCTAssertTrue(old.events.contains{$0.token==1 && $0.release && $0.frame==old.frames})
+        try song.editNote(clip:clip.id,note:n.id,length:3,velocity:0.37,probability:42)
+        project.trackSong=song
+        let restored=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(project)).validated()
+        let saved=try XCTUnwrap(restored.trackSong?.clip(clip.id)?.notes.first)
+        XCTAssertEqual(saved.length,3);XCTAssertEqual(saved.velocity,0.37)
+        XCTAssertEqual(saved.chancePercent,42);XCTAssertEqual(saved.gateSample,true)
+        XCTAssertNil(restored.trackSong?.clip(clip.id)?.notes.last?.probability)
+        let plan=try song.schedule(project:restored)
+        let on=try XCTUnwrap(plan.events.first{$0.token==1 && !$0.release})
+        let off=try XCTUnwrap(plan.events.first{$0.token==1 && $0.release})
+        XCTAssertEqual(on.chancePlusOne,43);XCTAssertEqual(on.velocity,0.37,accuracy:0.001)
+        XCTAssertEqual(off.frame,Int64((5*Double(sampleRate)*60/(4*project.tempo)).rounded()))
+        try song.editNote(clip:clip.id,note:n.id,length:99,velocity:2,probability:-5)
+        XCTAssertEqual(song.clip(clip.id)?.notes.first?.length,14)
+        XCTAssertEqual(song.clip(clip.id)?.notes.first?.chancePercent,0)
+        try song.editNote(clip:clip.id,note:n.id,gateSample:false)
+        XCTAssertEqual(song.clip(clip.id)?.notes.first?.gateSample,false)
+        let decoded=try JSONDecoder().decode(SongNote.self,from:Data(#"{"id":"ABCD0000-0000-0000-0000-000000000001","tick":0,"length":2,"key":60,"velocity":0.8}"#.utf8))
+        XCTAssertEqual(decoded.chancePercent,100);XCTAssertNil(decoded.gateSample)
+    }
     func testIndependentTrackSongAndClipEdits() throws {
         var project=Session();var song=TrackSong()
         for n in 0..<9 {

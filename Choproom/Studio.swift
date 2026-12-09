@@ -1228,15 +1228,31 @@ import SwiftUI
         }
         return note
     }
-    func toggleSongNote(clip id:UUID,key:Int,tick:Int,length:Int=1,velocity:Double=0.8){
-        guard let c=song.clip(id),let tr=song.track(c.track),tr.kind != .audio,(0..<c.length).contains(tick) else{return}
+    @discardableResult func toggleSongNote(clip id:UUID,key:Int,tick:Int,length:Int=1,velocity:Double=0.8,probability:Int=100,gateSample:Bool=false)->UUID?{
+        guard !playing,let c=song.clip(id),let tr=song.track(c.track),tr.kind != .audio,(0..<c.length).contains(tick) else{return nil}
+        var inserted:UUID?
         changeSong{draft in
             guard let i=draft.clips.firstIndex(where:{$0.id==id}) else{return}
             if let n=draft.clips[i].notes.firstIndex(where:{$0.tick==tick && $0.key==key}){
                 draft.clips[i].notes.remove(at:n);return
             }
-            guard let n=makeSongNote(track:tr,key:key,tick:tick,length:min(length,c.length-tick),velocity:velocity) else{throw StudioError("Choose a sample or chop first.")}
-            draft.clips[i].notes.append(n)
+            guard var n=makeSongNote(track:tr,key:key,tick:tick,length:max(1,min(length,c.length-tick)),velocity:velocity) else{throw StudioError("Choose a sample or chop first.")}
+            n.probability=min(100,max(0,probability))
+            if tr.kind == .oneShot || tr.kind == .chops {n.gateSample=gateSample}
+            draft.clips[i].notes.append(n);inserted=n.id
+        }
+        guard let inserted,song.clip(id)?.notes.contains(where:{$0.id==inserted}) == true else{return nil}
+        return inserted
+    }
+    func editSongNote(clip:UUID,note:UUID,length:Int?=nil,velocity:Double?=nil,probability:Int?=nil,gateSample:Bool?=nil){
+        guard !playing else{return}
+        changeSong{try $0.editNote(clip:clip,note:note,length:length,velocity:velocity,probability:probability,gateSample:gateSample)}
+    }
+    func deleteSongNote(clip:UUID,note:UUID){
+        guard !playing else{return}
+        changeSong{draft in
+            guard let i=draft.clips.firstIndex(where:{$0.id==clip}) else{return}
+            draft.clips[i].notes.removeAll{$0.id==note}
         }
     }
     @discardableResult func auditionSongNote(track id:UUID,key:Int,velocity:Double=0.8)->Int?{
@@ -1271,7 +1287,7 @@ import SwiftUI
             let ok=plan.events.withUnsafeBufferPointer{cr_timeline_set(sound.core,$0.baseAddress,Int32($0.count),plan.frames,plan.loop)}
             guard ok else{throw StudioError("The audio timeline could not be prepared.")}
             cr_clock(sound.core,session.tempo,0,0)
-            guard cr_timeline_play(sound.core) else{throw StudioError("The timeline could not start.")}
+            guard cr_timeline_play_seeded(sound.core,UInt32.random(in:1...UInt32.max)) else{throw StudioError("The timeline could not start.")}
             trackPlayhead=0;trackSeen=false;recordedNotes=[];trackRecording=clip
             try sound.start();trackPlayback=true;playing=true
         }catch{
