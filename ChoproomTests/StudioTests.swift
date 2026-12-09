@@ -63,6 +63,16 @@ import CoreMIDI
         XCTAssertEqual(map.count, 4)
     }
 
+    func testMultibandSaturationRecall() throws {
+        var session=Session()
+        var sat=SaturationSettings();sat.multiband=true;sat.lowCrossover=200;sat.highCrossover=3500
+        var bands=sat.bandSettings;bands[1].model = .hardClip;bands[1].driveDB=18;sat.bands=bands
+        session.rack.saturation=sat;session.rack.drive=1
+        let copy=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(session)).validated()
+        XCTAssertEqual(copy.rack.saturation,sat)
+        XCTAssertTrue(copy.rack.native.saturation.multiband)
+        XCTAssertEqual(copy.rack.native.saturation.bands.1.driveDB,18)
+    }
     func testEditableCircuitDemo() async throws {
         let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer{try? FileManager.default.removeItem(at:root)}

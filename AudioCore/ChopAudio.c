@@ -151,6 +151,9 @@ typedef struct {
     float dualDrive;
     float detector, driveGain, driveNorm;
     float satGain,satTrim,satLow[2],satPrevious[2],satDC[2];
+    EQFilter satCross[4];
+    double satCrossState[6][EQ_MAX_SECTIONS][2][2];
+    float bandGain[3],bandTrim[3],bandLow[3][2],bandPrevious[3][2],bandDC[3][2];
     ModState chorus,flanger;
     PhaserState phaser;
     double shapePhase;
@@ -213,6 +216,13 @@ struct CREngine {
 
 };
 
+// A fourth-order Linkwitz-Riley split: two identical Butterworth biquads.
+// The low branch is phase-aligned by the all-pass sum of the second split.
+static EQFilter sat_crossover(double hz,bool hp) {
+    EQFilter f=cut_design(hz,hp,12,1);
+    EQSection a=f.sections[0];f.sections[0]=a;f.sections[1]=a;f.count=2;
+    return f;
+}
 static void apply_mix(RackDSP *e, CRMix fx) {
     fx=effective_mix(fx);
     if(e->mix.cutoff!=fx.cutoff || e->mix.resonance!=fx.resonance ||
@@ -232,6 +242,22 @@ static void apply_mix(RackDSP *e, CRMix fx) {
     if(e->mix.flanger.mix<=0 && fx.flanger.mix>0)memset(&e->flanger,0,sizeof(e->flanger));
     if(e->mix.phaser.mix<=0 && fx.phaser.mix>0)memset(&e->phaser,0,sizeof(e->phaser));
     if(e->mix.shape.mix<=0 && fx.shape.mix>0){e->shapeGain=1;e->shapePhase=0;}
+    if(fx.saturation.enabled && fx.saturation.multiband) {
+        float low=clampf(fx.saturation.lowCrossover,40,2000),high=clampf(fx.saturation.highCrossover,low*2,16000);
+        if(!e->mix.saturation.multiband || e->mix.saturation.lowCrossover!=fx.saturation.lowCrossover ||
+           e->mix.saturation.highCrossover!=fx.saturation.highCrossover || !e->satCross[0].count) {
+            e->satCross[0]=sat_crossover(low,false);e->satCross[1]=sat_crossover(low,true);
+            e->satCross[2]=sat_crossover(high,false);e->satCross[3]=sat_crossover(high,true);
+        }
+        if(!e->mix.saturation.multiband || e->mix.drive<=0) {
+            memset(e->satCrossState,0,sizeof(e->satCrossState));
+            memset(e->bandLow,0,sizeof(e->bandLow));memset(e->bandPrevious,0,sizeof(e->bandPrevious));memset(e->bandDC,0,sizeof(e->bandDC));
+        }
+        for(int i=0;i<3;i++){
+            e->bandGain[i]=powf(10,clampf(fx.saturation.bands[i].driveDB,0,36)/20);
+            e->bandTrim[i]=powf(10,clampf(fx.saturation.bands[i].outputDB,-24,12)/20);
+        }
+    }
     e->mix = fx;
     e->satGain=powf(10,clampf(fx.saturation.driveDB,0,36)/20);
     e->satTrim=powf(10,clampf(fx.saturation.outputDB,-24,12)/20);
@@ -1057,6 +1083,28 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
     atomic_store_explicit(&e->auditionFrame,auditionFrame,memory_order_relaxed);
     if (e->playing) atomic_store_explicit(&e->nearest,(e->step+(e->position>=step_length(e)/2))%(4*e->patternBeats[e->pattern]),memory_order_relaxed);
 }
+static float multiband_sat(RackDSP *e,int ch,float input) {
+    double low=filter_process(&e->satCross[0],e->satCrossState[0],ch,input);
+    double high=filter_process(&e->satCross[1],e->satCrossState[1],ch,input);
+    // All three outputs share the phase of both crossover sums.
+    float band[3]={
+        (float)(filter_process(&e->satCross[2],e->satCrossState[2],ch,low)+filter_process(&e->satCross[3],e->satCrossState[3],ch,low)),
+        (float)filter_process(&e->satCross[2],e->satCrossState[4],ch,high),
+        (float)filter_process(&e->satCross[3],e->satCrossState[5],ch,high)
+    };
+    float dry=0,wet=0;
+    for(int i=0;i<3;i++){
+        CRSatBand b=e->mix.saturation.bands[i];
+        float x=band[i],y=saturation_shape(b.model,x*e->bandGain[i]);
+        float dc=y-e->bandPrevious[i][ch]+.999f*e->bandDC[i][ch];
+        e->bandPrevious[i][ch]=y;e->bandDC[i][ch]=dc;
+        e->bandLow[i][ch]+=.1328f*(dc-e->bandLow[i][ch]);
+        float tone=clampf(b.tone,-1,1)*.5f;
+        y=(e->bandLow[i][ch]*(1-tone)+(dc-e->bandLow[i][ch])*(1+tone))*e->bandTrim[i];
+        dry+=x;wet+=x+(y-x)*clampf(b.mix,0,1);
+    }
+    return dry+(wet-dry)*clampf(e->mix.drive,0,1);
+}
 static void process_rack(RackDSP *e,double bpm,double beatStart,float *left,float *right,int frames,bool master,ScopeTap *scope) {
     int echoFrames=(int)(CR_RATE*30./bpm); // Eighth-note echo
     float levels=powf(2,15-11*e->mix.crush);
@@ -1093,7 +1141,8 @@ static void process_rack(RackDSP *e,double bpm,double beatStart,float *left,floa
             float x=pair[ch]*gain;
             if(scope) taps[1][ch]=x;
             if(e->mix.drive>0) {
-                if(e->mix.saturation.enabled) {
+                if(e->mix.saturation.enabled && e->mix.saturation.multiband)x=multiband_sat(e,ch,x);
+                else if(e->mix.saturation.enabled) {
                     float shaped=saturation_shape(e->mix.saturation.model,x*e->satGain);
                     float dc=shaped-e->satPrevious[ch]+.999f*e->satDC[ch];
                     e->satPrevious[ch]=shaped;e->satDC[ch]=dc;

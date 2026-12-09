@@ -38,9 +38,15 @@ typedef struct {
     float decay, preDelayMS, size, damping, lowCut, width;
 } CRReverb;
 typedef struct {
-    bool enabled;
+    int32_t model;
+    float driveDB,tone,outputDB,mix;
+} CRSatBand;
+typedef struct {
+    bool enabled,multiband;
     int32_t model;
     float driveDB, tone, outputDB;
+    float lowCrossover,highCrossover;
+    CRSatBand bands[3];
 } CRSaturation;
 typedef struct {
     float mix, rate, depth, delayMS, feedback, width;

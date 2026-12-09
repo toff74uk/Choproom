@@ -334,7 +334,7 @@ import SwiftUI
         }
         var drums=Rack();drums.compressor=CompressorSettings(threshold:-14,ratio:3,attack:20,release:85,knee:5,makeup:0);drums.compression=0.7
         drums.bands=[1.0,0,-1.0,0]
-        var disco=Rack();disco.drive=0.4;disco.saturation=SaturationSettings(model:.tape,driveDB:5,tone:-0.1,outputDB:-2)
+        var disco=Rack();disco.drive=0.4;disco.saturation=SaturationSettings(model:.tape,driveDB:5,tone:-0.1,outputDB:-2,multiband:true)
         disco.compression=0.7;disco.compressor=CompressorSettings(threshold:-15,ratio:3,attack:12,release:110,knee:6,makeup:0)
         disco.chorus=0.18;disco.flanger=0.22;disco.phaser=0.28;disco.shape=0.7
         disco.highPassOn=true;disco.highPassHz=125

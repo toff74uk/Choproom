@@ -164,12 +164,35 @@ enum SaturationModel: Int, Codable, CaseIterable {
     case softClip, tube, tape, transformer, hardClip, foldback, fuzz, gentle
     var title: String { ["Soft clip","Tube","Tape","Transformer","Hard clip","Foldback","Fuzz","Gentle"][rawValue] }
 }
+struct SatBandSettings:Codable,Equatable {
+    var model=SaturationModel.tube
+    var driveDB=6.0,tone=0.0,outputDB=0.0,mix=0.5
+    var valid:Bool {(0...36).contains(driveDB) && (-1...1).contains(tone) && (-24...12).contains(outputDB) && (0...1).contains(mix)}
+    var native:CRSatBand {CRSatBand(model:Int32(model.rawValue),driveDB:Float(driveDB),tone:Float(tone),outputDB:Float(outputDB),mix:Float(mix))}
+}
 struct SaturationSettings: Codable, Equatable {
     var model = SaturationModel.tube
     var driveDB = 6.0, tone = 0.0, outputDB = 0.0
-    var valid: Bool { (0...36).contains(driveDB) && (-1...1).contains(tone) && (-24...12).contains(outputDB) }
+    var multiband:Bool?
+    var lowCrossover:Double?,highCrossover:Double?
+    var bands:[SatBandSettings]?
+    var low:Double {lowCrossover ?? 180}
+    var high:Double {highCrossover ?? 4000}
+    var bandSettings:[SatBandSettings] {
+        if let bands,bands.count==3{return bands}
+        return [SatBandSettings(model:.tube,driveDB:3,tone:0,outputDB:-1,mix:0.5),
+                SatBandSettings(model:.tape,driveDB:6,tone:0,outputDB:-2,mix:0.5),
+                SatBandSettings(model:.gentle,driveDB:4,tone:0,outputDB:0,mix:0.35)]
+    }
+    var valid: Bool { (0...36).contains(driveDB) && (-1...1).contains(tone) && (-24...12).contains(outputDB) &&
+        (40...2000).contains(low) && (low*2...16000).contains(high) &&
+        (bands == nil || (bands?.count==3 && bands?.allSatisfy{ $0.valid } == true)) }
     var native: CRSaturation {
-        CRSaturation(enabled:true, model:Int32(model.rawValue), driveDB:Float(driveDB), tone:Float(tone), outputDB:Float(outputDB))
+        var s=CRSaturation()
+        s.enabled=true;s.model=Int32(model.rawValue);s.driveDB=Float(driveDB);s.tone=Float(tone);s.outputDB=Float(outputDB)
+        s.multiband=multiband == true;s.lowCrossover=Float(low);s.highCrossover=Float(high)
+        let b=bandSettings;s.bands=(b[0].native,b[1].native,b[2].native)
+        return s
     }
 }
 struct ModulationSettings: Codable, Equatable {

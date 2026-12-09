@@ -391,7 +391,23 @@ static void true_peak_guard_tests(void) {
     cr_destroy(e);
     puts("4x/8x/16x reconstruction guard, independent 16x peak estimate, latency and block invariance passed.");
 }
+static void multiband_tests(void) {
+    enum {L=8192};static float x[L],a[L],b[L],c[L],d[L];
+    const double pi=3.141592653589793;
+    CRMix m={.cutoff=18000,.drive=1,.saturation={.enabled=true,.multiband=true,.lowCrossover=180,.highCrossover=4000}};
+    for(int i=0;i<L;i++)x[i]=(float)(.15*sin(2*pi*1000*i/CR_RATE));
+    effect_signal(m,x,L,a,b);
+    // With band wet mixes at zero, the phase-aligned split must sum flat in magnitude.
+    double ratio=energy(a,4096,L)/energy(x,4096,L);assert(ratio>.97 && ratio<1.03);
+    m.saturation.bands[1]=(CRSatBand){.model=4,.driveDB=24,.mix=1};
+    effect_signal(m,x,L,c,d);
+    assert(energy(c,4096,L)>energy(a,4096,L)*2);
+    m.bypassMask=CR_BYPASS_SAT;effect_signal(m,x,L,c,d);
+    assert(memcmp(x,c,sizeof(x))==0);
+    puts("Three-band LR4 crossover reconstruction, independent band drive and bypass passed.");
+}
 int main(void) {
+    multiband_tests();
     true_peak_guard_tests();
     synth_tests();
     creative_effect_tests();

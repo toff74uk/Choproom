@@ -564,6 +564,7 @@ struct EffectsView: View {
     var busID: UUID? = nil
     var masteringDesk = false
     @State private var selectedEffect = RackEffect.graphic
+    @State private var satBand=1
     @State private var showLimiter = false
     @State private var showResponse = false
     @State private var eqNode = EQNode.one
@@ -743,6 +744,15 @@ struct EffectsView: View {
             s[keyPath:key]=value;next.saturation=s;setRack(next)
         })
     }
+    private var satSettings:SaturationSettings {rack.saturation ?? SaturationSettings()}
+    private func editSat(_ change:(inout SaturationSettings)->Void) {
+        var next=rack,s=satSettings;change(&s);next.saturation=s;setRack(next)
+    }
+    private func bandBinding(_ key:WritableKeyPath<SatBandSettings,Double>)->Binding<Double> {
+        Binding(get:{satSettings.bandSettings[satBand][keyPath:key]},set:{v in
+            editSat {s in var b=s.bandSettings;b[satBand][keyPath:key]=v;s.bands=b}
+        })
+    }
     private func modulationBinding(_ effect:RackEffect,_ key:WritableKeyPath<ModulationSettings,Double>) -> Binding<Double> {
         let flange=effect == .flanger
         return Binding(get:{ (flange ? rack.flangerSettings ?? .flange : rack.chorusSettings ?? ModulationSettings())[keyPath:key] },set:{ value in
@@ -822,6 +832,21 @@ struct EffectsView: View {
             knob("Makeup", compressorBinding(\.makeup), -12...24, "%+.1f dB")
             wetKnob(effect)
         } else if effect == .drive {
+            Toggle("3 bands",isOn:Binding(get:{satSettings.multiband == true},set:{v in editSat{$0.multiband=v}}))
+                .toggleStyle(.button)
+            if satSettings.multiband == true {
+                Picker("Band",selection:$satBand){Text("Low").tag(0);Text("Mid").tag(1);Text("High").tag(2)}.pickerStyle(.menu).labelsHidden()
+                knob("Low split",Binding(get:{satSettings.low},set:{v in editSat{$0.lowCrossover=min(v,$0.high/2)}}),40...2000,"%.0f Hz",log:true)
+                knob("High split",Binding(get:{satSettings.high},set:{v in editSat{$0.highCrossover=max(v,$0.low*2)}}),80...16000,"%.0f Hz",log:true)
+                Picker("Character",selection:Binding(get:{satSettings.bandSettings[satBand].model},set:{v in editSat{s in var b=s.bandSettings;b[satBand].model=v;s.bands=b}})){
+                    ForEach(SaturationModel.allCases,id:\.self){Text($0.title).tag($0)}
+                }.pickerStyle(.menu).labelsHidden()
+                knob("Drive",bandBinding(\.driveDB),0...36,"%+.1f dB")
+                knob("Tone",bandBinding(\.tone),-1...1,"%+.2f")
+                knob("Level",bandBinding(\.outputDB),-24...12,"%+.1f dB")
+                knob("Band mix",bandBinding(\.mix),0...1,"%.2f")
+                wetKnob(effect)
+            } else {
             Menu {
                 ForEach(SaturationModel.allCases,id:\.self) { model in
                     Button(model.title) {
@@ -835,6 +860,7 @@ struct EffectsView: View {
             knob("Tone",satBinding(\.tone),-1...1,"%+.2f")
             knob("Output",satBinding(\.outputDB),-24...12,"%+.1f dB")
             wetKnob(effect)
+            }
         } else if effect == .chorus || effect == .flanger {
             let flange=effect == .flanger
             knob("Rate",modulationBinding(effect,\.rate),0.01...10,"%.2f Hz",log:true)
@@ -927,7 +953,7 @@ struct EffectsView: View {
     private func effectDisplay(_ effect: RackEffect, height: CGFloat) -> some View {
         Group {
             if effect == .shape {shapeEditor}
-            else if masteringDesk || effect == .graphic || effect == .cutoff || effect == .compression {
+            else if masteringDesk || effect == .graphic || effect == .cutoff || effect == .compression || (effect == .drive && satSettings.multiband == true) {
                 TimelineView(.animation(minimumInterval: 0.08, paused: !studio.playing || studio.session.automation?.isEmpty != false)) { _ in
                     MasteringSpectrum(studio: studio, target: scopeTarget, stage: effect.scopeStage,
                                       rack: busID != nil ? rack : studio.displayRack(rack, target: pad ?? 64),
