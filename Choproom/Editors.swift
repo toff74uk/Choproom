@@ -558,6 +558,104 @@ enum RackEffect: String, CaseIterable {
     }
 }
 
+// Effects use deliberately sized controls rather than platform-styled menu pickers.
+// Keeping the visible label to one line prevents a narrow grid proposal from
+// expanding the row vertically and covering the analyzer or adjacent controls.
+struct FXMenuOption {
+    let title: String
+    var selected = false
+    var destructive = false
+    let action: () -> Void
+}
+
+struct FXMenu: View {
+    let title: String
+    let value: String
+    var width: CGFloat = 90
+    var icon: String = "chevron.down"
+    var showTitle = true
+    let options: [FXMenuOption]
+    @State private var open = false
+
+    var body: some View {
+        Button { open = true } label: {
+            VStack(spacing: 3) {
+                HStack(spacing: 3) {
+                    if !value.isEmpty {
+                        Text(value).font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1).minimumScaleFactor(0.72)
+                    }
+                    Image(systemName: icon).font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                if showTitle {
+                    Text(title.uppercased()).font(.system(size: 8, weight: .medium))
+                        .foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)
+                }
+            }.padding(.horizontal, 4)
+                .frame(width: width, height: showTitle ? 42 : 32)
+                .background(Paint.raised, in: RoundedRectangle(cornerRadius: 3))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
+            .accessibilityLabel(title).accessibilityValue(value)
+            .disabled(options.isEmpty)
+            .popover(isPresented: $open, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title).font(.system(size: 12, weight: .semibold))
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                    Divider()
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(options.indices, id: \.self) { i in
+                                let option = options[i]
+                                Button(role: option.destructive ? .destructive : nil) {
+                                    open = false
+                                    option.action()
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Text(option.title).font(.system(size: 13))
+                                            .foregroundStyle(option.destructive ? Color.red : Color.primary)
+                                        Spacer(minLength: 4)
+                                        if option.selected { Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)) }
+                                    }.padding(.horizontal, 12).frame(minHeight: 38)
+                                        .contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                                    .accessibilityAddTraits(option.selected ? .isSelected : [])
+                                if i != options.count - 1 { Divider() }
+                            }
+                        }
+                    }.frame(height: min(200, CGFloat(options.count) * 39))
+                }.frame(width: 222)
+                    .background(Paint.panel)
+                    .presentationCompactAdaptation(.popover)
+            }
+    }
+}
+
+@MainActor
+func fxChoice<T: Hashable>(_ title: String, selection: Binding<T>, values: [T],
+                           width: CGFloat = 90, label: @escaping (T) -> String) -> some View {
+    FXMenu(title: title, value: label(selection.wrappedValue), width: width,
+           options: values.map { item in
+        FXMenuOption(title: label(item), selected: item == selection.wrappedValue) {
+            selection.wrappedValue = item
+        }
+    })
+}
+
+struct FXButtonStyle: ButtonStyle {
+    var active = false
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.system(size: 11, weight: .semibold))
+            .lineLimit(1).minimumScaleFactor(0.75)
+            .padding(.horizontal, 6).frame(minHeight: 32)
+            .background(active ? Paint.accent.opacity(0.45) : Paint.raised,
+                        in: RoundedRectangle(cornerRadius: 3))
+            .opacity(configuration.isPressed ? 0.65 : 1)
+            .contentShape(Rectangle())
+    }
+}
+
 struct EffectsView: View {
     @ObservedObject var studio: Studio
     var pad: Int? = nil
@@ -636,6 +734,8 @@ struct EffectsView: View {
         Group {
             if masteringDesk { masterWorkspace } else { inlineRack }
         }
+        .controlSize(.small)
+        .font(.system(size: 12))
         .onAppear { studio.showScope(owner: scopeOwner, target: scopeTarget) }
         .onChange(of:scopeTarget) {_,next in studio.showScope(owner: scopeOwner, target: next) }
         .onDisappear { studio.hideScope(owner: scopeOwner) }
@@ -676,7 +776,8 @@ struct EffectsView: View {
                 Button("Master limiter") { studio.setLimiter(MasterLimit()); showLimiter = true }
             }
             if busID == nil { Button("AUv3 effect…") { plugins = true } }
-        } label: { Label("Add FX", systemImage: "plus.circle.fill") }.buttonStyle(.bordered)
+        } label: { Label("Add FX", systemImage: "plus.circle.fill").font(.system(size: 11, weight: .semibold)).lineLimit(1) }
+            .buttonStyle(FXButtonStyle())
     }
     private func response(_ effect: RackEffect, height: CGFloat) -> some View {
         TimelineView(.animation(minimumInterval: 0.08, paused: !studio.playing || studio.session.automation?.isEmpty != false)) { _ in
@@ -817,7 +918,7 @@ struct EffectsView: View {
                 Button("Pump"){var n=rack,s=n.shapeSettings ?? ShapeSettings();s.curve=ShapeSettings().curve;n.shapeSettings=s;setRack(n)}
                 Button("Gate"){var n=rack,s=n.shapeSettings ?? ShapeSettings();s.curve=(0..<16).map{$0<8 ? 1:0};n.shapeSettings=s;setRack(n)}
                 Button("Sine"){var n=rack,s=n.shapeSettings ?? ShapeSettings();s.curve=(0..<16).map{0.5-0.5*cos(Double($0)*Double.pi/8)};n.shapeSettings=s;setRack(n)}
-            }.font(.caption2).buttonStyle(.bordered)
+            }.buttonStyle(FXButtonStyle())
         }.padding(4)
     }
     @ViewBuilder private func controls(_ effect: RackEffect) -> some View {
@@ -832,30 +933,28 @@ struct EffectsView: View {
             knob("Makeup", compressorBinding(\.makeup), -12...24, "%+.1f dB")
             wetKnob(effect)
         } else if effect == .drive {
-            Toggle("3 bands",isOn:Binding(get:{satSettings.multiband == true},set:{v in editSat{$0.multiband=v}}))
-                .toggleStyle(.button)
+            Button(satSettings.multiband == true ? "3 bands ON" : "3 bands OFF") {
+                editSat { $0.multiband = $0.multiband != true }
+            }.buttonStyle(FXButtonStyle(active: satSettings.multiband == true))
             if satSettings.multiband == true {
-                Picker("Band",selection:$satBand){Text("Low").tag(0);Text("Mid").tag(1);Text("High").tag(2)}.pickerStyle(.menu).labelsHidden()
+                fxChoice("Band", selection: $satBand, values: [0,1,2]) { ["Low","Mid","High"][$0] }
                 knob("Low split",Binding(get:{satSettings.low},set:{v in editSat{$0.lowCrossover=min(v,$0.high/2)}}),40...2000,"%.0f Hz",log:true)
                 knob("High split",Binding(get:{satSettings.high},set:{v in editSat{$0.highCrossover=max(v,$0.low*2)}}),80...16000,"%.0f Hz",log:true)
-                Picker("Character",selection:Binding(get:{satSettings.bandSettings[satBand].model},set:{v in editSat{s in var b=s.bandSettings;b[satBand].model=v;s.bands=b}})){
-                    ForEach(SaturationModel.allCases,id:\.self){Text($0.title).tag($0)}
-                }.pickerStyle(.menu).labelsHidden()
+                fxChoice("Character", selection: Binding(get:{satSettings.bandSettings[satBand].model},set:{v in editSat{s in var b=s.bandSettings;b[satBand].model=v;s.bands=b}}), values: Array(SaturationModel.allCases)) { $0.title }
                 knob("Drive",bandBinding(\.driveDB),0...36,"%+.1f dB")
                 knob("Tone",bandBinding(\.tone),-1...1,"%+.2f")
                 knob("Level",bandBinding(\.outputDB),-24...12,"%+.1f dB")
                 knob("Band mix",bandBinding(\.mix),0...1,"%.2f")
                 wetKnob(effect)
             } else {
-            Menu {
-                ForEach(SaturationModel.allCases,id:\.self) { model in
-                    Button(model.title) {
-                        var next=rack, s=rack.saturation ?? SaturationSettings();s.model=model;next.saturation=s;setRack(next)
-                    }
+            FXMenu(title: "Saturation character", value: rack.saturation?.model.title ?? "Legacy",
+                   options: SaturationModel.allCases.map { model in
+                FXMenuOption(title: model.title, selected: rack.saturation?.model == model) {
+                    var next=rack, s=rack.saturation ?? SaturationSettings();s.model=model;next.saturation=s;setRack(next)
                 }
-                Button("Legacy drive") {var next=rack;next.saturation=nil;setRack(next)}
-            } label: {Label(rack.saturation?.model.title ?? "Legacy",systemImage:"chevron.down")}
-                .accessibilityLabel("Saturation character")
+            } + [FXMenuOption(title: "Legacy drive", selected: rack.saturation == nil) {
+                var next=rack;next.saturation=nil;setRack(next)
+            }])
             knob("Drive",satBinding(\.driveDB),0...36,"%+.1f dB")
             knob("Tone",satBinding(\.tone),-1...1,"%+.2f")
             knob("Output",satBinding(\.outputDB),-24...12,"%+.1f dB")
@@ -877,11 +976,9 @@ struct EffectsView: View {
             knob("Spread",phaseBinding(\.width),0...1,"%.2f")
             wetKnob(effect)
         } else if effect == .shape {
-            Picker("Sync",selection:shapeBinding(\.beats)){
-                ForEach([0.25,0.5,1.0,2.0,4.0,8.0],id:\.self){b in
-                    Text(b<1 ? "1/"+String(Int(4/b)) : String(format:"%g beat",b)).tag(b)
-                }
-            }.pickerStyle(.menu).labelsHidden()
+            fxChoice("Sync", selection: shapeBinding(\.beats), values: [0.25,0.5,1.0,2.0,4.0,8.0]) { b in
+                b < 1 ? "1/"+String(Int(4/b)) : String(format:"%g beat",b)
+            }
             knob("Phase",shapeBinding(\.phase),0...1,"%.2f")
             wetKnob(effect)
         } else if effect == .crush {
@@ -899,25 +996,23 @@ struct EffectsView: View {
             knob("Width", roomBinding(\.width), 0...1, "%.2f")
             wetKnob(effect)
         } else if effect == .cutoff {
-            Picker("Character",selection:Binding(get:{filterSettings.model},set:{v in editFilter{$0.model=v}})){
-                ForEach(FilterCharacter.allCases,id:\.self){Text($0.title).tag($0)}
-            }.pickerStyle(.menu).labelsHidden()
+            fxChoice("Character", selection: Binding(get:{filterSettings.model},set:{v in editFilter{$0.model=v}}), values: Array(FilterCharacter.allCases)) { $0.title }
             knob("Drive",filterBinding(\.driveDB),0...18,"%.1f dB")
-            Button(filterSettings.highOn ? "HP ON":"HP OFF"){editFilter{$0.highOn.toggle()}}.buttonStyle(.bordered)
+            Button(filterSettings.highOn ? "HP ON":"HP OFF"){editFilter{$0.highOn.toggle()}}
+                .buttonStyle(FXButtonStyle(active: filterSettings.highOn))
+                .accessibilityValue(filterSettings.highOn ? "On" : "Off")
             knob("HP cutoff",filterBinding(\.highHz),20...20000,"%.0f Hz",log:true)
             knob("HP res",filterBinding(\.highRes),0...1,"%.2f")
             if filterSettings.model == .digital {
-                Picker("HP slope",selection:Binding(get:{filterSettings.highSlope},set:{v in editFilter{$0.highSlope=v}})){
-                    ForEach(EQSettings.slopes,id:\.self){Text("\($0) dB/oct").tag($0)}
-                }.pickerStyle(.menu).labelsHidden()
+                fxChoice("HP slope", selection: Binding(get:{filterSettings.highSlope},set:{v in editFilter{$0.highSlope=v}}), values: EQSettings.slopes) { "\($0) dB/oct" }
             }
-            Button(filterSettings.lowOn ? "LP ON":"LP OFF"){editFilter{$0.lowOn.toggle()}}.buttonStyle(.bordered)
+            Button(filterSettings.lowOn ? "LP ON":"LP OFF"){editFilter{$0.lowOn.toggle()}}
+                .buttonStyle(FXButtonStyle(active: filterSettings.lowOn))
+                .accessibilityValue(filterSettings.lowOn ? "On" : "Off")
             knob("LP cutoff",filterBinding(\.lowHz),20...20000,"%.0f Hz",log:true)
             knob("LP res",filterBinding(\.lowRes),0...1,"%.2f")
             if filterSettings.model == .digital {
-                Picker("LP slope",selection:Binding(get:{filterSettings.lowSlope},set:{v in editFilter{$0.lowSlope=v}})){
-                    ForEach(EQSettings.slopes,id:\.self){Text("\($0) dB/oct").tag($0)}
-                }.pickerStyle(.menu).labelsHidden()
+                fxChoice("LP slope", selection: Binding(get:{filterSettings.lowSlope},set:{v in editFilter{$0.lowSlope=v}}), values: EQSettings.slopes) { "\($0) dB/oct" }
             }
         } else {
             knob("Amount", Binding(get: { rack[keyPath:effect.key]*100 }, set: { change(effect.key, $0/100) }), 0...100, "%.0f%%")
@@ -933,20 +1028,19 @@ struct EffectsView: View {
             Spacer(minLength: 4)
             if effect == .graphic {
                 Button(rack.eqSlotB == true ? "B ⇄ A" : "A ⇄ B") { var next = rack; next.compareEQ(); setEQ(next) }
+                    .buttonStyle(FXButtonStyle())
                     .accessibilityLabel("Compare EQ settings, slot " + (rack.eqSlotB == true ? "B" : "A"))
             } else if !masteringDesk && (effect == .drive || effect == .crush) {
                 Button(showResponse ? "LIVE" : "CURVE") { showResponse.toggle() }
-                    .font(.system(size: 10, weight: .medium)).frame(minHeight: 28)
+                    .buttonStyle(FXButtonStyle())
                     .accessibilityLabel(showResponse ? "Show live before and after waveforms" : "Show response curve")
             }
             if effect.active(rack) {
                 power(effect)
-                Menu {
-                    Button("Remove "+effect.title,role:.destructive) { enable(effect,false) }
-                } label: {Image(systemName:"ellipsis").frame(width:32,height:32)}
-                    .accessibilityLabel("Options for "+effect.title)
+                FXMenu(title: "Options for "+effect.title, value: "", width: 32, icon: "ellipsis", showTitle: false,
+                       options: [FXMenuOption(title: "Remove "+effect.title, destructive: true) { enable(effect,false) }])
             } else {
-                Button("Add") { enable(effect, true) }.font(.caption).frame(minHeight: 28)
+                Button("Add") { enable(effect, true) }.buttonStyle(FXButtonStyle())
             }
         }
     }
@@ -969,9 +1063,9 @@ struct EffectsView: View {
     private func effectCard(_ effect: RackEffect) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             effectTitle(effect)
-            effectDisplay(effect, height: 130)
+            effectDisplay(effect, height: 114)
             if effect == .graphic { eqInspector } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 70), spacing: 4)], spacing: 5) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), spacing: 4)], spacing: 5) {
                     controls(effect)
                 }.disabled(!effect.active(rack))
             }
@@ -986,14 +1080,14 @@ struct EffectsView: View {
                         if let settings = studio.session.limiter {
                             LimiterPanel(studio: studio, settings: settings, compact: true, displayHeight: geo.size.height < 300 ? 90 : min(180, geo.size.height * 0.44))
                         } else {
-                            Button("Add master limiter") { studio.setLimiter(MasterLimit()) }.buttonStyle(.bordered)
+                            Button("Add master limiter") { studio.setLimiter(MasterLimit()) }.buttonStyle(FXButtonStyle())
                         }
                     } else {
                         effectTitle(selectedEffect)
                         effectDisplay(selectedEffect, height: min(290, max(96, geo.size.height * 0.49)))
                         ScrollView {
                             if selectedEffect == .graphic { eqInspector } else {
-                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 66), spacing: 4)], spacing: 4) {
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), spacing: 4)], spacing: 4) {
                                     controls(selectedEffect)
                                 }.disabled(!selectedEffect.active(rack))
                             }
@@ -1022,13 +1116,15 @@ struct EffectsView: View {
                 Button(insert.name, systemImage: "puzzlepiece.extension") { plugins = true }.font(.caption).lineLimit(2)
             }
             addMenu.font(.caption)
-            Toggle(isOn: $studio.writeAutomation) {
-                Text("WRITE AUTO").font(.system(size: 10, weight: .medium)).lineLimit(1)
-                    .frame(maxWidth: .infinity, minHeight: 36)
-            }.toggleStyle(.button)
+            Button {
+                studio.writeAutomation.toggle()
+            } label: {
+                Text(studio.writeAutomation ? "AUTO ON" : "AUTO OFF").frame(maxWidth: .infinity)
+            }.buttonStyle(FXButtonStyle(active: studio.writeAutomation))
+                .accessibilityLabel("Write automation").accessibilityValue(studio.writeAutomation ? "On" : "Off")
             Button { Task { await studio.bounce(resample: false) } } label: {
                 Label("Bounce WAV", systemImage: "square.and.arrow.up").font(.system(size: 10, weight: .medium)).lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: .infinity)
-            }.buttonStyle(.borderedProminent).foregroundStyle(Paint.ground)
+            }.buttonStyle(FXButtonStyle())
         }.deskPanel()
     }
     private func chainLabel(_ title: String, enabled: Bool, selected: Bool) -> some View {
@@ -1755,10 +1851,8 @@ private struct LimiterPanel: View {
                     Label(settings.bypassed == true ? "BYPASSED" : "ON",systemImage:"power")
                         .font(.caption2.bold()).padding(6).background(Paint.raised)
                 }.buttonStyle(.plain).accessibilityLabel(settings.bypassed == true ? "Enable master limiter" : "Bypass master limiter")
-                Menu {
-                    Button("Remove master limiter",role:.destructive) {studio.setLimiter(nil)}
-                } label: {Image(systemName:"ellipsis").frame(width:32,height:32)}
-                    .accessibilityLabel("Master limiter options")
+                FXMenu(title: "Master limiter options", value: "", width: 32, icon: "ellipsis", showTitle: false,
+                       options: [FXMenuOption(title: "Remove master limiter", destructive: true) {studio.setLimiter(nil)}])
             }
             EffectWaveforms(studio:studio,target:64,stage:7,height:displayHeight)
                 .overlay(alignment:.bottom){
@@ -1786,22 +1880,21 @@ private struct LimiterPanel: View {
                         ParameterKnob(label: "Release", readout: String(format: "%.0f ms", settings.release), value: bind(\.release), range: 10...1000, logarithmic: true)
                     }
                     HStack(spacing:5) {
-                        Toggle("True peak",isOn:Binding(get:{settings.truePeak == true},set:{v in var n=settings;n.truePeak=v;studio.setLimiter(n)}))
-                            .toggleStyle(.button).disabled(studio.playing)
+                        Button(settings.truePeak == true ? "TRUE PEAK ON" : "TRUE PEAK OFF") {
+                            var n=settings;n.truePeak=settings.truePeak != true;studio.setLimiter(n)
+                        }.buttonStyle(FXButtonStyle(active: settings.truePeak == true)).disabled(studio.playing)
                         if settings.truePeak == true {
-                            Picker("Oversampling",selection:Binding(get:{settings.oversampling},set:{v in var n=settings;n.factor=v;studio.setLimiter(n)})){
-                                ForEach([4,8,16],id:\.self){Text("\($0)×").tag($0)}
-                            }.labelsHidden().disabled(studio.playing)
-                            Picker("Lookahead",selection:Binding(get:{settings.lookaheadHop},set:{v in var n=settings;n.guardHop=v;studio.setLimiter(n)})){
-                                ForEach([128,192,256],id:\.self){Text(String(format:"%.1f ms",Double($0)*1000/44100)).tag($0)}
-                            }.labelsHidden().disabled(studio.playing)
+                            fxChoice("Oversampling", selection: Binding(get:{settings.oversampling},set:{v in var n=settings;n.factor=v;studio.setLimiter(n)}), values: [4,8,16], width: 76) { "\($0)×" }
+                                .disabled(studio.playing)
+                            fxChoice("Lookahead", selection: Binding(get:{settings.lookaheadHop},set:{v in var n=settings;n.guardHop=v;studio.setLimiter(n)}), values: [128,192,256], width: 76) { String(format:"%.1f ms",Double($0)*1000/44100) }
+                                .disabled(studio.playing)
                             Text(String(format:"Delay %.1f ms",Double(settings.latencyFrames)*1000/44100)).font(.caption2).foregroundStyle(.secondary)
                         }
                     }.font(.caption2)
                     HStack {
-                        Picker("Reference", selection: Binding(get: { settings.reference }, set: { ref in
+                        fxChoice("Reference", selection: Binding(get: { settings.reference }, set: { ref in
                             var next = settings; next.reference = ref; next.ceiling = ref.ceiling; studio.setLimiter(next)
-                        })) { ForEach(DeliveryReference.allCases, id: \.self) { ref in Text(ref.rawValue).tag(ref) } }
+                        }), values: Array(DeliveryReference.allCases), width: 126) { $0.rawValue }
                         Text("\(Int(settings.reference.target)) LUFS").font(.caption2).foregroundStyle(.secondary)
                     }
                     TimelineView(.periodic(from: .now, by: 0.1)) { _ in
@@ -1814,7 +1907,7 @@ private struct LimiterPanel: View {
                             Text("I "+reading(m.integrated,"LUFS"))
                         }.font(.system(size: 10, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
                     }
-                    Button("Reset measurements") { _ = cr_reset_meter(studio.sound.core) }.font(.caption2)
+                    Button("Reset measurements") { _ = cr_reset_meter(studio.sound.core) }.buttonStyle(FXButtonStyle())
                 }
             }.frame(maxHeight: compact ? .infinity : 175)
         }.frame(maxWidth: .infinity, alignment: .topLeading)

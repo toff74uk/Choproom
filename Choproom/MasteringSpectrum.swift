@@ -52,32 +52,24 @@ struct EQInspector: View {
         let eq = rack.equalizer
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 10) {
-                Picker("Band", selection: $node) {
-                    ForEach(EQNode.allCases, id: \.self) { Text($0.title).tag($0) }
-                }.labelsHidden().fixedSize()
+                fxChoice("Band", selection: $node, values: Array(EQNode.allCases)) { $0.title }
                 if node.band {
-                    Menu(eq.bands[node.rawValue].shape.title) {
-                        ForEach(EQShape.allCases, id: \.self) { shape in
-                            Button(shape.title) { detail { $0.bands[node.rawValue].shape = shape } }
-                        }
-                    }
+                    fxChoice("Shape", selection: Binding(get: { eq.bands[node.rawValue].shape },
+                        set: { shape in detail { $0.bands[node.rawValue].shape = shape } }),
+                        values: Array(EQShape.allCases)) { $0.title }
                 } else {
                     let slope = node == .highPass ? eq.highPassSlope : eq.lowPassSlope
-                    Menu("\(slope) dB/oct") {
-                        ForEach(EQSettings.slopes, id: \.self) { slope in
-                            Button("\(slope) dB/oct") {
-                                edit { next in
-                                    var eq = next.equalizer
-                                    if node == .highPass { eq.highPassSlope = slope } else { eq.lowPassSlope = slope }
-                                    next.eqSettings = eq; node.setEnabled(true, in: &next)
-                                }
-                            }
+                    fxChoice("Slope", selection: Binding(get: { slope }, set: { slope in
+                        edit { next in
+                            var eq = next.equalizer
+                            if node == .highPass { eq.highPassSlope = slope } else { eq.lowPassSlope = slope }
+                            next.eqSettings = eq; node.setEnabled(true, in: &next)
                         }
-                    }.accessibilityLabel("\(node.title) slope, \(slope) decibels per octave")
+                    }), values: EQSettings.slopes) { "\($0) dB/oct" }
                 }
                 Button(node.enabled(rack) ? "Band on" : "Band off") {
                     edit { node.setEnabled(!node.enabled(rack), in: &$0) }
-                }
+                }.buttonStyle(FXButtonStyle(active: node.enabled(rack)))
                 Spacer(minLength: 0)
             }.font(.caption).lineLimit(1).minimumScaleFactor(0.8)
             HStack(spacing: 5) {
@@ -133,16 +125,12 @@ struct MasteringSpectrum: View {
                 }
                 Button { frozen.toggle() } label: { Image(systemName: frozen ? "play.fill" : "pause.fill") }
                     .accessibilityLabel(frozen ? "Resume spectrum" : "Freeze spectrum")
-                Menu {
-                    Picker("Spectrum floor", selection: $floorDB) {
-                        ForEach([60, 90, 120], id: \.self) { Text("−\($0) dBFS").tag($0) }
-                    }
-                    if response {
-                        Picker("EQ gain scale", selection: $rangeDB) {
-                            ForEach([6, 12, 24, 48, 96], id: \.self) { Text("±\($0) dB").tag($0) }
-                        }
-                    }
-                } label: { Image(systemName: "slider.horizontal.3") }.accessibilityLabel("Analyzer scales")
+                FXMenu(title: "Analyzer scales", value: "", width: 28, icon: "slider.horizontal.3", showTitle: false,
+                       options: [60,90,120].map { floor in
+                    FXMenuOption(title: "Floor −\(floor) dBFS", selected: floorDB == floor) { floorDB = floor }
+                } + (response ? [6,12,24,48,96].map { range in
+                    FXMenuOption(title: "EQ scale ±\(range) dB", selected: rangeDB == range) { rangeDB = range }
+                } : []))
             }.font(.system(size: 10, weight: .semibold)).buttonStyle(.plain).frame(minHeight: 24)
             GeometryReader { geo in
                 let plot = CGRect(x: 27, y: 6, width: max(1, geo.size.width - (response ? 54 : 33)),

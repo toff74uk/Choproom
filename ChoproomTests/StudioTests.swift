@@ -355,10 +355,30 @@ import CoreMIDI
         rack.lowPassOn = true; rack.lowPassHz = 15800
         rack.enabledEffects = [RackEffect.graphic.rawValue, RackEffect.compression.rawValue, RackEffect.crush.rawValue, RackEffect.reverb.rawValue, RackEffect.cutoff.rawValue]
         studio.setMasterRack(rack); studio.setLimiter(MasterLimit())
+        var filterRack = Rack()
+        filterRack.enabledEffects = [RackEffect.cutoff.rawValue]
+        var filter = DualFilterSettings()
+        filter.highOn = true; filter.highSlope = 12
+        filter.lowOn = true; filter.lowSlope = 24
+        filterRack.dualFilter = filter
+        studio.setPadRack(0, filterRack)
         studio.transport()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 820, height: 315))
         defer { window.isHidden = true }
         for size in [CGSize(width: 580, height: 260), CGSize(width: 820, height: 315), CGSize(width: 1194, height: 680)] {
+            // The same FX cards are used on the track Edit page. Capture the
+            // reported compact landscape filter as well as the master desk.
+            let inline = UIHostingController(rootView: ScrollView {
+                EffectsView(studio: studio, pad: 0).padding(4)
+            }.preferredColorScheme(.dark))
+            window.frame = CGRect(origin: .zero, size: size); window.rootViewController = inline; window.isHidden = false
+            inline.view.frame = window.bounds; window.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 150_000_000)
+            let inlineAttachment = XCTAttachment(image: UIGraphicsImageRenderer(bounds: inline.view.bounds).image { _ in
+                inline.view.drawHierarchy(in: inline.view.bounds, afterScreenUpdates: true)
+            })
+            inlineAttachment.name = "Track-FX-Filter-\(Int(size.width))"
+            inlineAttachment.lifetime = .keepAlways; add(inlineAttachment)
             for index in 0..<6 {
                 let effect = [RackEffect.graphic, .compression, .crush, .reverb, .graphic, .cutoff][index]
                 let host = UIHostingController(rootView: EffectsView(studio: studio, masteringDesk: true, initialEffect: effect, initialLimiter: index == 4).preferredColorScheme(.dark))
