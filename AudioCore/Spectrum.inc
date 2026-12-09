@@ -1,6 +1,6 @@
 // Three immutable stereo windows per tap. A slow reader can cost a display frame,
 // but the render thread never waits, allocates, or performs a transform.
-enum { FFT_SIZE=4096, FFT_SLOTS=3, FFT_FREE=0, FFT_WRITING=1, FFT_READING=2 };
+enum { FFT_SIZE=4096, FFT_HOP=1024, FFT_SLOTS=3, FFT_FREE=0, FFT_WRITING=1, FFT_READING=2 };
 typedef struct {
     atomic_int state;
     uint64_t serial;
@@ -8,38 +8,34 @@ typedef struct {
 } SpectrumWindow;
 typedef struct {
     SpectrumWindow slots[FFT_SLOTS];
-    SpectrumWindow *writing;
+    float ring[FFT_SIZE][2];
     atomic_uint_fast64_t published;
     uint64_t serial;
-    unsigned offset;
+    unsigned offset,filled,hop;
 } SpectrumTap;
 static void spectrum_init(SpectrumTap *t) {
     atomic_init(&t->published,0);
     for(int i=0;i<FFT_SLOTS;i++) atomic_init(&t->slots[i].state,FFT_FREE);
 }
 static void spectrum_reset(SpectrumTap *t) {
-    if(t->writing) atomic_store(&t->writing->state,FFT_FREE);
     atomic_store(&t->published,0);
-    t->offset=0; t->writing=NULL;
+    t->offset=t->filled=t->hop=0;
 }
 static inline void spectrum_sample(SpectrumTap *t,float l,float r) {
-    if(t->offset==0) {
-        SpectrumWindow *slot=&t->slots[++t->serial%FFT_SLOTS];
-        int expected=FFT_FREE;
-        t->writing=atomic_compare_exchange_strong(&slot->state,&expected,FFT_WRITING) ? slot : NULL;
-    }
-    if(t->writing) {
-        t->writing->samples[t->offset][0]=l;
-        t->writing->samples[t->offset][1]=r;
-    }
-    if(++t->offset==FFT_SIZE) {
-        if(t->writing) {
-            t->writing->serial=t->serial;
-            atomic_store(&t->writing->state,FFT_FREE);
-            atomic_store(&t->published,t->serial);
-        }
-        t->writing=NULL; t->offset=0;
-    }
+    t->ring[t->offset][0]=l;t->ring[t->offset][1]=r;
+    t->offset=(t->offset+1)%FFT_SIZE;
+    if(t->filled<FFT_SIZE)t->filled++;
+    if(++t->hop<FFT_HOP || t->filled<FFT_SIZE)return;
+    t->hop=0;
+    SpectrumWindow *slot=&t->slots[++t->serial%FFT_SLOTS];
+    int expected=FFT_FREE;
+    if(!atomic_compare_exchange_strong(&slot->state,&expected,FFT_WRITING))return;
+    unsigned tail=FFT_SIZE-t->offset;
+    memcpy(slot->samples,t->ring+t->offset,tail*sizeof(t->ring[0]));
+    memcpy(slot->samples+tail,t->ring,t->offset*sizeof(t->ring[0]));
+    slot->serial=t->serial;
+    atomic_store(&slot->state,FFT_FREE);
+    atomic_store(&t->published,t->serial);
 }
 static SpectrumWindow *spectrum_acquire(SpectrumTap *t,uint64_t serial) {
     SpectrumWindow *slot=&t->slots[serial%FFT_SLOTS];

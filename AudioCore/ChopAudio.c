@@ -27,6 +27,19 @@ static float compression_db(CRCompressor c,float db) {
     if(knee>0 && fabsf(over)<knee*.5f) return slope*(over+knee*.5f)*(over+knee*.5f)/(2*knee);
     return over>0 ? slope*over : 0;
 }
+// Original character models, not calibrated hardware emulations.
+static float saturation_shape(int model,float x) {
+    switch(model) {
+        case 1: return tanhf(x+.25f)-tanhf(.25f); // asymmetric tube
+        case 2: return atanf(x*1.4f)/1.4f;       // tape-like soft knee
+        case 3: return x/(1+fabsf(x));          // transformer-like
+        case 4: return clampf(x,-1,1);         // hard clip
+        case 5: { float t=fmodf(x+1,4); if(t<0)t+=4; return 1-fabsf(t-2); }
+        case 6: return copysignf(1-expf(-fabsf(x)*2),x); // fuzz
+        case 7: return tanhf(x*.7f);           // gentle saturation
+        default: return tanhf(x);
+    }
+}
 float cr_transfer(CRMix m,int stage,float x) {
     if(stage==0) {
         if(m.compressor.enabled) {
@@ -38,6 +51,11 @@ float cr_transfer(CRMix m,int stage,float x) {
         return fabsf(x)>t ? x*powf(t/fabsf(x),.75f*m.compression) : x;
     }
     if(stage==1) {
+        if(m.saturation.enabled) {
+            float y=saturation_shape(m.saturation.model,x*powf(10,clampf(m.saturation.driveDB,0,36)/20));
+            y*=powf(10,clampf(m.saturation.outputDB,-24,12)/20);
+            return x+(y-x)*clampf(m.drive,0,1);
+        }
         float g=1+14*m.drive;
         return x+(tanhf(x*g)/tanhf(g)-x)*m.drive;
     }
@@ -49,12 +67,47 @@ float cr_transfer(CRMix m,int stage,float x) {
     float levels=powf(2,15-11*m.crush);
     return m.crush>0 ? roundf(x*levels)/levels : x;
 }
+enum { MOD_BUFFER = 2048 };
+typedef struct {
+    float delay[2][MOD_BUFFER];
+    int position;
+    double phase;
+} ModState;
+static inline float mod_read(const ModState *s,int ch,float frames) {
+    float pos=(float)s->position-clampf(frames,1,MOD_BUFFER-2);
+    if(pos<0)pos+=MOD_BUFFER;
+    int i=(int)pos; float f=pos-i;
+    return s->delay[ch][i]+(s->delay[ch][(i+1)%MOD_BUFFER]-s->delay[ch][i])*f;
+}
+static float mod_sample(ModState *s,CRModulation m,int ch,float x,bool flange) {
+    if(m.mix<=0)return x;
+    const double pi=3.141592653589793;
+    double phase=s->phase*2*pi+(ch?clampf(m.width,0,1)*pi:0);
+    float base=clampf(m.delayMS,flange?.5f:5,flange?8:30);
+    float depth=clampf(m.depth,0,flange?8:10);
+    float ms=base+depth*(float)sin(phase);
+    float wet=mod_read(s,ch,ms*CR_RATE/1000);
+    if(!flange) {
+        float second=mod_read(s,ch,(base+depth*(float)sin(phase+pi*.5))*CR_RATE/1000);
+        wet=(wet+second)*.5f;
+    }
+    s->delay[ch][s->position]=x+wet*clampf(m.feedback,-.85f,.85f);
+    return x+(wet-x)*clampf(m.mix,0,1);
+}
+static void mod_advance(ModState *s,CRModulation m) {
+    if(m.mix<=0)return;
+    s->position=(s->position+1)%MOD_BUFFER;
+    s->phase+=clampf(m.rate,.01f,10)/CR_RATE;
+    if(s->phase>=1)s->phase-=1;
+}
 typedef struct {
     EQState eq;
     CRMix mix;
     EQFilter filter;
     double filterState[EQ_MAX_SECTIONS][2][2];
     float detector, driveGain, driveNorm;
+    float satGain,satTrim,satLow[2],satPrevious[2],satDC[2];
+    ModState chorus,flanger;
     float echo[2][ECHO], comb[2][4][COMB], diffuser[2][2][DIFF];
     int echoPos, combPos[2][4], diffPos[2][2];
     float attack, release, makeup, crushLevels, crushDrive, crushFilter, crushState[2], held[2], phase;
@@ -121,7 +174,11 @@ static void apply_mix(RackDSP *e, CRMix fx) {
         e->filter=next;
     }
     eq_update(&e->eq, &e->mix, &fx);
+    if(e->mix.chorus.mix<=0 && fx.chorus.mix>0)memset(&e->chorus,0,sizeof(e->chorus));
+    if(e->mix.flanger.mix<=0 && fx.flanger.mix>0)memset(&e->flanger,0,sizeof(e->flanger));
     e->mix = fx;
+    e->satGain=powf(10,clampf(fx.saturation.driveDB,0,36)/20);
+    e->satTrim=powf(10,clampf(fx.saturation.outputDB,-24,12)/20);
     e->driveGain = 1 + fx.drive * 14;
     e->driveNorm = 1.f / tanhf(e->driveGain);
     e->attack=1-expf(-1/(CR_RATE*clampf(fx.compressor.attackMS,.1f,200)/1000));
@@ -262,9 +319,11 @@ bool cr_output_level(CREngine *e,float level) {
 void cr_scope_select(CREngine *e,int target) {atomic_store(&e->scope.requested,target);}
 int cr_scope_read(const CREngine *e,int target,int stage,CRWaveBin *bins,int capacity) {
     const EffectScope *s=&e->scope;
-    if(!bins || capacity<1 || target<0 || stage<0 || stage>7 || atomic_load(&s->active)!=target) return 0;
-    const ScopeTap *in=&s->taps[stage==7 ? 8 : stage],*out=in+1;
-    unsigned end=atomic_load(&out->completed),start=end>(unsigned)capacity ? end-capacity : 0;
+    if(!bins || capacity<1 || target<0 || stage<0 || stage>9 || atomic_load(&s->active)!=target) return 0;
+    const ScopeTap *in=&s->taps[stage==7 ? 8 : stage>=8 ? stage+2 : stage],*out=in+1;
+    unsigned epoch=atomic_load(&s->epoch);
+    unsigned aEnd=atomic_load(&in->completed),bEnd=atomic_load(&out->completed);
+    unsigned end=aEnd<bEnd?aEnd:bEnd,start=end>(unsigned)capacity ? end-capacity : 0;
     if(end-start>SCOPE_BINS) start=end-SCOPE_BINS;
     for(unsigned j=start;j<end;j++) {
         unsigned k=j%SCOPE_BINS;
@@ -272,14 +331,16 @@ int cr_scope_read(const CREngine *e,int target,int stage,CRWaveBin *bins,int cap
         float pre[2],post[2];memcpy(pre,&a,sizeof(a));memcpy(post,&b,sizeof(b));
         bins[j-start]=(CRWaveBin){pre[0],pre[1],post[0],post[1]};
     }
-    return atomic_load(&s->active)==target ? (int)(end-start) : 0;
+    unsigned latestA=atomic_load(&in->completed),latestB=atomic_load(&out->completed);
+    return atomic_load(&s->active)==target && atomic_load(&s->epoch)==epoch &&
+        latestA-start<=SCOPE_BINS && latestB-start<=SCOPE_BINS ? (int)(end-start) : 0;
 }
 bool cr_spectrum_read(CREngine *e,int target,int stage,CRSpectrumBin *bins,int count) {
-    if(!e || !bins || count<2 || count>2048 || target<0 || stage<0 || stage>7) return false;
+    if(!e || !bins || count<2 || count>2048 || target<0 || stage<0 || stage>9) return false;
     EffectScope *scope=&e->scope;
     unsigned epoch=atomic_load(&scope->epoch);
     if(atomic_load(&scope->active)!=target) return false;
-    int index=stage==7 ? 8 : stage;
+    int index=stage==7 ? 8 : stage>=8 ? stage+2 : stage;
     SpectrumTap *pre=&scope->taps[index].spectrum,*post=&scope->taps[index+1].spectrum;
     uint64_t serial=atomic_load(&post->published);
     if((serial>>32)!=epoch) return false;
@@ -441,7 +502,7 @@ static double step_length(const CREngine *e) {
 }
 static bool has_fx(CRMix m) {
     return filter_active(&m) || m.drive || m.crush || m.delay || m.reverb ||
-           m.compression || eq_active(&m);
+           m.compression || m.chorus.mix>0 || m.flanger.mix>0 || eq_active(&m);
 }
 static void set_rack(CREngine *e,int n,CRMix m) {
     if(n==64) {apply_mix(&e->master,m);return;}
@@ -795,7 +856,7 @@ static void process_rack(RackDSP *e,double bpm,float *left,float *right,int fram
     float levels=powf(2,15-11*e->mix.crush);
     float threshold=powf(10,(-6-24*e->mix.compression)/20.f);
     for (int f=0;f<frames;f++) {
-        float taps[8][2];
+        float taps[8][2],modTaps[3][2];
         float pair[2]={left[f],right[f]};
         float reverberated[2];
         float peak=fmaxf(fabsf(pair[0]),fabsf(pair[1]));
@@ -817,7 +878,17 @@ static void process_rack(RackDSP *e,double bpm,float *left,float *right,int fram
             if(scope) taps[0][ch]=pair[ch];
             float x=pair[ch]*gain;
             if(scope) taps[1][ch]=x;
-            if (e->mix.drive>0) x+=(tanhf(x*e->driveGain)*e->driveNorm-x)*e->mix.drive;
+            if(e->mix.drive>0) {
+                if(e->mix.saturation.enabled) {
+                    float shaped=saturation_shape(e->mix.saturation.model,x*e->satGain);
+                    float dc=shaped-e->satPrevious[ch]+.999f*e->satDC[ch];
+                    e->satPrevious[ch]=shaped;e->satDC[ch]=dc;
+                    e->satLow[ch]+=.1328f*(dc-e->satLow[ch]);
+                    float tone=clampf(e->mix.saturation.tone,-1,1)*.5f;
+                    float y=(e->satLow[ch]*(1-tone)+(dc-e->satLow[ch])*(1+tone))*e->satTrim;
+                    x+=(y-x)*clampf(e->mix.drive,0,1);
+                } else x+=(tanhf(x*e->driveGain)*e->driveNorm-x)*e->mix.drive;
+            }
             if(scope) taps[2][ch]=x;
             if (e->mix.crush>0) {
                 if(e->mix.crusher.enabled) {
@@ -844,10 +915,19 @@ static void process_rack(RackDSP *e,double bpm,float *left,float *right,int fram
                 float wet=mid+(reverberated[ch]-mid)*clampf(e->mix.room.width,0,1);
                 x+=(wet-x)*clampf(e->mix.reverb,0,1);
             } else x+=reverberated[ch];
-            if(scope) taps[7][ch]=x;
+            if(scope) {taps[7][ch]=x;modTaps[0][ch]=x;}
+            x=mod_sample(&e->chorus,e->mix.chorus,ch,x,false);
+            if(scope)modTaps[1][ch]=x;
+            x=mod_sample(&e->flanger,e->mix.flanger,ch,x,true);
+            if(scope)modTaps[2][ch]=x;
             (ch?right:left)[f]=master?clampf(x,-1,1):x;
         }
-        if(scope) for(int i=0;i<8;i++) scope_sample(scope+i,taps[i][0],taps[i][1]);
+        if(scope) {
+            for(int i=0;i<8;i++)scope_sample(scope+i,taps[i][0],taps[i][1]);
+            for(int i=0;i<3;i++)scope_sample(scope+10+i,modTaps[i][0],modTaps[i][1]);
+        }
+        mod_advance(&e->chorus,e->mix.chorus);
+        mod_advance(&e->flanger,e->mix.flanger);
         e->echoPos=(e->echoPos+1)%ECHO;
         e->prePos=(e->prePos+1)%PREDELAY;
     }

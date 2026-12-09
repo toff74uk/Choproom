@@ -63,6 +63,22 @@ import CoreMIDI
         XCTAssertEqual(map.count, 4)
     }
 
+    func testModulationAndSaturationRoundTrip() throws {
+        var project=Session()
+        project.rack.saturation=SaturationSettings(model:.tape,driveDB:12,tone:0.2,outputDB:-3)
+        project.rack.drive=0.7
+        project.rack.chorus=0.4;project.rack.flanger=0.6
+        let restored=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(project)).validated()
+        XCTAssertEqual(restored.rack.saturation,project.rack.saturation)
+        XCTAssertEqual(restored.rack.chorus,0.4)
+        XCTAssertEqual(restored.rack.flanger,0.6)
+        XCTAssertEqual(restored.rack.native.saturation.model,2)
+        XCTAssertEqual(restored.rack.native.chorus.mix,0.4,accuracy:0.0001)
+        let old=try JSONDecoder().decode(Rack.self,from:Data(#"{"cutoff":18000,"resonance":0,"drive":0.2,"crush":0,"compression":0,"delay":0,"reverb":0}"#.utf8))
+        XCTAssertFalse(old.native.saturation.enabled)
+        XCTAssertEqual(old.native.chorus.mix,0)
+        XCTAssertEqual(old.native.flanger.mix,0)
+    }
     func testAdvancedEffectSettingsRestoreAndLegacyProjectsRemainDry() throws {
         var session = Session()
         session.rack.compressor = CompressorSettings(threshold: -24, ratio: 6, attack: 3, release: 240, knee: 9, makeup: 2)

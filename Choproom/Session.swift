@@ -128,7 +128,42 @@ struct EQSnapshot: Codable {
     }
 }
 
+enum SaturationModel: Int, Codable, CaseIterable {
+    case softClip, tube, tape, transformer, hardClip, foldback, fuzz, gentle
+    var title: String { ["Soft clip","Tube","Tape","Transformer","Hard clip","Foldback","Fuzz","Gentle"][rawValue] }
+}
+struct SaturationSettings: Codable, Equatable {
+    var model = SaturationModel.tube
+    var driveDB = 6.0, tone = 0.0, outputDB = 0.0
+    var valid: Bool { (0...36).contains(driveDB) && (-1...1).contains(tone) && (-24...12).contains(outputDB) }
+    var native: CRSaturation {
+        CRSaturation(enabled:true, model:Int32(model.rawValue), driveDB:Float(driveDB), tone:Float(tone), outputDB:Float(outputDB))
+    }
+}
+struct ModulationSettings: Codable, Equatable {
+    var mix = 0.0, rate = 0.35, depth = 3.0, delayMS = 15.0, feedback = 0.0, width = 1.0
+    static var flange: Self { Self(mix:0, rate:0.2, depth:2, delayMS:3, feedback:0.45, width:0.5) }
+    func valid(flange:Bool) -> Bool {
+        (0...1).contains(mix) && (0.01...10).contains(rate) && (0...(flange ? 8.0 : 10.0)).contains(depth) &&
+        ((flange ? 0.5 : 5.0)...(flange ? 8.0 : 30.0)).contains(delayMS) &&
+        (-0.85...0.85).contains(feedback) && (0...1).contains(width)
+    }
+    var native: CRModulation {
+        CRModulation(mix:Float(mix),rate:Float(rate),depth:Float(depth),delayMS:Float(delayMS),feedback:Float(feedback),width:Float(width))
+    }
+}
 struct Rack: Codable {
+    var saturation: SaturationSettings?
+    var chorusSettings: ModulationSettings?
+    var flangerSettings: ModulationSettings?
+    var chorus: Double {
+        get { chorusSettings?.mix ?? 0 }
+        set { var s=chorusSettings ?? ModulationSettings(); s.mix=newValue; chorusSettings=s }
+    }
+    var flanger: Double {
+        get { flangerSettings?.mix ?? 0 }
+        set { var s=flangerSettings ?? .flange; s.mix=newValue; flangerSettings=s }
+    }
     // Nil retains the original DSP and sound of saved projects.
     var compressor: CompressorSettings?
     var crusher: CrusherSettings?
@@ -164,7 +199,9 @@ struct Rack: Codable {
               lowPass:lowPassOn == true ? Float(lowPassHz ?? 12000) : 0,
               compressor: compressor?.native ?? CRCompressor(), crusher: crusher?.native ?? CRCrusher(), room: room?.native ?? CRReverb(),
               equalizer: eqSettings?.native ?? CREQOptions(),
-              filterHighPass: filterHighPass == true, filterSlope: Int32(filterSlope ?? 0))
+              filterHighPass: filterHighPass == true, filterSlope: Int32(filterSlope ?? 0),
+              saturation: saturation?.native ?? CRSaturation(),
+              chorus: chorusSettings?.native ?? CRModulation(), flanger: flangerSettings?.native ?? CRModulation())
     }
 }
 
@@ -262,7 +299,8 @@ struct Session: Codable {
 
     func validated() throws -> Self {
         let racks: [Rack] = [rack] + pads.compactMap(\.fx) + (groups ?? []).compactMap(\.fx)
-        guard racks.allSatisfy({ ($0.compressor?.valid ?? true) && ($0.crusher?.valid ?? true) && ($0.room?.valid ?? true)
+        guard racks.allSatisfy({ ($0.compressor?.valid ?? true) && ($0.crusher?.valid ?? true) && ($0.room?.valid ?? true) && ($0.saturation?.valid ?? true)
+            && ($0.chorusSettings?.valid(flange:false) ?? true) && ($0.flangerSettings?.valid(flange:true) ?? true)
             && EQSettings.slopes.contains($0.filterSlope ?? 12) && EQSnapshot($0).valid && ($0.eqAlternate?.valid ?? true) })
         else { throw StudioError("An effect contains an invalid parameter value.") }
         let mixerGroups=groups ?? []

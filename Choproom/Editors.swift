@@ -521,6 +521,7 @@ struct PadSettings: View {
 enum RackEffect: String, CaseIterable {
     case compression = "Compressor", drive = "Saturation", crush = "Bitcrusher"
     case graphic = "Graphic EQ", cutoff = "Low-pass filter", delay = "Tempo delay", reverb = "Room reverb"
+    case chorus = "Chorus", flanger = "Flanger"
     var title: String {
         switch self {
         case .graphic: return "Parametric EQ"
@@ -530,7 +531,8 @@ enum RackEffect: String, CaseIterable {
     }
     var scopeStage:Int {
         switch self {case .compression:return 0;case .drive:return 1;case .crush:return 2
-        case .cutoff:return 3;case .graphic:return 4;case .delay:return 5;case .reverb:return 6}
+        case .cutoff:return 3;case .graphic:return 4;case .delay:return 5;case .reverb:return 6
+        case .chorus:return 8;case .flanger:return 9}
     }
     var key: WritableKeyPath<Rack,Double> {
         switch self {
@@ -541,6 +543,8 @@ enum RackEffect: String, CaseIterable {
         case .cutoff: return \.cutoff
         case .delay: return \.delay
         case .reverb: return \.reverb
+        case .chorus: return \.chorus
+        case .flanger: return \.flanger
         }
     }
     func active(_ rack: Rack) -> Bool {
@@ -598,6 +602,8 @@ struct EffectsView: View {
             if effect == .compression { next.compressor = next.compressor ?? CompressorSettings(); next.compression = 1 }
             if effect == .crush { next.crusher = next.crusher ?? CrusherSettings(); next.crush = 1 }
             if effect == .reverb { next.room = next.room ?? ReverbSettings() }
+            if effect == .drive { next.saturation = next.saturation ?? SaturationSettings(); next.drive = 0.5 }
+            if effect == .chorus || effect == .flanger { next[keyPath:effect.key] = 0.5 }
         }
         setRack(next)
     }
@@ -707,6 +713,21 @@ struct EffectsView: View {
         ParameterKnob(label: title, readout: String(format: format, binding.wrappedValue),
                       value: binding, range: range, logarithmic: log)
     }
+    private func satBinding(_ key:WritableKeyPath<SaturationSettings,Double>) -> Binding<Double> {
+        Binding(get:{ (rack.saturation ?? SaturationSettings())[keyPath:key] },set:{ value in
+            var next=rack, s=rack.saturation ?? SaturationSettings()
+            s[keyPath:key]=value;next.saturation=s;setRack(next)
+        })
+    }
+    private func modulationBinding(_ effect:RackEffect,_ key:WritableKeyPath<ModulationSettings,Double>) -> Binding<Double> {
+        let flange=effect == .flanger
+        return Binding(get:{ (flange ? rack.flangerSettings ?? .flange : rack.chorusSettings ?? ModulationSettings())[keyPath:key] },set:{ value in
+            var next=rack, s=flange ? rack.flangerSettings ?? .flange : rack.chorusSettings ?? ModulationSettings()
+            s[keyPath:key]=value
+            if flange {next.flangerSettings=s} else {next.chorusSettings=s}
+            setRack(next)
+        })
+    }
     @ViewBuilder private func controls(_ effect: RackEffect) -> some View {
         if effect == .graphic {
             eqInspector
@@ -717,6 +738,25 @@ struct EffectsView: View {
             knob("Release", compressorBinding(\.release), 10...2000, "%.0f ms", log: true)
             knob("Knee", compressorBinding(\.knee), 0...24, "%.1f dB")
             knob("Makeup", compressorBinding(\.makeup), -12...24, "%+.1f dB")
+            wetKnob(effect)
+        } else if effect == .drive {
+            Picker("Character",selection:Binding(get:{ rack.saturation?.model ?? .softClip },set:{ model in
+                var next=rack, s=rack.saturation ?? SaturationSettings();s.model=model;next.saturation=s;setRack(next)
+            })) {
+                if rack.saturation == nil { Text("Legacy").tag(SaturationModel.softClip) }
+                ForEach(SaturationModel.allCases.filter{ rack.saturation != nil || $0 != .softClip },id:\.self) { Text($0.title).tag($0) }
+            }.pickerStyle(.menu).labelsHidden().accessibilityLabel("Saturation character")
+            knob("Drive",satBinding(\.driveDB),0...36,"%+.1f dB")
+            knob("Tone",satBinding(\.tone),-1...1,"%+.2f")
+            knob("Output",satBinding(\.outputDB),-24...12,"%+.1f dB")
+            wetKnob(effect)
+        } else if effect == .chorus || effect == .flanger {
+            let flange=effect == .flanger
+            knob("Rate",modulationBinding(effect,\.rate),0.01...10,"%.2f Hz",log:true)
+            knob("Depth",modulationBinding(effect,\.depth),0...(flange ? 8.0 : 10.0),"%.1f ms")
+            knob("Delay",modulationBinding(effect,\.delayMS),(flange ? 0.5 : 5.0)...(flange ? 8.0 : 30.0),"%.1f ms")
+            knob("Feedback",modulationBinding(effect,\.feedback),-0.85...0.85,"%+.2f")
+            knob("Spread",modulationBinding(effect,\.width),0...1,"%.2f")
             wetKnob(effect)
         } else if effect == .crush {
             knob("Bit depth", crusherBinding(\.bits), 2...24, "%.1f bit")
@@ -785,23 +825,13 @@ struct EffectsView: View {
     }
     private func effectDisplay(_ effect: RackEffect, height: CGFloat) -> some View {
         Group {
-            if masteringDesk || effect == .graphic || effect == .cutoff {
+            if masteringDesk || effect == .graphic || effect == .cutoff || effect == .compression {
                 TimelineView(.animation(minimumInterval: 0.08, paused: !studio.playing || studio.session.automation?.isEmpty != false)) { _ in
                     MasteringSpectrum(studio: studio, target: scopeTarget, stage: effect.scopeStage,
                                       rack: busID != nil ? rack : studio.displayRack(rack, target: pad ?? 64),
                                       node: $eqNode, move: moveEQ)
                 }
-            } else if effect == .compression {
-                GeometryReader { geo in
-                    HStack(spacing: 6) {
-                        EffectWaveforms(studio: studio, target: scopeTarget, stage: effect.scopeStage, height: height, compact: true)
-                            .frame(maxWidth: .infinity)
-                        TimelineView(.animation(minimumInterval: 0.08, paused: !studio.playing || studio.session.automation?.isEmpty != false)) { _ in
-                            CompressorCurve(rack: busID != nil ? rack : studio.displayRack(rack, target: pad ?? 64))
-                        }.frame(width: min(240, max(126, geo.size.width * 0.38)))
-                    }
-                }
-            } else if showResponse && effect != .reverb && effect != .delay {
+            } else if showResponse && effect != .reverb && effect != .delay && effect != .chorus && effect != .flanger {
                 response(effect, height: max(40, height - 20))
             } else {
                 EffectWaveforms(studio: studio, target: scopeTarget, stage: effect.scopeStage, height: height)
@@ -1026,7 +1056,7 @@ private struct RackPlot: View {
                         case .reverb:
                             let peak=Double(Self.room[min(159,Int(t*160))])*rack.reverb
                             v=(20*log10(max(0.0001,peak))+80)/80
-                        case .delay: v=0
+                        case .delay,.chorus,.flanger: v=0
                         }
                         let point=CGPoint(x:w*t,y:h*(1-min(1,max(0,v))))
                         if i==0 { line.move(to:point) } else { line.addLine(to:point) }
@@ -1630,9 +1660,9 @@ private struct EffectWaveforms: View {
     var height: CGFloat = 130
     var compact = false
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0/24)) { _ in
-            var bins = Array(repeating: CRWaveBin(), count: 192)
-            let count = Int(cr_scope_read(studio.sound.core, Int32(target), Int32(stage), &bins, 192))
+        TimelineView(.animation(minimumInterval: 1.0/60)) { _ in
+            var bins = Array(repeating: CRWaveBin(), count: 384)
+            let count = Int(cr_scope_read(studio.sound.core, Int32(target), Int32(stage), &bins, 384))
             let scale = (0..<count).reduce(Float(1)) { m, i in
                 let b = bins[i]
                 return max(m, max(-b.inLow, b.inHigh), max(-b.outLow, b.outHigh))
@@ -1656,15 +1686,21 @@ private struct EffectWaveforms: View {
                     }
                     ctx.stroke(grid, with: .color(.white.opacity(0.08)), lineWidth: 0.5)
                     for row in 0..<2 {
+                        guard count > 0 else { continue }
                         var wave = Path()
                         for i in 0..<count {
-                            let b = bins[i], lo = row == 0 ? b.inLow : b.outLow, hi = row == 0 ? b.inHigh : b.outHigh
-                            let x = size.width*(CGFloat(192-count+i)+0.5)/192
-                            wave.move(to: .init(x: x, y: size.height*(0.5-0.46*CGFloat(hi/scale))))
-                            wave.addLine(to: .init(x: x, y: size.height*(0.5-0.46*CGFloat(lo/scale))+0.5))
+                            let b=bins[i], hi=row==0 ? b.inHigh:b.outHigh
+                            let p=CGPoint(x:size.width*(CGFloat(384-count+i)+0.5)/384,y:size.height*(0.5-0.46*CGFloat(hi/scale)))
+                            if i==0 {wave.move(to:p)} else {wave.addLine(to:p)}
                         }
-                        ctx.stroke(wave, with: .color(row == 0 ? Color(white: 0.65).opacity(0.6) : Paint.accent),
-                                   lineWidth: max(1, size.width/192 * (row == 0 ? 1 : 0.65)))
+                        for i in (0..<count).reversed() {
+                            let b=bins[i], lo=row==0 ? b.inLow:b.outLow
+                            wave.addLine(to:CGPoint(x:size.width*(CGFloat(384-count+i)+0.5)/384,y:size.height*(0.5-0.46*CGFloat(lo/scale))+0.5))
+                        }
+                        wave.closeSubpath()
+                        let color=row==0 ? Color(white:0.65):Color(red:0.27,green:0.81,blue:0.89)
+                        ctx.fill(wave,with:.color(color.opacity(row==0 ? 0.25:0.45)))
+                        ctx.stroke(wave,with:.color(color.opacity(0.8)),lineWidth:0.7)
                     }
                 }.overlay {
                     if count == 0 { Text("Play or preview a sound").font(.caption).foregroundStyle(.secondary) }

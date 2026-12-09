@@ -241,7 +241,34 @@ static void chop_loop_tests(void) {
     puts("Chop playback passed: forward/reverse wraps, release, playhead and independent preview stop.");
 }
 
+static void modulation_and_saturation_tests(void) {
+    static float signal[8192],a[8192],b[8192],c[8192],d[8192];
+    signal[0]=.25f;
+    CRMix m={.cutoff=18000};
+    effect_signal(m,signal,8192,a,b);
+    assert(a[0]==.25f && energy(a,1,8192)==0);
+    m.chorus=(CRModulation){.mix=.5f,.rate=.4f,.depth=3,.delayMS=15,.width=1};
+    effect_signal(m,signal,8192,a,b);
+    assert(energy(a,1,8192)>0 && energy(b,1,8192)>0);
+    m.chorus.mix=0;m.flanger=(CRModulation){.mix=.5f,.rate=.2f,.depth=2,.delayMS=3,.feedback=.75f,.width=1};
+    effect_signal(m,signal,8192,c,d);
+    assert(energy(c,1,8192)>0 && energy(d,1,8192)>0);
+    assert(memcmp(a,c,sizeof(a))!=0);
+    m.flanger.mix=0;effect_signal(m,signal,8192,c,d);
+    assert(c[0]==.25f && energy(c,1,8192)==0);
+    for(int i=0;i<8192;i++)signal[i]=.1f*sinf(6.28318530718f*440*i/CR_RATE);
+    m.drive=1;m.saturation=(CRSaturation){.enabled=true,.driveDB=18};
+    for(int model=0;model<8;model++) {
+        m.saturation.model=model;effect_signal(m,signal,8192,a,b);
+        assert(energy(a,1000,8192)>0 && energy(b,1000,8192)>0);
+        assert(isfinite(cr_transfer(m,1,.5f)));
+    }
+    m.saturation.model=2;m.drive=0;effect_signal(m,signal,8192,a,b);
+    for(int i=0;i<8192;i++)assert(a[i]==signal[i]);
+    puts("Separate chorus/flanger, eight saturation characters and dry bypass passed.");
+}
 int main(void) {
+    modulation_and_saturation_tests();
     chop_loop_tests();
     mastering_eq_tests();
     resonant_filter_tests();
@@ -414,12 +441,12 @@ int main(void) {
         }
         cr_render(q,left,right,480);float l[480],r[480];cr_render(ref,l,r,480);
         assert(!memcmp(l,left,sizeof(l)) && !memcmp(r,right,sizeof(r)));
-        CRWaveBin bins[192];assert(cr_scope_read(q,0,1,bins,192)==5);
-        assert(fabsf(bins[4].inHigh-.52f)<.001f && bins[4].outHigh>.9f);
-        assert(cr_scope_read(q,0,0,bins,192)==5 && bins[4].inHigh==bins[4].outHigh);
+        CRWaveBin bins[192];assert(cr_scope_read(q,0,1,bins,192)==10);
+        assert(fabsf(bins[9].inHigh-.52f)<.001f && bins[9].outHigh>.9f);
+        assert(cr_scope_read(q,0,0,bins,192)==10 && bins[9].inHigh==bins[9].outHigh);
         assert(cr_scope_read(q,64,1,bins,192)==0);
         cr_scope_select(q,64);cr_limiter(q,true,0,-12,100);cr_render(q,left,right,480);
-        assert(cr_scope_read(q,64,7,bins,192)==5 && bins[4].outHigh<=.252f && bins[4].inHigh>.9f);
+        assert(cr_scope_read(q,64,7,bins,192)==10 && bins[9].outHigh<=.252f && bins[9].inHigh>.9f);
         cr_destroy(ref);cr_destroy(q);
     }
     CREngine *fx=cr_create(); assert(fx); cr_share_clips(fx,e);

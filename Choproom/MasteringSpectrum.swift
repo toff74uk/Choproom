@@ -123,7 +123,7 @@ struct MasteringSpectrum: View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 traceButton("Pre", enabled: $pre, color: .gray)
-                traceButton("Post", enabled: $post, color: Paint.accent)
+                traceButton("Post", enabled: $post, color: Color(red:0.27,green:0.81,blue:0.89))
                 Text("dBFS").foregroundStyle(.secondary)
                 if response { Text("━ EQ dB").foregroundStyle(Paint.gold) }
                 Spacer(minLength: 2)
@@ -166,9 +166,16 @@ struct MasteringSpectrum: View {
                 var frame = Array(repeating: CRSpectrumBin(), count: columns)
                 while !Task.isCancelled {
                     if !frozen, cr_spectrum_read(studio.sound.core, Int32(target), Int32(stage), &frame, Int32(columns)) {
-                        bins = frame
+                        if bins.count != frame.count { bins=frame }
+                        else {
+                            // Fast attack, measured peaks retained, gentler decay.
+                            bins=zip(bins,frame).map { old,new in
+                                CRSpectrumBin(before:new.before>=old.before ? new.before:old.before+(new.before-old.before)*0.45,
+                                              after:new.after>=old.after ? new.after:old.after+(new.after-old.after)*0.45)
+                            }
+                        }
                     }
-                    do { try await Task.sleep(for: .milliseconds(85)) } catch { return }
+                    do { try await Task.sleep(for: .milliseconds(24)) } catch { return }
                 }
             }
     }
@@ -247,7 +254,7 @@ struct MasteringSpectrum: View {
             ctx.stroke(trace, with: .color(color), style: StrokeStyle(lineWidth: 1.2, dash: dashed ? [3,2] : []))
         }
         if pre { spectrum(bins.map(\.before), color: Color(white: 0.75), dashed: true) }
-        if post { spectrum(bins.map(\.after), color: Paint.accent, dashed: false) }
+        if post { spectrum(bins.map(\.after), color: Color(red:0.27,green:0.81,blue:0.89), dashed: false) }
         guard response else { return }
         var gains = Array(repeating: Float(0), count: columns)
         cr_response_curve(rack.native, eq, &gains, Int32(columns))

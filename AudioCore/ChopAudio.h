@@ -31,6 +31,14 @@ typedef struct {
     float decay, preDelayMS, size, damping, lowCut, width;
 } CRReverb;
 typedef struct {
+    bool enabled;
+    int32_t model;
+    float driveDB, tone, outputDB;
+} CRSaturation;
+typedef struct {
+    float mix, rate, depth, delayMS, feedback, width;
+} CRModulation;
+typedef struct {
     float hz, q; // Zero selects the legacy centre frequency and Q.
     int32_t shape; // 0 bell, 1 low shelf, 2 high shelf, 3 notch
     bool bypass;
@@ -50,6 +58,8 @@ typedef struct {
     CREQOptions equalizer;
     bool filterHighPass;
     int32_t filterSlope; // Zero retains the original 12 dB/oct low-pass and open-cutoff bypass.
+    CRSaturation saturation;
+    CRModulation chorus, flanger;
 } CRMix;
 
 // Frequency magnitude in dB, or steady-state output amplitude for a transfer plot.
