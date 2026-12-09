@@ -1,0 +1,871 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct TrackProjectEntry:Codable,Identifiable {
+    let id:String
+    var name:String
+}
+private enum SongPage:String,CaseIterable {case arrange="Arrange",clips="Clips",edit="Edit",mix="Mix",master="Master"}
+private enum SongEdit:String,CaseIterable {case notes="Clip",source="Source",effects="Effects"}
+private struct BusChoice:Identifiable{let id:UUID}
+
+struct TrackDesk:View {
+    @ObservedObject var studio:Studio
+    var projectName="Untitled"
+    var projects:[TrackProjectEntry]=[]
+    var currentProject="main"
+    var switchProject:(String)->Void={_ in}
+    var newProject:(String)->Void={_ in}
+    @State private var page=SongPage.arrange
+    @State private var editor=SongEdit.source
+    @State private var selectedTrack:UUID?
+    @State private var selectedClip:UUID?
+    @State private var cursor=0
+    @State private var barWidth=88.0
+    @State private var launcher:[UUID:UUID]=[:]
+    @State private var copied:UUID?
+    @State private var addTrack=false
+    @State private var importer=false
+    @State private var importTrack:UUID?
+    @State private var library=false
+    @State private var share=false
+    @State private var midi=false
+    @State private var newSong=false
+    @State private var newName=""
+    @State private var rename=false
+    @State private var trackName=""
+    @State private var deleteTrack=false
+    @State private var deleteClip=false
+    @State private var busBuilder=false
+    @State private var busName="Drums"
+    @State private var busMembers:Set<Int>=[]
+    @State private var busFX:BusChoice?
+    @State private var splitPoint=8
+    @State private var splitDialog=false
+    private var song:TrackSong{studio.song}
+    private var track:SongTrack?{selectedTrack.flatMap{song.track($0)}}
+    private var clip:SongClip?{selectedClip.flatMap{song.clip($0)}}
+    private var launchIDs:[UUID]{song.tracks.compactMap{launcher[$0.id]}.filter{song.clip($0) != nil}}
+    var body:some View {
+        VStack(spacing:0) {
+            transport.padding(.horizontal,8).frame(height:42).background(Paint.panel)
+            Divider()
+            Group {
+                switch page {
+                case .arrange:arrangement
+                case .clips:clipsPage
+                case .edit:editPage
+                case .mix:mixer
+                case .master:EffectsView(studio:studio,masteringDesk:true)
+                }
+            }.padding(5).frame(maxWidth:.infinity,maxHeight:.infinity)
+            Divider()
+            HStack(spacing:1){
+                ForEach(SongPage.allCases,id:\.self){p in
+                    Button{page=p}label:{
+                        Text(p.rawValue.uppercased()).font(.system(size:11,weight:.semibold))
+                            .frame(maxWidth:.infinity,maxHeight:.infinity)
+                            .background(page==p ? Paint.raised:Paint.panel)
+                            .overlay(alignment:.top){Rectangle().fill(page==p ? Color.white:Color.clear).frame(height:2)}
+                    }.buttonStyle(.plain).accessibilityAddTraits(page==p ? .isSelected:[])
+                }
+            }.frame(height:32)
+        }.background(Paint.ground.ignoresSafeArea())
+        .tint(.gray).buttonBorderShape(.roundedRectangle(radius:3))
+        .disabled(!studio.ready || studio.busy)
+        .overlay{if studio.busy{ProgressView("Preparing audio…").padding(16).background(.regularMaterial,in:RoundedRectangle(cornerRadius:6))}}
+        .task{
+            while !Task.isCancelled {
+                studio.refreshTrackPosition()
+                if studio.ready && selectedTrack==nil,let first=song.tracks.first {select(first.id)}
+                try? await Task.sleep(for:.milliseconds(33))
+            }
+        }
+        .onChange(of:page){_,p in cr_monitor_peaks(studio.sound.core,p == .mix || p == .master)}
+        .onDisappear{cr_monitor_peaks(studio.sound.core,false)}
+        .onChange(of:studio.exportURL){_,url in if url != nil{share=true}}
+        .sheet(isPresented:$share,onDismiss:{
+            if let url=studio.exportURL{try? FileManager.default.removeItem(at:url.deletingLastPathComponent())};studio.exportURL=nil
+        }){if let url=studio.exportURL{ShareFile(url:url)}}
+        .sheet(isPresented:$midi){MIDISettings(studio:studio)}
+        .sheet(isPresented:$addTrack){trackPicker}
+        .sheet(isPresented:$library){sampleLibrary}
+        .sheet(isPresented:$busBuilder){busPicker}
+        .sheet(item:$busFX){choice in
+            NavigationStack{ScrollView{EffectsView(studio:studio,busID:choice.id).padding(8)}
+                .navigationTitle(studio.session.groups?.first{$0.id==choice.id}?.name ?? "Bus effects")
+                .toolbar{Button("Done"){busFX=nil}}}
+        }
+        .fileImporter(isPresented:$importer,allowedContentTypes:[.audio]){result in
+            if case .success(let url)=result,let id=importTrack{
+                Task{await studio.importSongSample(url,to:id);select(id);if let last=song.clips(for:id).last{selectedClip=last.id}}
+            }
+            if case .failure(let error)=result,(error as NSError).code != NSUserCancelledError{studio.message=error.localizedDescription}
+        }
+        .alert("Light Studio",isPresented:Binding(get:{studio.message != nil},set:{if !$0{studio.message=nil}})){
+            Button("OK"){studio.message=nil}
+        }message:{Text(studio.message ?? "")}
+        .alert("New song",isPresented:$newSong){
+            TextField("Song name",text:$newName)
+            Button("Create"){studio.suspend();newProject(newName)}
+            Button("Cancel",role:.cancel){}
+        }
+        .alert("Rename track",isPresented:$rename){
+            TextField("Name",text:$trackName)
+            Button("Save"){if let id=selectedTrack{studio.renameSongTrack(id,trackName)}}
+            Button("Cancel",role:.cancel){}
+        }
+        .confirmationDialog("Delete this track and its clips?",isPresented:$deleteTrack,titleVisibility:.visible){
+            Button("Delete track",role:.destructive){if let id=selectedTrack{studio.deleteSongTrack(id);selectedTrack=nil;selectedClip=nil}}
+        }
+        .confirmationDialog("Delete this clip?",isPresented:$deleteClip,titleVisibility:.visible){
+            Button("Delete clip",role:.destructive){if let id=selectedClip{studio.changeSong{$0.clips.removeAll{$0.id==id}};selectedClip=nil}}
+        }
+        .sheet(isPresented:$splitDialog){
+            NavigationStack{
+                if let c=clip,c.length>1 {
+                    Form{
+                        Stepper("Split at tick "+String(splitPoint+1),value:$splitPoint,in:1...max(1,c.length-1))
+                        Button("Split"){if let new=studio.splitSongClip(c.id,at:splitPoint){selectedClip=new};splitDialog=false}
+                    }.navigationTitle("Split clip").toolbar{Button("Cancel"){splitDialog=false}}
+                }
+            }.presentationDetents([.medium])
+        }
+    }
+    private func select(_ id:UUID,clip:UUID?=nil){
+        if selectedTrack != id{selectedClip=nil}
+        selectedTrack=id;studio.selectSongTrack(id)
+        if let clip{selectedClip=clip;if let at=song.clip(clip)?.position{cursor=at}}
+    }
+    private func open(_ c:SongClip){
+        select(c.track,clip:c.id)
+        editor=song.track(c.track)?.kind == .audio ? .source:.notes;page = .edit
+    }
+    private func makeClip(_ id:UUID,length:Int=16,at:Int?=nil,library:Bool=false){
+        if let result=studio.createSongClip(track:id,length:length,position:at,library:library){
+            select(id,clip:result)
+            if let t=song.track(id),t.kind != .audio{editor = .notes;page = .edit}
+        }
+    }
+    private var transport:some View {
+        HStack(spacing:6){
+            Menu{
+                Button("New song",systemImage:"plus"){newName="";newSong=true}
+                ForEach(projects){p in
+                    Button{studio.suspend();switchProject(p.id)}label:{Label(p.name,systemImage:p.id==currentProject ? "checkmark":"folder")}
+                }
+                Divider()
+                Button("MIDI settings",systemImage:"pianokeys"){midi=true}
+                Button("Export song WAV",systemImage:"square.and.arrow.up"){Task{await studio.exportTrackSong()}}.disabled(song.endTick==0)
+            }label:{HStack(spacing:5){Image(systemName:"line.3.horizontal");Text(projectName).font(.system(size:12,weight:.semibold)).lineLimit(1)}.frame(minHeight:36)}
+                .disabled(studio.playing)
+            Spacer(minLength:4)
+            Button{
+                studio.stopTrackSong()
+            }label:{Image(systemName:"stop.fill")}.buttonStyle(ConsoleKey()).accessibilityLabel("Stop song")
+            Button{
+                if !studio.playing{if page == .clips && !launchIDs.isEmpty{studio.playTrackSong(launch:launchIDs)}else{studio.playTrackSong()}}
+            }label:{Image(systemName:"play.fill").foregroundStyle(studio.playing ? Color.white:Color.secondary)}
+                .buttonStyle(ConsoleKey()).accessibilityLabel("Play song")
+            Text(String(format:"%03d.%d.%d",Int(studio.trackPlayhead)/16+1,Int(studio.trackPlayhead)/4%4+1,Int(studio.trackPlayhead)%4+1))
+                .font(.system(size:12,weight:.medium,design:.monospaced)).frame(minWidth:72)
+            Menu{
+                Stepper("Tempo "+String(Int(studio.session.tempo)),value:Binding(get:{studio.session.tempo},set:{studio.clock(tempo:$0)}),in:40...240,step:1)
+                ForEach([90,100,110,120,124,128,140],id:\.self){b in Button("\(b) BPM"){studio.clock(tempo:Double(b))}}
+            }label:{Text("\(Int(studio.session.tempo)) BPM").font(.caption.monospacedDigit()).frame(minHeight:36)}.disabled(studio.playing)
+            Spacer(minLength:4)
+            Button{addTrack=true}label:{Label("Track",systemImage:"plus").font(.caption.bold()).padding(7).background(Paint.raised)}
+                .buttonStyle(.plain).disabled(studio.playing).accessibilityLabel("Add track")
+        }
+    }
+    private var empty:some View{
+        VStack(spacing:9){
+            Image(systemName:"plus.square.on.square").font(.system(size:32,weight:.light)).foregroundStyle(.secondary)
+            Text("Your song starts here").font(.headline)
+            Text("Add an instrument, one shot, chops or audio track.").font(.caption).foregroundStyle(.secondary)
+            Button("Add track",systemImage:"plus"){addTrack=true}.buttonStyle(.borderedProminent).tint(Paint.raised)
+        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+    }
+    private var arrangement:some View {
+        VStack(spacing:4){
+            HStack{
+                DeskCaption("Arrangement")
+                Text("\(song.tracks.count) tracks · \((song.endTick+15)/16) bars").font(.caption2).foregroundStyle(.secondary)
+                Spacer()
+                Button{barWidth=max(40,barWidth/1.5)}label:{Image(systemName:"minus.magnifyingglass")}
+                Button{barWidth=min(240,barWidth*1.5)}label:{Image(systemName:"plus.magnifyingglass")}
+                Button("Export",systemImage:"square.and.arrow.up"){Task{await studio.exportTrackSong()}}.disabled(song.endTick==0 || studio.playing)
+            }.font(.caption).buttonStyle(.bordered).frame(minHeight:30)
+            if song.tracks.isEmpty{empty}
+            else{
+                GeometryReader{geo in
+                    let labelWidth=118.0,rowHeight=54.0
+                    let bars=max(8,max((song.endTick+15)/16+4,Int(ceil(max(1,geo.size.width-labelWidth)/barWidth))))
+                    let width=Double(bars)*barWidth
+                    ScrollView([.horizontal,.vertical]){
+                        VStack(alignment:.leading,spacing:2){
+                            HStack(spacing:2){
+                                Text("TRACK").font(.caption2.bold()).foregroundStyle(.secondary).frame(width:labelWidth,height:24,alignment:.leading)
+                                Canvas{ctx,size in
+                                    let font=Font.system(size:10,design:.monospaced)
+                                    for bar in 0..<bars {
+                                        ctx.draw(Text(String(bar+1)).font(font).foregroundStyle(.secondary),at:CGPoint(x:Double(bar)*barWidth+4,y:12),anchor:.leading)
+                                    }
+                                }.frame(width:width,height:24).background(Paint.panel)
+                            }
+                            ForEach(song.tracks){tr in
+                                HStack(spacing:2){
+                                    trackHeader(tr).frame(width:labelWidth,height:rowHeight)
+                                    ZStack(alignment:.topLeading){
+                                        Canvas{ctx,size in
+                                            ctx.fill(Path(CGRect(origin:.zero,size:size)),with:.color(Paint.panel.opacity(0.6)))
+                                            var grid=Path()
+                                            for tick in 0...bars*4{
+                                                let x=Double(tick)*barWidth/4
+                                                grid.move(to:CGPoint(x:x,y:0));grid.addLine(to:CGPoint(x:x,y:rowHeight))
+                                            }
+                                            ctx.stroke(grid,with:.color(Paint.line),lineWidth:0.7)
+                                        }.contentShape(Rectangle())
+                                         .gesture(SpatialTapGesture().onEnded{g in
+                                             select(tr.id);selectedClip=nil;cursor=max(0,Int(g.location.x/barWidth)*16)
+                                         })
+                                         .simultaneousGesture(SpatialTapGesture(count:2).onEnded{g in
+                                             guard !studio.playing else{return}
+                                             select(tr.id);cursor=max(0,Int(g.location.x/barWidth)*16)
+                                             makeClip(tr.id,at:cursor)
+                                         })
+                                        ForEach(song.clips(for:tr.id).filter{$0.position != nil}){c in
+                                            TimelineClipTile(clip:c,track:tr,project:studio.session,
+                                                tickWidth:barWidth/16,height:rowHeight,selected:selectedClip==c.id,
+                                                locked:studio.playing,select:{select(tr.id,clip:c.id)},open:{open(c)},
+                                                move:{at in studio.changeSong{try $0.move(c.id,to:at)};cursor=at})
+                                                .offset(x:Double(c.position ?? 0)*barWidth/16)
+                                        }
+                                        if studio.playing && page == .arrange {
+                                            Rectangle().fill(Color.white).frame(width:1,height:rowHeight)
+                                                .offset(x:studio.trackPlayhead*barWidth/16).allowsHitTesting(false)
+                                        }else if selectedTrack==tr.id{
+                                            Rectangle().fill(Color.white.opacity(0.5)).frame(width:1,height:rowHeight)
+                                                .offset(x:Double(cursor)*barWidth/16).allowsHitTesting(false)
+                                        }
+                                    }.frame(width:width,height:rowHeight).clipped()
+                                }
+                            }
+                            Button{addTrack=true}label:{Label("Add track",systemImage:"plus").frame(width:labelWidth,height:34,alignment:.leading)}.buttonStyle(.plain).disabled(studio.playing)
+                        }
+                    }
+                }
+                clipTools
+            }
+        }
+    }
+    private func trackHeader(_ tr:SongTrack)->some View {
+        let p=studio.session.pads[tr.strip]
+        return VStack(alignment:.leading,spacing:3){
+            Button{select(tr.id)}label:{
+                HStack(spacing:4){Image(systemName:tr.kind.icon).font(.caption2);Text(tr.name).font(.caption.bold()).lineLimit(1);Spacer(minLength:0)}
+            }.buttonStyle(.plain)
+            HStack(spacing:5){
+                Button("M"){studio.mixPad(tr.strip,\.mute,!p.mute)}.foregroundStyle(p.mute ? Color.white:Color.secondary)
+                Button("S"){studio.mixPad(tr.strip,\.solo,p.solo != true)}.foregroundStyle(p.solo == true ? Color.white:Color.secondary)
+                Spacer(minLength:0)
+                Button("FX"){select(tr.id);editor = .effects;page = .edit}
+            }.font(.system(size:10,weight:.semibold)).buttonStyle(.plain)
+        }.padding(6).background(selectedTrack==tr.id ? Paint.raised:Paint.panel)
+            .contextMenu{
+                Button("Edit source"){select(tr.id);editor = .source;page = .edit}
+                Button("Rename"){select(tr.id);trackName=tr.name;rename=true}
+                Button("Delete track",role:.destructive){select(tr.id);deleteTrack=true}
+            }
+    }
+    private var clipTools:some View {
+        ScrollView(.horizontal,showsIndicators:false){
+            HStack(spacing:5){
+                Menu("Clip",systemImage:"plus"){
+                    ForEach([1,2,4,8,16],id:\.self){bars in
+                        Button("\(bars) bar"+(bars==1 ? "":"s")){if let id=selectedTrack{makeClip(id,length:bars*16,at:cursor)}}
+                    }
+                }.disabled(track==nil)
+                Button("Edit",systemImage:"pencil"){if let c=clip{open(c)}else{editor = .source;page = .edit}}.disabled(track==nil)
+                Button("Copy",systemImage:"document.on.document"){copied=selectedClip}.disabled(clip==nil)
+                Button("Paste",systemImage:"clipboard"){
+                    if let id=copied,let c=song.clip(id){
+                        studio.changeSong{draft in let new=try draft.duplicate(id,at:cursor);selectedClip=new}
+                        select(c.track,clip:selectedClip)
+                    }
+                }.disabled(copied==nil || song.clip(copied ?? UUID())?.track != selectedTrack)
+                Button("Duplicate",systemImage:"plus.square.on.square"){if let id=selectedClip,let new=studio.duplicateSongClip(id){selectedClip=new}}.disabled(clip==nil)
+                Button("Split",systemImage:"scissors"){if let c=clip,c.length>1{splitPoint=c.length/2;splitDialog=true}}.disabled((clip?.length ?? 0)<2)
+                Menu("Length"){
+                    ForEach([1,2,4,8,16,32],id:\.self){b in Button("\(b) bars"){if let id=selectedClip{studio.resizeSongClip(id,length:b*16)}}}
+                }.disabled(clip==nil)
+                Button("Delete",systemImage:"trash"){deleteClip=true}.disabled(clip==nil)
+            }.font(.caption).buttonStyle(.bordered).disabled(studio.playing)
+        }.frame(height:34)
+    }
+    private var clipsPage:some View {
+        VStack(spacing:5){
+            HStack{
+                DeskCaption("Clip launcher")
+                Text("Choose one loop per track").font(.caption2).foregroundStyle(.secondary)
+                Spacer()
+                Button(studio.playing ? "Stop":"Launch",systemImage:studio.playing ? "stop.fill":"play.fill"){
+                    if studio.playing{studio.stopTrackSong()}else{studio.playTrackSong(launch:launchIDs)}
+                }.disabled(!studio.playing && launchIDs.isEmpty)
+                Button("To arrangement",systemImage:"arrow.right"){
+                    if let c=clip{
+                        if c.position==nil{studio.placeSongClip(c.id)}else{selectedClip=studio.duplicateSongClip(c.id)}
+                        page = .arrange
+                    }
+                }.disabled(clip==nil || studio.playing)
+            }.font(.caption).buttonStyle(.bordered)
+            if song.tracks.isEmpty{empty}
+            else{
+                ScrollView([.horizontal,.vertical]){
+                    VStack(alignment:.leading,spacing:4){
+                        ForEach(song.tracks){tr in
+                            HStack(spacing:5){
+                                trackHeader(tr).frame(width:118,height:54)
+                                ForEach(song.clips(for:tr.id)){c in
+                                    let launched=launcher[tr.id]==c.id
+                                    Button{
+                                        guard !studio.playing else{return}
+                                        select(tr.id,clip:c.id)
+                                        launcher[tr.id]=launched ? nil:c.id
+                                    }label:{
+                                        VStack(alignment:.leading,spacing:2){
+                                            HStack{Image(systemName:launched ? "checkmark":"play.fill").font(.caption2);Text(c.name).lineLimit(1);Spacer(minLength:0)}
+                                            ClipThumbnail(clip:c,track:tr,project:studio.session)
+                                        }.font(.caption2).padding(5).frame(width:116,height:54)
+                                            .background(Paint.clip(tr.strip).opacity(0.25))
+                                            .overlay(Rectangle().strokeBorder(launched ? .white:Paint.clip(tr.strip),lineWidth:launched ? 2:0.7))
+                                    }.buttonStyle(.plain).contextMenu{Button("Edit clip"){open(c)};Button("Duplicate"){selectedClip=studio.duplicateSongClip(c.id)}}
+                                }
+                                Button{select(tr.id);makeClip(tr.id,library:true)}label:{Image(systemName:"plus").frame(width:54,height:54).background(Paint.panel)}.buttonStyle(.plain).disabled(studio.playing)
+                            }
+                        }
+                    }
+                }
+                HStack{
+                    Button("Edit selected clip",systemImage:"pencil"){if let c=clip{open(c)}}.disabled(clip==nil)
+                    Spacer()
+                    Text("Stop to change the launch selection").font(.caption2).foregroundStyle(.secondary)
+                }.font(.caption).buttonStyle(.bordered)
+            }
+        }
+    }
+    private var editPage:some View {
+        VStack(spacing:4){
+            if let tr=track {
+                HStack(spacing:5){
+                    Image(systemName:tr.kind.icon);Text(tr.name).font(.caption.bold()).lineLimit(1)
+                    Spacer(minLength:4)
+                    Menu{
+                        ForEach(song.tracks){t in Button(t.name){select(t.id);editor = .source}}
+                    }label:{Label("Track",systemImage:"chevron.down")}
+                    ForEach(SongEdit.allCases,id:\.self){e in
+                        Button(e.rawValue){editor=e}.buttonStyle(.plain).padding(7)
+                            .background(editor==e ? Paint.raised:Paint.panel)
+                    }
+                }.font(.caption).frame(height:33)
+                switch editor{
+                case .effects:
+                    ScrollView{EffectsView(studio:studio,pad:tr.strip).padding(4)}.id(tr.id)
+                case .source:
+                    if tr.kind == .instrument{SongInstrumentDesk(studio:studio,track:tr).id(tr.id)}
+                    else{
+                        SongSampleDesk(studio:studio,track:tr,clip:clip,importFile:{
+                            importTrack=tr.id;importer=true
+                        },library:{importTrack=tr.id;library=true}).id(tr.id)
+                    }
+                case .notes:
+                    if tr.kind == .audio {
+                        SongSampleDesk(studio:studio,track:tr,clip:clip,importFile:{importTrack=tr.id;importer=true},library:{importTrack=tr.id;library=true}).id(tr.id)
+                    }else if let c=clip,c.track==tr.id{
+                        SongNoteDesk(studio:studio,track:tr,clip:c).id(c.id)
+                    }else{
+                        VStack{Text("Create or choose a clip on this track").font(.caption)
+                            Button("New clip",systemImage:"plus"){makeClip(tr.id,library:true)}.buttonStyle(.bordered)
+                            ForEach(song.clips(for:tr.id)){c in Button(c.name){selectedClip=c.id}}
+                        }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                    }
+                }
+            }else{empty}
+        }
+    }
+    private var mixer:some View {
+        VStack(spacing:4){
+            HStack{
+                DeskCaption("Mixer")
+                Spacer()
+                Button("Create bus",systemImage:"plus"){busName="Bus";busMembers=[];busBuilder=true}.disabled(studio.playing || song.tracks.isEmpty)
+                Button("Master"){page = .master}
+            }.font(.caption).buttonStyle(.bordered)
+            ScrollView(.horizontal){
+                HStack(alignment:.top,spacing:5){
+                    ForEach(song.tracks){tr in
+                        SongChannel(studio:studio,track:tr,openFX:{select(tr.id);editor = .effects;page = .edit})
+                    }
+                    ForEach(studio.session.groups ?? []){g in
+                        SongBusChannel(studio:studio,group:g,openFX:{busFX=BusChoice(id:g.id)})
+                    }
+                }
+            }
+        }
+    }
+    private var trackPicker:some View {
+        NavigationStack{
+            ScrollView{
+                VStack(spacing:6){
+                    ForEach(SongTrackKind.allCases){kind in
+                        Button{
+                            if let id=studio.addSongTrack(kind){select(id);editor = .source;page = .edit;addTrack=false}
+                        }label:{
+                            HStack(spacing:12){
+                                Image(systemName:kind.icon).font(.title2).frame(width:38)
+                                VStack(alignment:.leading,spacing:3){Text(kind.rawValue).font(.subheadline.bold());Text(kind.detail).font(.caption).foregroundStyle(.secondary)}
+                                Spacer();Image(systemName:"chevron.right").foregroundStyle(.secondary)
+                            }.padding(12).background(Paint.panel)
+                        }.buttonStyle(.plain)
+                    }
+                    Button{addTrack=false;busMembers=[];busName="Bus";busBuilder=true}label:{
+                        HStack{Image(systemName:"arrow.triangle.branch");Text("Bus");Spacer();Text("Group existing tracks").font(.caption).foregroundStyle(.secondary)}.padding(12).background(Paint.panel)
+                    }.buttonStyle(.plain).disabled(song.tracks.isEmpty)
+                }.padding(10)
+            }.navigationTitle("Add track").navigationBarTitleDisplayMode(.inline)
+            .toolbar{Button("Cancel"){addTrack=false}}
+        }.presentationDetents([.large])
+    }
+    private var sampleLibrary:some View {
+        NavigationStack{
+            List{
+                if studio.session.samples.isEmpty{Text("Import a sample from Files first.").foregroundStyle(.secondary)}
+                ForEach(studio.session.samples){s in
+                    Button{
+                        if let id=importTrack{studio.assignSongSample(s.id,to:id);if song.track(id)?.kind == .audio{selectedClip=studio.createSongClip(track:id)}}
+                        library=false
+                    }label:{VStack(alignment:.leading){Text(s.name);Text(String(format:"%.2f s",Double(s.frames)/Double(sampleRate))).font(.caption2).foregroundStyle(.secondary)}}
+                }
+            }.navigationTitle("Sample library").toolbar{Button("Done"){library=false}}
+        }
+    }
+    private var busPicker:some View {
+        NavigationStack{
+            Form{
+                TextField("Bus name",text:$busName)
+                Section("Route tracks to bus"){
+                    ForEach(song.tracks){tr in
+                        Toggle(tr.name,isOn:Binding(get:{busMembers.contains(tr.strip)},set:{v in
+                            if v{busMembers.insert(tr.strip)}else{busMembers.remove(tr.strip)}
+                        }))
+                    }
+                }
+            }.navigationTitle("Create bus").toolbar{
+                ToolbarItem(placement:.cancellationAction){Button("Cancel"){busBuilder=false}}
+                ToolbarItem(placement:.confirmationAction){Button("Create"){studio.makeSongBus(name:busName,members:busMembers);busBuilder=false;page = .mix}.disabled(busMembers.isEmpty)}
+            }
+        }
+    }
+}
+
+private struct TimelineClipTile:View {
+    let clip:SongClip,track:SongTrack,project:Session
+    let tickWidth:Double,height:Double
+    let selected:Bool,locked:Bool
+    let select:()->Void,open:()->Void,move:(Int)->Void
+    @GestureState private var drag=0.0
+    var body:some View{
+        VStack(alignment:.leading,spacing:2){
+            Text(clip.name).font(.system(size:10,weight:.semibold)).lineLimit(1)
+            ClipThumbnail(clip:clip,track:track,project:project)
+        }.padding(4).frame(width:max(5,Double(clip.length)*tickWidth-1),height:height-2,alignment:.leading)
+            .background(Paint.clip(track.strip).opacity(0.27))
+            .overlay(Rectangle().strokeBorder(selected ? .white:Paint.clip(track.strip),lineWidth:selected ? 1.5:0.6))
+            .clipped()
+            .contentShape(Rectangle())
+            .onTapGesture(count:2,perform:open)
+            .onTapGesture(perform:select)
+            .gesture(DragGesture(minimumDistance:12).updating($drag){g,s,_ in if !locked{s=g.translation.width}}.onEnded{g in
+                guard !locked else{return};select()
+                let delta=Int((g.translation.width/tickWidth/4).rounded())*4
+                move(max(0,min(TrackSong.maxTicks-clip.length,(clip.position ?? 0)+delta)))
+            })
+            .offset(x:drag).accessibilityLabel(clip.name+", bar "+String((clip.position ?? 0)/16+1))
+    }
+}
+private struct ClipThumbnail:View {
+    let clip:SongClip,track:SongTrack,project:Session
+    var body:some View {
+        Canvas{ctx,size in
+            guard clip.length>0 else{return}
+            let color=Paint.clip(track.strip),width=size.width,height=size.height
+            if track.kind == .audio,let r=clip.notes.first?.region,let source=project.samples.first(where:{$0.id==r.asset}),!source.peaks.isEmpty {
+                var p=Path()
+                let lo=min(source.peaks.count-1,max(0,r.start*source.peaks.count/source.frames))
+                let hi=max(lo+1,min(source.peaks.count,r.end*source.peaks.count/source.frames))
+                let bins=min(hi-lo,max(2,Int(width)))
+                for i in 0..<bins {
+                    let j=lo+i*(hi-lo)/bins
+                    let k=r.reverse ? hi-1-(j-lo):j
+                    let a=max(0,min(1,CGFloat(source.peaks[k])))*height*0.47,x=CGFloat(i)*width/CGFloat(bins)
+                    p.move(to:CGPoint(x:x,y:height/2-a));p.addLine(to:CGPoint(x:x,y:height/2+a))
+                }
+                ctx.stroke(p,with:.color(color),lineWidth:1)
+            }else{
+                let minKey=clip.notes.map(\.key).min() ?? 0,maxKey=clip.notes.map(\.key).max() ?? 0
+                for n in clip.notes{
+                    let x=Double(n.tick)*width/Double(clip.length),w=max(1,Double(n.length)*width/Double(clip.length))
+                    let y=height-2-Double(n.key-minKey)*max(0,height-4)/Double(max(1,maxKey-minKey))
+                    ctx.fill(Path(CGRect(x:x,y:y,width:w,height:2)),with:.color(color))
+                }
+            }
+        }
+    }
+}
+private struct SongPerformanceKey:View {
+    @ObservedObject var studio:Studio
+    let track:SongTrack,key:Int,label:String
+    @State private var token:Int?
+    var body:some View {
+        Text(label).font(.caption2.bold()).lineLimit(1).frame(maxWidth:.infinity,maxHeight:.infinity)
+            .background(token == nil ? Paint.panel:Paint.raised)
+            .overlay(Rectangle().strokeBorder(token==nil ? Paint.line:.white,lineWidth:1))
+            .overlay{PadTouch(label:label,press:{token=studio.auditionSongNote(track:track.id,key:key)},release:{
+                if let token{studio.releaseSongNote(track:track.id,key:key,token:token)};token=nil
+            })}
+            .onDisappear{if let token{studio.releaseSongNote(track:track.id,key:key,token:token)}}
+    }
+}
+private struct SongNoteDesk:View {
+    @ObservedObject var studio:Studio
+    let track:SongTrack,clip:SongClip
+    @State private var octave=4
+    @State private var noteLength=2
+    @State private var velocity=0.8
+    private var keys:[Int]{
+        if track.kind == .instrument{return Array((octave*12+12)...min(127,octave*12+35)).reversed()}
+        if track.kind == .chops{
+            let source=studio.session.samples.first{$0.id==studio.session.pads[track.strip].sample}
+            return Array(0..<(source?.count ?? 1)).reversed()
+        }
+        return [0]
+    }
+    private func name(_ key:Int)->String{track.kind == .instrument ? Studio.noteName(key):track.kind == .chops ? String(format:"Chop %02d",key+1):"Hit"}
+    var body:some View{
+        VStack(spacing:4){
+            HStack(spacing:5){
+                Text(clip.name).font(.caption.bold()).lineLimit(1)
+                Text("\(clip.length) steps").font(.caption2).foregroundStyle(.secondary)
+                Spacer(minLength:0)
+                if track.kind == .instrument{
+                    Button("Oct −"){octave=max(0,octave-1)}
+                    Button("Oct +"){octave=min(8,octave+1)}
+                    Menu("Gate \(noteLength)"){
+                        ForEach([1,2,4,8,16],id:\.self){n in Button("\(n) steps"){noteLength=n}}
+                    }
+                }
+                Menu("Vel \(Int(velocity*100))%"){ForEach([0.4,0.6,0.8,1.0],id:\.self){v in Button("\(Int(v*100))%"){velocity=v}}}
+                Button(studio.playing ? "Stop":"Loop",systemImage:studio.playing ? "stop.fill":"play.fill"){
+                    if studio.playing{studio.stopTrackSong()}else{studio.playTrackSong(launch:[clip.id])}
+                }
+                Button(studio.trackRecording==clip.id ? "Keep take":"Record",systemImage:"record.circle"){
+                    if studio.trackRecording==clip.id{studio.stopTrackSong()}
+                    else if !studio.playing{studio.playTrackSong(launch:[clip.id],record:clip.id)}
+                }.disabled(studio.playing && studio.trackRecording != clip.id)
+            }.font(.caption).buttonStyle(.bordered)
+            if studio.trackRecording==clip.id{Text("Recording a quantised pass · new notes are kept when you stop").font(.caption2).foregroundStyle(.secondary)}
+            GeometryReader{geo in
+                let labelWidth=62.0,rowHeight=track.kind == .oneShot ? max(40,geo.size.height-25):26
+                let stepWidth=max(24,(geo.size.width-labelWidth)/CGFloat(max(16,min(clip.length,32))))
+                let height=Double(keys.count)*rowHeight+24,width=Double(clip.length)*stepWidth+labelWidth
+                ScrollView([.horizontal,.vertical]){
+                    Canvas{ctx,size in
+                        let font=Font.system(size:10,design:.monospaced)
+                        for i in keys.indices {
+                            let y=24+Double(i)*rowHeight
+                            let key=keys[i]
+                            ctx.fill(Path(CGRect(x:0,y:y,width:width,height:rowHeight-1)),with:.color(i.isMultiple(of:2) ? Paint.panel:Paint.ground))
+                            ctx.draw(Text(name(key)).font(font).foregroundStyle(Color.white),at:CGPoint(x:4,y:y+rowHeight/2),anchor:.leading)
+                        }
+                        var grid=Path()
+                        for t in 0...clip.length{
+                            let x=labelWidth+Double(t)*stepWidth
+                            if t%4==0 && t<clip.length{ctx.draw(Text(String(t/4+1)).font(font).foregroundStyle(.secondary),at:CGPoint(x:x+3,y:11),anchor:.leading)}
+                            grid.move(to:CGPoint(x:x,y:24));grid.addLine(to:CGPoint(x:x,y:height))
+                        }
+                        ctx.stroke(grid,with:.color(Paint.line),lineWidth:0.7)
+                        for n in clip.notes{
+                            if let row=keys.firstIndex(of:n.key){
+                                let rect=CGRect(x:labelWidth+Double(n.tick)*stepWidth+1,y:25+Double(row)*rowHeight,
+                                                width:max(2,Double(n.length)*stepWidth-2),height:rowHeight-3)
+                                ctx.fill(Path(roundedRect:rect,cornerRadius:2),with:.color(Paint.clip(track.strip).opacity(0.5+n.velocity*0.5)))
+                            }
+                        }
+                        if studio.playing {
+                            let x=labelWidth+studio.trackPlayhead.truncatingRemainder(dividingBy:Double(clip.length))*stepWidth
+                            var p=Path();p.move(to:CGPoint(x:x,y:24));p.addLine(to:CGPoint(x:x,y:height));ctx.stroke(p,with:.color(.white),lineWidth:1)
+                        }
+                    }.frame(width:width,height:height).contentShape(Rectangle())
+                     .gesture(SpatialTapGesture().onEnded{g in
+                        guard !studio.playing,g.location.y>=24,g.location.x>=labelWidth else{return}
+                        let row=Int((g.location.y-24)/rowHeight),tick=Int((g.location.x-labelWidth)/stepWidth)
+                        guard keys.indices.contains(row),(0..<clip.length).contains(tick) else{return}
+                        let key=keys[row]
+                        let existing=clip.notes.first{$0.key==key && tick >= $0.tick && tick<$0.tick+$0.length}
+                        studio.toggleSongNote(clip:clip.id,key:key,tick:existing?.tick ?? tick,length:track.kind == .instrument ? noteLength:1,velocity:velocity)
+                    })
+                }
+            }
+            ScrollView(.horizontal,showsIndicators:false){
+                HStack(spacing:3){
+                    ForEach(Array(keys.reversed()),id:\.self){key in
+                        SongPerformanceKey(studio:studio,track:track,key:key,label:name(key)).frame(width:44,height:38)
+                    }
+                }
+            }.frame(height:40)
+        }
+    }
+}
+private struct SongSampleDesk:View{
+    @ObservedObject var studio:Studio
+    let track:SongTrack,clip:SongClip?
+    let importFile:()->Void,library:()->Void
+    @State private var span=1.0
+    @State private var origin=0.0
+    @State private var addMarker=false
+    @State private var repeatPreview=false
+    private var pad:Pad{studio.session.pads[track.strip]}
+    private var clipRegion:SongSampleRegion?{track.kind == .audio && clip?.track==track.id ? clip?.notes.first?.region:nil}
+    private var source:Sample?{studio.session.samples.first{$0.id==(clipRegion?.asset ?? pad.sample)}}
+    private var part:Int{min(max(0,studio.slice),max(0,(source?.count ?? 1)-1))}
+    private func updateRegion(_ change:(inout SongSampleRegion)->Void){
+        if let c=clip,track.kind == .audio,clipRegion != nil{
+            studio.changeSong{draft in
+                guard let i=draft.clips.firstIndex(where:{$0.id==c.id}),var r=draft.clips[i].notes.first?.region else{return}
+                change(&r);draft.clips[i].notes[0].region=r
+            }
+        }else if let source{
+            let b=pad.region(in:source) ?? ChopRegion(start:0,end:source.frames)
+            var r=SongSampleRegion(asset:source.id,start:b.start,end:b.end,pitch:pad.semitones,reverse:pad.reverse,stretch:pad.playbackMode == .stretch)
+            change(&r)
+            studio.mixPad(track.strip,\.chopRegion,ChopRegion(start:r.start,end:r.end))
+            studio.mixPad(track.strip,\.semitones,r.pitch)
+            studio.mixPad(track.strip,\.reverse,r.reverse)
+            studio.mixPad(track.strip,\.sampleMode,r.stretch ? .stretch:.repitch)
+        }
+    }
+    var body:some View{
+        VStack(spacing:4){
+            HStack{
+                Text(source?.name ?? "No sample loaded").font(.caption.bold()).lineLimit(1)
+                Spacer(minLength:0)
+                Button("Import",systemImage:"folder",action:importFile)
+                Button("Library",systemImage:"books.vertical",action:library)
+            }.font(.caption).buttonStyle(.bordered).disabled(studio.playing)
+            if let s=source{
+                if track.kind == .chops{
+                    ChopWave(studio:studio,source:s,span:$span,origin:$origin,touched:{frame in
+                        if addMarker{studio.editChops{$0.insert(at:frame)}}
+                        else{studio.slice=min(s.count-1,max(0,s.cuts.lastIndex{$0<=frame} ?? 0));studio.previewChop(s,part:part)}
+                    }).disabled(studio.playing && studio.trackRecording==nil)
+                    chopControls(s)
+                    HStack(spacing:3){
+                        ForEach(0..<s.count,id:\.self){key in SongPerformanceKey(studio:studio,track:track,key:key,label:String(key+1)).frame(minWidth:32,height:38)}
+                    }
+                }else{
+                    let r=clipRegion ?? SongSampleRegion(asset:s.id,start:pad.region(in:s)?.start ?? 0,end:pad.region(in:s)?.end ?? s.frames,pitch:pad.semitones,reverse:pad.reverse,stretch:pad.playbackMode == .stretch)
+                    Canvas{ctx,size in
+                        guard let slot=studio.session.samples.firstIndex(where:{$0.id==s.id}) else{return}
+                        let count=max(2,Int(size.width)),w=size.width,h=size.height
+                        var lo=Array(repeating:Float(0),count:count),hi=lo
+                        guard cr_waveform(studio.sound.core,Int32(slot),0,Int32(s.frames),Int32(count),&lo,&hi) else{return}
+                        let x1=w*Double(r.start)/Double(s.frames),x2=w*Double(r.end)/Double(s.frames)
+                        ctx.fill(Path(CGRect(x:x1,y:0,width:x2-x1,height:h)),with:.color(Paint.wave.opacity(0.1)))
+                        var p=Path()
+                        for i in 0..<count{
+                            let x=Double(i)*w/Double(count)
+                            p.move(to:CGPoint(x:x,y:h*(0.5-0.45*Double(hi[i]))));p.addLine(to:CGPoint(x:x,y:h*(0.5-0.45*Double(lo[i]))+0.5))
+                        }
+                        ctx.stroke(p,with:.color(Paint.wave),lineWidth:1)
+                    }.background(Paint.ground)
+                    HStack(spacing:5){
+                        ParameterKnob(label:"Start",readout:String(format:"%.3fs",Double(r.start)/Double(sampleRate)),value:Binding(get:{Double(r.start)},set:{v in updateRegion{$0.start=min($0.end-1,max(0,Int(v)))}}),range:0...Double(max(1,s.frames-1)))
+                        ParameterKnob(label:"End",readout:String(format:"%.3fs",Double(r.end)/Double(sampleRate)),value:Binding(get:{Double(r.end)},set:{v in updateRegion{$0.end=min(s.frames,max($0.start+1,Int(v)))}}),range:1...Double(max(2,s.frames)))
+                        ParameterKnob(label:"Pitch",readout:String(format:"%+d st",r.pitch),value:Binding(get:{Double(r.pitch)},set:{v in updateRegion{$0.pitch=Int(v.rounded())}}),range:-24...24)
+                        Toggle("Reverse",isOn:Binding(get:{r.reverse},set:{v in updateRegion{$0.reverse=v}})).toggleStyle(.button)
+                        Toggle("Stretch",isOn:Binding(get:{r.stretch},set:{v in updateRegion{$0.stretch=v}})).toggleStyle(.button)
+                        Spacer(minLength:0)
+                        Button("Preview",systemImage:"speaker.wave.2"){if let c=clip,track.kind == .audio{studio.playTrackSong(launch:[c.id])}else{_=studio.auditionSongNote(track:track.id,key:0)}}
+                        Button("Stop",systemImage:"stop.fill"){studio.stopChopPreview();studio.stopTrackSong();cr_release(studio.sound.core,Int32(track.strip))}
+                    }.font(.caption).buttonStyle(.bordered).disabled(studio.playing)
+                }
+            }else{
+                VStack(spacing:8){
+                    Image(systemName:"waveform").font(.largeTitle).foregroundStyle(.secondary)
+                    Text("Import a recording or sample").font(.headline)
+                    Button("Choose audio file",systemImage:"folder",action:importFile).buttonStyle(.bordered)
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            }
+        }.onAppear{if let s=source{studio.selectSample(s.id)}}.onChange(of:source?.id){_,id in if let id{studio.selectSample(id);span=1;origin=0}}
+        .onDisappear{studio.stopChopPreview()}
+    }
+    private func chopControls(_ s:Sample)->some View{
+        let options=s.chopOptions ?? ChopOptions()
+        return ScrollView(.horizontal,showsIndicators:false){
+            HStack(spacing:5){
+                Toggle("Add marker",isOn:$addMarker).toggleStyle(.button)
+                Menu("Auto chop"){
+                    Button("Transients"){studio.editChops{try $0.regenerate(.transient,sample:s,tempo:studio.session.tempo)}}
+                    ForEach([4,8,16],id:\.self){n in Button("\(n) equal"){studio.editChops{$0.options.equalCount=n;try $0.regenerate(.equal,sample:s,tempo:studio.session.tempo)}}}
+                }
+                Button("Undo",systemImage:"arrow.uturn.backward"){studio.recallChops(redo:false)}.disabled(studio.undoChops.isEmpty)
+                Button("Zoom",systemImage:"plus.magnifyingglass"){span=max(0.001,span/2);origin=min(origin,1-span)}
+                Button("Fit"){span=1;origin=0}
+                Button("Preview",systemImage:"play.fill"){studio.previewChop(s,part:part,whole:true,repeatPreview:repeatPreview)}
+                Button("Stop",systemImage:"stop.fill"){studio.stopChopPreview()}
+                ParameterKnob(label:"Pitch",readout:String(format:"%+d st",options.pitch ?? 0),value:Binding(get:{Double(options.pitch ?? 0)},set:{v in studio.editChops{$0.options.pitch=Int(v.rounded())}}),range:-24...24)
+                Toggle("Stretch",isOn:Binding(get:{options.playbackMode == .stretch},set:{v in studio.editChops{$0.options.playbackMode=v ? .stretch:.repitch}})).toggleStyle(.button)
+                Button("Reverse"){studio.editChops{$0.options.voices[part].reverse.toggle()}}
+                Button("Merge"){studio.editChops{$0.remove(boundary:part+1)}}.disabled(part+1>=s.count)
+            }.font(.caption).buttonStyle(.bordered).disabled(studio.playing)
+        }.frame(height:60)
+    }
+}
+private struct SongInstrumentDesk:View {
+    @ObservedObject var studio:Studio
+    let track:SongTrack
+    @State private var editPlugin=false
+    @State private var octave=4
+    private var s:SynthSettings{studio.session.pads[track.strip].synth ?? SynthSettings()}
+    private func edit(_ change:(inout SynthSettings)->Void){var next=s;change(&next);studio.setSongSynth(track.id,next)}
+    private func knob(_ name:String,_ key:WritableKeyPath<SynthSettings,Double>,_ range:ClosedRange<Double>,_ format:String,log:Bool=false)->some View{
+        ParameterKnob(label:name,readout:String(format:format,s[keyPath:key]),value:Binding(get:{s[keyPath:key]},set:{v in edit{$0[keyPath:key]=v}}),range:range,logarithmic:log)
+    }
+    var body:some View{
+        VStack(spacing:5){
+            HStack{
+                Menu(track.plugin?.name ?? "Light Synth"){
+                    Button("Light Synth"){Task{await studio.chooseSongInstrument(track.id,nil)}}
+                    ForEach(PluginChoice.list(.instrument)){p in Button(p.name){Task{await studio.chooseSongInstrument(track.id,p)}}}
+                }.disabled(studio.playing)
+                Spacer()
+                if track.plugin != nil {
+                    Button("Open instrument"){editPlugin=true}.disabled(studio.sound.chain.padInstruments[track.strip]==nil)
+                }else{
+                    Picker("Engine",selection:Binding(get:{s.mode},set:{v in edit{$0.mode=v}})){
+                        ForEach(SynthMode.allCases,id:\.self){mode in Text(mode.title).tag(mode)}
+                    }.pickerStyle(.menu)
+                    Toggle("Mono",isOn:Binding(get:{s.mono},set:{v in edit{$0.mono=v}})).toggleStyle(.button)
+                }
+            }.font(.caption).buttonStyle(.bordered)
+            if track.plugin != nil{
+                VStack(spacing:8){Image(systemName:"pianokeys").font(.largeTitle);Text(track.plugin?.name ?? "Instrument");Button("Open instrument"){editPlugin=true}}.frame(maxWidth:.infinity,maxHeight:.infinity)
+            }else{
+                GeometryReader{geo in
+                    HStack(spacing:6){
+                        VStack(spacing:4){
+                            Canvas{ctx,size in
+                                var p=Path()
+                                for i in 0...256{
+                                    let phase=Double(i)/256*2*Double.pi
+                                    var x=0.0
+                                    if s.mode == .fm{x=sin(phase+s.index*sin(s.ratio*phase))}
+                                    else {
+                                        for n in 1...8 {
+                                            let weight=s.mode == .additive ? s.harmonics[n-1]:((n%2==1 ? 1.0 : -1.0)/Double(n))*(1-s.morph)+(n%2==1 ? s.morph/Double(n):0)
+                                            x+=weight*sin(Double(n)*phase)
+                                        }
+                                        x/=max(1,s.mode == .additive ? s.harmonics.reduce(0){$0+abs($1)}:2)
+                                    }
+                                    let point=CGPoint(x:Double(i)*size.width/256,y:size.height*(0.5-0.4*x))
+                                    if i==0{p.move(to:point)}else{p.addLine(to:point)}
+                                }
+                                ctx.stroke(p,with:.color(Paint.wave),lineWidth:1.4)
+                            }.background(Paint.ground)
+                            if s.mode == .additive{
+                                HStack(spacing:3){ForEach(0..<8,id:\.self){i in
+                                    GeometryReader{g in
+                                        ZStack(alignment:.bottom){Rectangle().fill(Paint.panel);Rectangle().fill(Color.gray).frame(height:g.size.height*max(0,s.harmonics[i]))}
+                                            .contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged{v in edit{$0.harmonics[i]=min(1,max(0,1-v.location.y/max(1,g.size.height)))}})
+                                    }
+                                }}.frame(height:42)
+                            }
+                        }.frame(width:geo.size.width*0.38)
+                        ScrollView{
+                            LazyVGrid(columns:[GridItem(.adaptive(minimum:65),spacing:4)],spacing:4){
+                                if s.mode == .fm{knob("Ratio",\.ratio,0.25...16,"%.2f",log:true);knob("Index",\.index,0...12,"%.2f")}
+                                else if s.mode != .additive{knob("Morph",\.morph,0...1,"%.2f")}
+                                knob("Attack",\.attack,0.5...5000,"%.1f ms",log:true)
+                                knob("Decay",\.decay,1...5000,"%.0f ms",log:true)
+                                knob("Sustain",\.sustain,0...1,"%.2f")
+                                knob("Release",\.release,1...5000,"%.0f ms",log:true)
+                                knob("Cutoff",\.cutoff,20...18000,"%.0f Hz",log:true)
+                                knob("Resonance",\.resonance,0...1,"%.2f")
+                            }
+                        }
+                    }
+                }
+            }
+            HStack(spacing:4){
+                Button("−"){octave=max(0,octave-1)}.buttonStyle(.bordered)
+                ForEach(0..<12,id:\.self){i in
+                    let key=octave*12+12+i
+                    SongPerformanceKey(studio:studio,track:track,key:key,label:Studio.noteName(key)).frame(height:42)
+                }
+                Button("+"){octave=min(8,octave+1)}.buttonStyle(.bordered)
+            }
+        }.sheet(isPresented:$editPlugin,onDismiss:{studio.savePluginStates();studio.flush()}){
+            if let unit=studio.sound.chain.padInstruments[track.strip]{PluginEditor(unit:unit)}
+        }
+    }
+}
+private struct SongChannel:View {
+    @ObservedObject var studio:Studio
+    let track:SongTrack,openFX:()->Void
+    private var p:Pad{studio.session.pads[track.strip]}
+    var body:some View{
+        VStack(spacing:5){
+            Text(track.name).font(.caption.bold()).lineLimit(2).frame(height:28)
+            DeskCaption(track.kind.rawValue)
+            HStack(spacing:3){
+                Button("M"){studio.mixPad(track.strip,\.mute,!p.mute)}.background(p.mute ? Paint.raised:Paint.ground)
+                Button("S"){studio.mixPad(track.strip,\.solo,p.solo != true)}.background(p.solo == true ? Paint.raised:Paint.ground)
+            }.font(.caption).buttonStyle(.bordered)
+            HStack(spacing:4){
+                StereoPeakMeter(studio:studio,target:track.strip).frame(width:15)
+                VerticalMixFader(value:Binding(get:{p.level},set:{studio.mixPad(track.strip,\.level,$0)}),color:.gray,label:track.name)
+            }.frame(minHeight:55,maxHeight:.infinity)
+            Text(String(format:"%.1f dB",20*log10(max(0.0001,p.level)))).font(.caption2.monospacedDigit())
+            ParameterKnob(label:"Pan",readout:String(format:"%+.0f",p.pan*100),value:Binding(get:{p.pan},set:{studio.mixPad(track.strip,\.pan,$0)}),range:-1...1)
+            Button("FX",action:openFX).buttonStyle(.bordered)
+            Menu(studio.session.group(track.strip)?.name ?? "Master"){
+                Button("Master"){if var g=studio.session.group(track.strip){g.members.remove(track.strip);studio.setGroup(g)}}
+                ForEach(studio.session.groups ?? []){g in Button(g.name){var next=g;next.members.insert(track.strip);studio.setGroup(next)}}
+            }.font(.caption2).disabled(studio.playing)
+        }.padding(6).frame(width:100).background(Paint.panel)
+    }
+}
+private struct SongBusChannel:View {
+    @ObservedObject var studio:Studio
+    let group:MixerGroup,openFX:()->Void
+    var body:some View{
+        VStack(spacing:5){
+            Text(group.name).font(.caption.bold()).lineLimit(2).frame(height:28)
+            DeskCaption("Bus")
+            HStack{
+                Button("M"){var g=group;g.mute.toggle();studio.setGroup(g)}.background(group.mute ? Paint.raised:Paint.ground)
+                Button("S"){var g=group;g.solo.toggle();studio.setGroup(g)}.background(group.solo ? Paint.raised:Paint.ground)
+            }.font(.caption).buttonStyle(.bordered)
+            HStack(spacing:4){
+                if let i=studio.session.groups?.firstIndex(where:{$0.id==group.id}){StereoPeakMeter(studio:studio,target:65+i).frame(width:15)}
+                VerticalMixFader(value:Binding(get:{group.volume},set:{v in var g=group;g.volume=v;studio.setGroup(g)}),color:.gray,label:group.name)
+            }.frame(minHeight:55,maxHeight:.infinity)
+            Text(String(format:"%.1f dB",20*log10(max(0.0001,group.volume)))).font(.caption2.monospacedDigit())
+            Button("FX",action:openFX).buttonStyle(.bordered)
+            Menu("Routing"){
+                ForEach(studio.song.tracks){t in Button((group.members.contains(t.strip) ? "Remove ":"Add ")+t.name){var g=group;if g.members.contains(t.strip){g.members.remove(t.strip)}else{g.members.insert(t.strip)};studio.setGroup(g)}}
+                Button("Delete bus",role:.destructive){studio.setGroup(group,remove:true)}
+            }.font(.caption2).disabled(studio.playing)
+        }.padding(6).frame(width:100).background(Paint.panel)
+    }
+}

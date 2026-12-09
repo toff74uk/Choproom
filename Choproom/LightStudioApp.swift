@@ -1,30 +1,51 @@
 import SwiftUI
 @main struct LightStudioApp: App {
-    @AppStorage("openCircuitDemo") private var demo=false
-    var body: some Scene {
-        WindowGroup {
-            ProjectWindow(demo:demo,switchProject:{demo.toggle()}).id(demo)
-                .preferredColorScheme(.dark)
+    @AppStorage("activeTrackProject") private var active="main"
+    @AppStorage("trackProjectCatalog") private var catalogData=Data()
+    private var custom:[TrackProjectEntry]{(try? JSONDecoder().decode([TrackProjectEntry].self,from:catalogData)) ?? []}
+    private var projects:[TrackProjectEntry]{
+        [TrackProjectEntry(id:"main",name:"My song"),TrackProjectEntry(id:"demo",name:"Disco Circuit")]+custom+
+        [TrackProjectEntry(id:"legacy",name:"Previous workspace"),TrackProjectEntry(id:"legacy-demo",name:"Original demo")]
+    }
+    var body:some Scene{
+        WindowGroup{
+            ProjectWindow(project:active,name:projects.first{$0.id==active}?.name ?? "Untitled",projects:projects,
+                          switchProject:{active=$0},newProject:{name in
+                let title=String(name.trimmingCharacters(in:.whitespacesAndNewlines).prefix(64))
+                let entry=TrackProjectEntry(id:UUID().uuidString,name:title.isEmpty ? "Song "+String(custom.count+1):title)
+                if let data=try? JSONEncoder().encode(custom+[entry]){catalogData=data;active=entry.id}
+            }).id(active).preferredColorScheme(.dark)
         }
     }
 }
-private struct ProjectWindow:View {
+private struct ProjectWindow:View{
     @StateObject private var studio:Studio
     @Environment(\.scenePhase) private var phase
-    let demo:Bool
-    let switchProject:()->Void
-    init(demo:Bool,switchProject:@escaping ()->Void) {
-        self.demo=demo;self.switchProject=switchProject
-        _studio=StateObject(wrappedValue:Studio(factoryDemo:demo))
-    }
-    var body:some View {
-        Console(studio:studio,initialPage:demo ? .arrange:.clips,projectAction:{
-            studio.suspend();switchProject()
-        },projectLabel:demo ? "Return to main project":"Open Disco Circuit demo")
-        .task{await studio.open()}
-        .onChange(of:phase){next in
-            if next == .active{studio.midiActive=true}
-            if next == .background{studio.suspend()}
+    let project:String,name:String,projects:[TrackProjectEntry]
+    let switchProject:(String)->Void,newProject:(String)->Void
+    private var legacy:Bool{project=="legacy" || project=="legacy-demo"}
+    init(project:String,name:String,projects:[TrackProjectEntry],switchProject:@escaping(String)->Void,newProject:@escaping(String)->Void){
+        self.project=project;self.name=name;self.projects=projects;self.switchProject=switchProject;self.newProject=newProject
+        let old=project=="legacy" || project=="legacy-demo"
+        let demo=project=="demo" || project=="legacy-demo"
+        if old || demo || project=="main"{
+            _studio=StateObject(wrappedValue:Studio(factoryDemo:demo,trackFirst:!old))
+        }else{
+            let root=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("LightStudio/TrackSongs/Projects",isDirectory:true)
+            _studio=StateObject(wrappedValue:Studio(folder:root.appendingPathComponent(project,isDirectory:true),trackFirst:true))
         }
+    }
+    var body:some View{
+        Group{
+            if legacy{
+                Console(studio:studio,initialPage:project=="legacy-demo" ? .arrange:.clips,projectAction:{studio.suspend();switchProject("main")},projectLabel:"Return to track studio")
+            }else{
+                TrackDesk(studio:studio,projectName:name,projects:projects,currentProject:project,switchProject:switchProject,newProject:newProject)
+            }
+        }.task{await studio.open()}
+            .onChange(of:phase){next in
+                if next == .active{studio.midiActive=true}
+                if next == .background{studio.suspend()}
+            }
     }
 }

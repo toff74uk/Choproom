@@ -379,7 +379,7 @@ private struct ChopDesk: View {
     }
 }
 
-private struct ChopWave: View {
+struct ChopWave: View {
     @ObservedObject var studio: Studio
     let source: Sample
     @Binding var span: Double

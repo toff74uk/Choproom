@@ -1662,7 +1662,7 @@ private func gainReadout(_ gain: Double) -> String {
     gain > 0 ? String(format: "%.1f dB", 20 * log10(gain)) : "−∞ dB"
 }
 
-private struct StereoPeakMeter: View {
+struct StereoPeakMeter: View {
     let studio: Studio
     let target: Int
     var body: some View {
@@ -1705,7 +1705,7 @@ private struct StripPan:View {
     }
 }
 
-private struct VerticalMixFader:View {
+struct VerticalMixFader:View {
     @Binding var value:Double
     let color:Color,label:String
     var body:some View {

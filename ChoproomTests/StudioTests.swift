@@ -106,6 +106,25 @@ import CoreMIDI
         XCTAssertTrue(restored.rack.native.dual.highOn && restored.rack.native.dual.lowOn)
         XCTAssertEqual(restored.rack.phaser,0.4);XCTAssertEqual(restored.rack.shape,0.8)
     }
+    func testTrackDeskLandscapeAndConvertedDemo() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root,factoryDemo:true,trackFirst:true);await studio.open()
+        defer{studio.suspend()}
+        XCTAssertTrue(studio.ready);XCTAssertGreaterThan(studio.song.tracks.count,4)
+        XCTAssertEqual(studio.song.endTick,64*16)
+        let plan=try studio.song.schedule(project:studio.session)
+        XCTAssertGreaterThan(plan.events.count,100)
+        let window=UIWindow(frame:CGRect(x:0,y:0,width:820,height:315))
+        let host=UIHostingController(rootView:TrackDesk(studio:studio).preferredColorScheme(.dark))
+        window.rootViewController=host;window.isHidden=false
+        defer{window.isHidden=true}
+        host.view.frame=window.bounds;window.layoutIfNeeded()
+        try await Task.sleep(for:.milliseconds(250))
+        let renderer=UIGraphicsImageRenderer(bounds:host.view.bounds)
+        let image=renderer.image{_ in host.view.drawHierarchy(in:host.view.bounds,afterScreenUpdates:true)}
+        let attachment=XCTAttachment(image:image);attachment.name="Track-first arrangement";attachment.lifetime = .keepAlways;add(attachment)
+    }
     func testBlankTrackProjectAndNativeTimelineExport() async throws {
         let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer{try? FileManager.default.removeItem(at:root)}
