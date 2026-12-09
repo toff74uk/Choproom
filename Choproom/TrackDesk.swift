@@ -47,6 +47,9 @@ struct TrackDesk:View {
     private var clip:SongClip?{selectedClip.flatMap{song.clip($0)}}
     private var launchIDs:[UUID]{song.tracks.compactMap{launcher[$0.id]}.filter{song.clip($0) != nil}}
     var body:some View {
+        dialogs
+    }
+    private var workspace: some View {
         VStack(spacing:0) {
             transport.padding(.horizontal,8).frame(height:42).background(Paint.panel)
             Divider()
@@ -83,7 +86,12 @@ struct TrackDesk:View {
         }
         .onChange(of:page){_,p in cr_monitor_peaks(studio.sound.core,p == .mix || p == .master)}
         .onDisappear{cr_monitor_peaks(studio.sound.core,false)}
-        .onChange(of:studio.exportURL){_,url in if url != nil{share=true}}
+        .onChange(of:studio.exportURL) { _, url in
+            if url != nil { share = true }
+        }
+    }
+    private var sheetWorkspace: some View {
+        workspace
         .sheet(isPresented:$share,onDismiss:{
             if let url=studio.exportURL{try? FileManager.default.removeItem(at:url.deletingLastPathComponent())};studio.exportURL=nil
         }){if let url=studio.exportURL{ShareFile(url:url)}}
@@ -92,16 +100,37 @@ struct TrackDesk:View {
         .sheet(isPresented:$library){sampleLibrary}
         .sheet(isPresented:$busBuilder){busPicker}
         .sheet(item:$busFX){choice in
-            NavigationStack{ScrollView{EffectsView(studio:studio,busID:choice.id).padding(8)}
-                .navigationTitle(studio.session.groups?.first{$0.id==choice.id}?.name ?? "Bus effects")
-                .toolbar{Button("Done"){busFX=nil}}}
+            busEffectsSheet(choice)
         }
-        .fileImporter(isPresented:$importer,allowedContentTypes:[.audio]){result in
-            if case .success(let url)=result,let id=importTrack{
-                Task{await studio.importSongSample(url,to:id);select(id);if let last=song.clips(for:id).last{selectedClip=last.id}}
+    }
+    private func busEffectsSheet(_ choice: BusChoice) -> some View {
+        let name = studio.session.groups?.first(where: { $0.id == choice.id })?.name ?? "Bus effects"
+        return NavigationStack {
+            ScrollView {
+                EffectsView(studio:studio,busID:choice.id).padding(8)
             }
-            if case .failure(let error)=result,(error as NSError).code != NSUserCancelledError{studio.message=error.localizedDescription}
+            .navigationTitle(name)
+            .toolbar { Button("Done") { busFX = nil } }
         }
+    }
+    private func handleImport(_ result: Result<URL, Error>) {
+        switch result {
+        case .success(let url):
+            guard let id = importTrack else { return }
+            Task {
+                await studio.importSongSample(url,to:id)
+                select(id)
+                if let last = song.clips(for:id).last { selectedClip = last.id }
+            }
+        case .failure(let error):
+            if (error as NSError).code != NSUserCancelledError { studio.message = error.localizedDescription }
+        }
+    }
+    private var importWorkspace: some View {
+        sheetWorkspace.fileImporter(isPresented:$importer,allowedContentTypes:[.audio],onCompletion:handleImport)
+    }
+    private var alertWorkspace: some View {
+        importWorkspace
         .alert("Light Studio",isPresented:Binding(get:{studio.message != nil},set:{if !$0{studio.message=nil}})){
             Button("OK"){studio.message=nil}
         }message:{Text(studio.message ?? "")}
@@ -115,6 +144,9 @@ struct TrackDesk:View {
             Button("Save"){if let id=selectedTrack{studio.renameSongTrack(id,trackName)}}
             Button("Cancel",role:.cancel){}
         }
+    }
+    private var dialogs: some View {
+        alertWorkspace
         .confirmationDialog("Delete this track and its clips?",isPresented:$deleteTrack,titleVisibility:.visible){
             Button("Delete track",role:.destructive){if let id=selectedTrack{studio.deleteSongTrack(id);selectedTrack=nil;selectedClip=nil}}
         }
@@ -670,7 +702,7 @@ private struct SongSampleDesk:View{
                     }).disabled(studio.playing && studio.trackRecording==nil)
                     chopControls(s)
                     HStack(spacing:3){
-                        ForEach(0..<s.count,id:\.self){key in SongPerformanceKey(studio:studio,track:track,key:key,label:String(key+1)).frame(minWidth:32,height:38)}
+                        ForEach(0..<s.count,id:\.self){key in SongPerformanceKey(studio:studio,track:track,key:key,label:String(key+1)).frame(minWidth:32).frame(height:38)}
                     }
                 }else{
                     let r=clipRegion ?? SongSampleRegion(asset:s.id,start:pad.region(in:s)?.start ?? 0,end:pad.region(in:s)?.end ?? s.frames,pitch:pad.semitones,reverse:pad.reverse,stretch:pad.playbackMode == .stretch)
