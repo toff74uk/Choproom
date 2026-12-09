@@ -63,6 +63,21 @@ import CoreMIDI
         XCTAssertEqual(map.count, 4)
     }
 
+    func testEditableCircuitDemo() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root,factoryDemo:true);await studio.open()
+        defer{studio.suspend()}
+        XCTAssertTrue(studio.ready)
+        XCTAssertEqual(studio.session.arrangement?.count,8)
+        XCTAssertEqual(studio.session.track(2).source,.synth)
+        XCTAssertTrue(studio.session.pads[32].synth?.mono == true)
+        XCTAssertEqual(studio.session.pads[48].synth?.mode,.additive)
+        XCTAssertEqual(studio.session.samples.count,2)
+        XCTAssertTrue(studio.session.groups?.contains{($0.fx?.phaser ?? 0)>0} == true)
+        let copy=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(studio.session)).validated()
+        XCTAssertTrue(SoundEngine.native(copy.pads[32],in:copy,number:32).synth.enabled)
+    }
     func testNativeSynthRecall() throws {
         var p=Session()
         var synth=SynthSettings();synth.mode = .fm;synth.mono=true

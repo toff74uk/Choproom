@@ -131,6 +131,7 @@ import SwiftUI
         scopeOwner = nil; cr_scope_select(sound.core, -1)
     }
     private let folder: URL
+    private let factoryDemo:Bool
     private var saveWork: Task<Void, Never>?
     private var dirty = false
     private var recorder: AVAudioRecorder?
@@ -138,8 +139,10 @@ import SwiftUI
     private var interrupted: NSObjectProtocol?
     private var initialized = false
 
-    init(folder: URL? = nil) {
-        self.folder = folder ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("LightStudio", isDirectory: true)
+    init(folder: URL? = nil,factoryDemo:Bool=false) {
+        self.factoryDemo=factoryDemo
+        let base=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("LightStudio",isDirectory:true)
+        self.folder=folder ?? (factoryDemo ? base.appendingPathComponent("DiscoCircuit",isDirectory:true):base)
         interrupted = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             let value = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             if value == AVAudioSession.InterruptionType.began.rawValue {
@@ -176,6 +179,7 @@ import SwiftUI
             } else {
                 try await installDiscoDemo(bank:0,pattern:0)
                 session.tempo = 124; session.swing = 0.08
+                if factoryDemo {try await installCircuit()}
                 dirty = true
             }
             selectedSample = session.samples.first?.id
@@ -244,6 +248,118 @@ import SwiftUI
         rhythm(14,32,[112],0.46)
         rhythm(15,32,[0,64],0.46)
         selectedSample = kit.id; slice = 0
+    }
+
+    private func installCircuit() async throws {
+        // Original sample material generated in-app; no commercial recording required.
+        let url=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".wav")
+        defer{try? FileManager.default.removeItem(at:url)}
+        let frames=22050
+        let chords=[[53,56,60,63],[49,53,56,60],[56,60,63,67],[51,55,58,62]]
+        do {
+            let file=try SampleIO.output(url)
+            guard let buffer=AVAudioPCMBuffer(pcmFormat:SampleIO.format,frameCapacity:AVAudioFrameCount(frames)),let channels=buffer.floatChannelData else{throw StudioError("Demo source could not be generated.")}
+            buffer.frameLength=AVAudioFrameCount(frames)
+            for slice in 0..<16 {
+                let notes=chords[slice%4]
+                for n in 0..<frames {
+                    let t=Double(n)/Double(sampleRate), env=min(1,t/0.012)*exp(-t*(slice<8 ? 4.2:1.8))*min(1,Double(frames-n)/300)
+                    var l=0.0,r=0.0
+                    for note in notes {
+                        let f=440*pow(2,Double(note-69)/12),p=t*f*2*Double.pi
+                        l+=sin(p)+0.33*sin(2*p)+0.16*sin(3*p)+0.12*sin(p*1.003)
+                        r+=sin(p)+0.33*sin(2*p)+0.16*sin(3*p)+0.12*sin(p*0.997)
+                    }
+                    channels[0][n]=Float(l*env*0.075);channels[1][n]=Float(r*env*0.075)
+                }
+                try file.write(from:buffer)
+            }
+        }
+        let chops=try await addFile(url,name:"Disco Circuit • original chord chops")
+        session.samples[session.samples.count-1].cuts=Sample.equal(16,frames:chops.frames)
+        guard let source=session.samples.last else{throw StudioError("Demo sample missing.")}
+        session.tracks=[BankTrack(name:"Drums",source:.drums),BankTrack(name:"Disco chops",source:.chops),
+                        BankTrack(name:"Mono bass",source:.synth),BankTrack(name:"Strings / FX",source:.synth)]
+        session.sceneNames=["Intro","Groove","Break / build","Main drop"]
+        session.arrangement=[0,1,1,2,2,3,3,0]
+        session.patternLengths=[32,32,32,32]
+        session.patterns=Array(repeating:Array(repeating:Lane(),count:64),count:4)
+        for i in 0..<16 {
+            session.pads[16+i]=Pad(sample:source.id,slice:i,level:0.42,pan:i%2==0 ? -0.12:0.12,semitones:i>=12 ? 12:0,sampleMode:.repitch,chopRegion:source.region(i))
+            var bass=SynthSettings();bass.mode = .fm;bass.ratio=2;bass.index=0.9;bass.mono=true
+            bass.attack=2;bass.decay=110;bass.sustain=0.6;bass.release=36;bass.cutoff=950
+            var strings=SynthSettings();strings.mode = .additive;strings.attack=90;strings.decay=420;strings.sustain=0.7;strings.release=240;strings.cutoff=4500
+            session.pads[32+i]=Pad(synth:bass,synthNote:29+i,level:0.34,gate:true)
+            session.pads[48+i]=Pad(synth:strings,synthNote:53+i,level:0.16,gate:true)
+        }
+        func lane(_ b:Int,_ n:Int,_ beats:Int,_ hits:[Int],_ gate:Int=0) {
+            var l=Lane();l.beats=beats;l.gate=gate
+            for step in hits{l.set(step,on:true)}
+            session.patterns[b][n]=l
+        }
+        for b in 0..<4 {
+            let breakScene=b==2
+            if !breakScene {
+                lane(b,0,4,[0,4,8,12]);lane(b,4,4,[4,12]);lane(b,3,4,[2,6,10,14])
+                lane(b,2,4,[0,3,7,8,11,15])
+                if b>0{lane(b,7,4,[1,5,9,13]);lane(b,5,8,[6,14,26,30])}
+            } else {
+                lane(b,0,32,Array(stride(from:64,to:128,by:4)))
+                lane(b,3,32,Array(stride(from:66,to:128,by:4)))
+                lane(b,14,32,[112]);lane(b,15,32,[0])
+            }
+            for bar in 0..<8 {
+                let chord=bar%4
+                let hits=breakScene ? [2,10] : b==0 ? [2,10,14]:[2,6,11,14]
+                for step in hits {
+                    let n=16+chord+(step==11 && b==3 ? 4:0)
+                    session.patterns[b][n].set(bar*16+step,on:true)
+                }
+                if !breakScene || bar>=4 {
+                    let root=[0,8,3,10][chord]
+                    for (j,step) in [2,5,8,10,14].enumerated() {
+                        let n=32+min(15,root+(j==4 ? 7:0))
+                        session.patterns[b][n].gate=2
+                        session.patterns[b][n].set(bar*16+step,on:true)
+                    }
+                }
+                if b>=2 {
+                    for note in [0,3,7,10] {
+                        let n=48+note
+                        session.patterns[b][n].gate=14
+                        session.patterns[b][n].set(bar*16,on:true)
+                    }
+                }
+            }
+        }
+        var drums=Rack();drums.compressor=CompressorSettings(threshold:-14,ratio:3,attack:20,release:85,knee:5,makeup:0);drums.compression=0.7
+        drums.bands=[1.0,0,-1.0,0]
+        var disco=Rack();disco.drive=0.4;disco.saturation=SaturationSettings(model:.tape,driveDB:5,tone:-0.1,outputDB:-2)
+        disco.compression=0.7;disco.compressor=CompressorSettings(threshold:-15,ratio:3,attack:12,release:110,knee:6,makeup:0)
+        disco.chorus=0.18;disco.flanger=0.22;disco.phaser=0.28;disco.shape=0.7
+        disco.highPassOn=true;disco.highPassHz=125
+        var bass=Rack();bass.shape=0.75;bass.compression=0.8;bass.compressor=CompressorSettings(threshold:-18,ratio:4,attack:8,release:80,knee:5,makeup:1)
+        bass.drive=0.3;bass.saturation=SaturationSettings(model:.tube,driveDB:3,tone:0,outputDB:-1)
+        var strings=Rack();strings.chorus=0.4;strings.phaser=0.25;strings.reverb=0.16;strings.highPassOn=true;strings.highPassHz=250
+        session.groups=[MixerGroup(name:"Drums",members:Set(0..<16),fx:drums,volume:0.75),
+                        MixerGroup(name:"Disco chops",members:Set(16..<32),fx:disco,volume:0.85),
+                        MixerGroup(name:"Mono bass",members:Set(32..<48),fx:bass,volume:0.85),
+                        MixerGroup(name:"Strings / FX",members:Set(48..<64),fx:strings,volume:0.8)]
+        var automation:[AutoLane]=[]
+        for n in 16..<24 {
+            var r=Rack();r.cutoff=12000;r.resonance=0.18
+            r.dualFilter=DualFilterSettings(highOn:false,lowOn:true,highHz:80,lowHz:12000,highRes:0,lowRes:0.18,driveDB:2,highSlope:12,lowSlope:12,model:.ms20Early)
+            session.pads[n].fx=r
+            automation.append(AutoLane(pattern:0,target:n,control:.cutoff,points:[0:650,32:1300,64:3500,96:9000]))
+            automation.append(AutoLane(pattern:2,target:n,control:.cutoff,points:[0:350,32:650,64:1500,96:6500,120:12000]))
+        }
+        session.automation=automation
+        session.rack.bands=[0.5,0,-0.8,0.5]
+        session.rack.compression=0.75
+        session.rack.compressor=CompressorSettings(threshold:-12,ratio:2,attack:25,release:140,knee:6,makeup:0)
+        var limit=MasterLimit();limit.reference = .cd;limit.ceiling = -1;limit.drive=2;limit.release=120
+        session.limiter=limit
+        session.outputLevel=1
     }
 
     func addDiscoDemo() async {

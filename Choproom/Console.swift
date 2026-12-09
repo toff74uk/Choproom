@@ -57,8 +57,11 @@ struct DeskCaption: View {
 struct Console: View {
     @ObservedObject var studio: Studio
     @State private var page: Page
-    init(studio: Studio, initialPage: Page = .clips) {
+    var projectAction:(()->Void)?
+    var projectLabel="Open Disco Circuit demo"
+    init(studio: Studio, initialPage: Page = .clips,projectAction:(()->Void)?=nil,projectLabel:String="Open Disco Circuit demo") {
         self.studio = studio
+        self.projectAction=projectAction;self.projectLabel=projectLabel
         _page = State(initialValue: initialPage)
     }
     @State private var library = false
@@ -203,7 +206,8 @@ struct Console: View {
                 Button("Step sequencer", systemImage: "square.grid.3x3") { page = .steps }
                 Button("Perform",systemImage:"dial.medium") {perform=true}
                 Button("Import audio", systemImage: "folder") { chooser = true }.disabled(studio.recording)
-                Button("Add disco-house demo", systemImage: "music.note.list") { Task { await studio.addDiscoDemo() } }.disabled(studio.recording)
+                if let action=projectAction {Button(projectLabel,systemImage:"music.note.list",action:action).disabled(studio.recording || studio.busy)}
+                Button("Add disco-house groove", systemImage: "music.note.list") { Task { await studio.addDiscoDemo() } }.disabled(studio.recording)
                 Button("Sample library", systemImage: "waveform") { library = true }
                 Button("MIDI",systemImage:"pianokeys") {midiSettings=true}
                 Button("Plug-ins", systemImage: "puzzlepiece.extension") { plugins = true }

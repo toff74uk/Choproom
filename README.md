@@ -71,3 +71,7 @@ GitHub Actions runs the engine checks and the app integration tests on both simu
 ### Editing step velocity
 
 Turn on **Seq → VEL**, then drag vertically inside an existing step block. Its fill and number show velocity immediately. Turn VEL off for tap-to-toggle programming; hold a block for chance and repeat-hit controls. There is no separate velocity lane. Use the waveform button beside VEL to preview or assign the selected track sound.
+
+
+## Light Studio DAW foundation (development)
+Four bank-backed tracks and four scenes; edit, copy/move between empty scene slots, assemble a song, and export it. The menu opens Disco Circuit in an independent project folder. The editable native demo uses original generated chord chops, a mono FM bass, additive strings, the bundled drum kit, scene automation and stock effects. Native synth engines: analogue, eight-partial additive, FM and built-in wavetable morph. The filters are original analogue-inspired character approximations, not calibrated circuit emulations. This is not yet an unrestricted clip engine or the complete Serum-style instrument. The professional oversampled limiter reference and multiband saturation are not integrated in this commit.
