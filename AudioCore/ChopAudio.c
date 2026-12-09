@@ -416,7 +416,7 @@ void cr_scope_select(CREngine *e,int target) {atomic_store(&e->scope.requested,t
 int cr_scope_read(const CREngine *e,int target,int stage,CRWaveBin *bins,int capacity) {
     const EffectScope *s=&e->scope;
     if(!bins || capacity<1 || target<0 || stage<0 || stage>11 || atomic_load(&s->active)!=target) return 0;
-    const ScopeTap *in=&s->taps[stage==7 ? 8 : stage>=8 ? stage+2 : stage],*out=in+1;
+    const ScopeTap *in=&s->taps[stage*2],*out=in+1;
     unsigned epoch=atomic_load(&s->epoch);
     unsigned aEnd=atomic_load(&in->completed),bEnd=atomic_load(&out->completed);
     unsigned end=aEnd<bEnd?aEnd:bEnd,start=end>(unsigned)capacity ? end-capacity : 0;
@@ -436,7 +436,7 @@ bool cr_spectrum_read(CREngine *e,int target,int stage,CRSpectrumBin *bins,int c
     EffectScope *scope=&e->scope;
     unsigned epoch=atomic_load(&scope->epoch);
     if(atomic_load(&scope->active)!=target) return false;
-    int index=stage==7 ? 8 : stage>=8 ? stage+2 : stage;
+    int index=stage*2;
     SpectrumTap *pre=&scope->taps[index].spectrum,*post=&scope->taps[index+1].spectrum;
     uint64_t serial=atomic_load(&post->published);
     if((serial>>32)!=epoch) return false;
@@ -498,9 +498,9 @@ static void collect_peak(CREngine *e, int target, const float *left, const float
 }
 void cr_scale_output(CREngine *e,float *left,float *right,int frames) {
     if(e->limiter.enabled || e->limiter.factor) {
-        limiter_render(&e->limiter,e->outputLevel,left,right,frames,atomic_load(&e->scope.active)==64 ? e->scope.taps+8 : NULL);
+        limiter_render(&e->limiter,e->outputLevel,left,right,frames,atomic_load(&e->scope.active)==64 ? e->scope.taps+14 : NULL);
     } else {
-        ScopeTap *scope=atomic_load(&e->scope.active)==64 ? e->scope.taps+8 : NULL;
+        ScopeTap *scope=atomic_load(&e->scope.active)==64 ? e->scope.taps+14 : NULL;
         for(int i=0;i<frames;i++) {
             if(scope)scope_sample(scope,left[i],right[i]);
             left[i]*=e->outputLevel;right[i]*=e->outputLevel;
@@ -1214,12 +1214,26 @@ static float multiband_sat(RackDSP *e,int ch,float input) {
     }
     return dry+(wet-dry)*clampf(e->mix.drive,0,1);
 }
+// Decode a complete permutation; malformed data must never skip or repeat DSP.
+static void rack_order(uint64_t packed,int order[11]) {
+    static const int legacy[11]={0,1,2,3,4,5,6,8,9,10,11};
+    memcpy(order,legacy,sizeof(legacy));
+    if(!packed || packed>>44)return;
+    unsigned seen=0;
+    int next[11];
+    for(int i=0;i<11;i++) {
+        int stage=(int)((packed>>(4*i))&15)-1;
+        if(stage<0 || stage>11 || stage==7 || (seen&(1u<<stage)))return;
+        seen|=1u<<stage;next[i]=stage;
+    }
+    memcpy(order,next,sizeof(next));
+}
 static void process_rack(RackDSP *e,double bpm,double beatStart,float *left,float *right,int frames,bool master,ScopeTap *scope) {
-    int echoFrames=(int)(CR_RATE*30./bpm); // Eighth-note echo
+    int order[11];rack_order(e->mix.effectOrder,order);
+    int echoFrames=(int)(CR_RATE*30./bpm);
     float levels=powf(2,15-11*e->mix.crush);
     float threshold=powf(10,(-6-24*e->mix.compression)/20.f);
     for (int f=0;f<frames;f++) {
-        float taps[8][2],modTaps[5][2];
         if(e->mix.shape.mix>0) {
             double beats=clampf(e->mix.shape.beats,.0625f,16);
             double phase=beatStart>=0?(beatStart+f*bpm/(60.*CR_RATE))/beats:e->shapePhase;
@@ -1229,88 +1243,114 @@ static void process_rack(RackDSP *e,double bpm,double beatStart,float *left,floa
             if(e->shapePhase>=1)e->shapePhase-=1;
         }
         float pair[2]={left[f],right[f]};
-        float reverberated[2];
-        float peak=fmaxf(fabsf(pair[0]),fabsf(pair[1]));
-        bool compressor=e->mix.compressor.enabled;
-        e->detector+=(peak-e->detector)*(peak>e->detector ? (compressor ? e->attack : .005f) : (compressor ? e->release : .00035f));
-        float gain=1;
-        if(e->mix.compression>0) {
-            if(compressor) {
-                float db=20*log10f(fmaxf(1e-10f,e->detector));
-                float wet=powf(10,compression_db(e->mix.compressor,db)/20)*e->makeup;
-                gain=1+clampf(e->mix.compression,0,1)*(wet-1);
-            } else if(e->detector>threshold) gain=powf(threshold/e->detector,.75f*e->mix.compression);
-        }
         bool capture=e->phase<=0;
         if(capture) e->phase+=1;
         e->phase-=clampf(e->mix.crusher.rate,200,CR_RATE)/CR_RATE;
         int read=(e->echoPos+ECHO-echoFrames)%ECHO;
-        for (int ch=0;ch<2;ch++) {
-            if(scope) taps[0][ch]=pair[ch];
-            float x=pair[ch]*gain;
-            if(scope) taps[1][ch]=x;
-            if(e->mix.drive>0) {
-                if(e->mix.saturation.enabled && e->mix.saturation.multiband)x=multiband_sat(e,ch,x);
-                else if(e->mix.saturation.enabled) {
-                    float shaped=saturation_shape(e->mix.saturation.model,x*e->satGain);
-                    float dc=shaped-e->satPrevious[ch]+.999f*e->satDC[ch];
-                    e->satPrevious[ch]=shaped;e->satDC[ch]=dc;
-                    e->satLow[ch]+=.1328f*(dc-e->satLow[ch]);
-                    float tone=clampf(e->mix.saturation.tone,-1,1)*.5f;
-                    float y=(e->satLow[ch]*(1-tone)+(dc-e->satLow[ch])*(1+tone))*e->satTrim;
-                    x+=(y-x)*clampf(e->mix.drive,0,1);
-                } else x+=(tanhf(x*e->driveGain)*e->driveNorm-x)*e->mix.drive;
-            }
-            if(scope) taps[2][ch]=x;
-            if (e->mix.crush>0) {
-                if(e->mix.crusher.enabled) {
-                    if(capture) e->held[ch]=roundf(clampf(x*e->crushDrive,-1,1)*e->crushLevels)/e->crushLevels;
-                    e->crushState[ch]+=e->crushFilter*(e->held[ch]-e->crushState[ch]);
-                    x+=(e->crushState[ch]-x)*clampf(e->mix.crush,0,1);
-                } else x=roundf(x*levels)/levels;
-            }
-            if(scope) taps[3][ch]=x;
-            if(e->mix.dual.enabled && (e->mix.dual.highOn || e->mix.dual.lowOn)) {
-                // Bounded nonlinear drive, distinct model response shapes, no circuit-calibration claim.
-                if(e->mix.dual.model && e->dualDrive>0) {
-                    float z=x*e->dualDrive;
-                    x=e->mix.dual.model==1 ? (tanhf(z+.12f)-tanhf(.12f))/e->dualDrive :
-                        e->mix.dual.model==2 ? atanf(z)/e->dualDrive : tanhf(z)/e->dualDrive;
+        for(int slot=0;slot<11;slot++) {
+            int stage=order[slot];
+            // Scope taps follow the effect identity, not its position in the rack.
+            if(scope)scope_sample(scope+2*stage,pair[0],pair[1]);
+            switch(stage) {
+            case 0: {
+                float peak=fmaxf(fabsf(pair[0]),fabsf(pair[1]));
+                bool compressor=e->mix.compressor.enabled;
+                e->detector+=(peak-e->detector)*(peak>e->detector ? (compressor ? e->attack : .005f) : (compressor ? e->release : .00035f));
+                float gain=1;
+                if(e->mix.compression>0) {
+                    if(compressor) {
+                        float db=20*log10f(fmaxf(1e-10f,e->detector));
+                        float wet=powf(10,compression_db(e->mix.compressor,db)/20)*e->makeup;
+                        gain=1+clampf(e->mix.compression,0,1)*(wet-1);
+                    } else if(e->detector>threshold) gain=powf(threshold/e->detector,.75f*e->mix.compression);
                 }
-                x=(float)filter_process(&e->filter,e->filterState,ch,x);
-                x=(float)filter_process(&e->filterLow,e->filterLowState,ch,x);
-            } else x=(float)filter_process(&e->filter,e->filterState,ch,x);
-            if(scope) taps[4][ch]=x;
-            x=eq_process(&e->eq,ch,x);
-            if(scope) taps[5][ch]=x;
-            float wet=e->echo[ch][read]; e->echo[ch][e->echoPos]=x*e->mix.delay+wet*.38f;
-            if(!(e->mix.bypassMask&CR_BYPASS_DELAY))x+=wet;
-            if(scope) taps[6][ch]=x;
-            reverberated[ch]=room(e,ch,e->mix.room.enabled ? x : x*e->mix.reverb)*.65f;
-            pair[ch]=x;
+                pair[0]*=gain;pair[1]*=gain;
+                break;
+            }
+            case 1:
+                if(e->mix.drive>0)for(int ch=0;ch<2;ch++) {
+                    float x=pair[ch];
+                    if(e->mix.saturation.enabled && e->mix.saturation.multiband)x=multiband_sat(e,ch,x);
+                    else if(e->mix.saturation.enabled) {
+                        float shaped=saturation_shape(e->mix.saturation.model,x*e->satGain);
+                        float dc=shaped-e->satPrevious[ch]+.999f*e->satDC[ch];
+                        e->satPrevious[ch]=shaped;e->satDC[ch]=dc;
+                        e->satLow[ch]+=.1328f*(dc-e->satLow[ch]);
+                        float tone=clampf(e->mix.saturation.tone,-1,1)*.5f;
+                        float y=(e->satLow[ch]*(1-tone)+(dc-e->satLow[ch])*(1+tone))*e->satTrim;
+                        x+=(y-x)*clampf(e->mix.drive,0,1);
+                    } else x+=(tanhf(x*e->driveGain)*e->driveNorm-x)*e->mix.drive;
+                    pair[ch]=x;
+                }
+                break;
+            case 2:
+                if(e->mix.crush>0)for(int ch=0;ch<2;ch++) {
+                    float x=pair[ch];
+                    if(e->mix.crusher.enabled) {
+                        if(capture) e->held[ch]=roundf(clampf(x*e->crushDrive,-1,1)*e->crushLevels)/e->crushLevels;
+                        e->crushState[ch]+=e->crushFilter*(e->held[ch]-e->crushState[ch]);
+                        x+=(e->crushState[ch]-x)*clampf(e->mix.crush,0,1);
+                    } else x=roundf(x*levels)/levels;
+                    pair[ch]=x;
+                }
+                break;
+            case 3:
+                for(int ch=0;ch<2;ch++) {
+                    float x=pair[ch];
+                    if(e->mix.dual.enabled && (e->mix.dual.highOn || e->mix.dual.lowOn)) {
+                        if(e->mix.dual.model && e->dualDrive>0) {
+                            float z=x*e->dualDrive;
+                            x=e->mix.dual.model==1 ? (tanhf(z+.12f)-tanhf(.12f))/e->dualDrive :
+                                e->mix.dual.model==2 ? atanf(z)/e->dualDrive : tanhf(z)/e->dualDrive;
+                        }
+                        x=(float)filter_process(&e->filter,e->filterState,ch,x);
+                        x=(float)filter_process(&e->filterLow,e->filterLowState,ch,x);
+                    } else x=(float)filter_process(&e->filter,e->filterState,ch,x);
+                    pair[ch]=x;
+                }
+                break;
+            case 4:
+                for(int ch=0;ch<2;ch++)pair[ch]=eq_process(&e->eq,ch,pair[ch]);
+                break;
+            case 5:
+                for(int ch=0;ch<2;ch++) {
+                    float x=pair[ch],wet=e->echo[ch][read];
+                    e->echo[ch][e->echoPos]=x*e->mix.delay+wet*.38f;
+                    if(!(e->mix.bypassMask&CR_BYPASS_DELAY))x+=wet;
+                    pair[ch]=x;
+                }
+                break;
+            case 6: {
+                float reverberated[2];
+                for(int ch=0;ch<2;ch++)reverberated[ch]=room(e,ch,e->mix.room.enabled ? pair[ch] : pair[ch]*e->mix.reverb)*.65f;
+                for(int ch=0;ch<2;ch++) {
+                    float x=pair[ch];
+                    if(e->mix.room.enabled) {
+                        float mid=(reverberated[0]+reverberated[1])*.5f;
+                        float wet=mid+(reverberated[ch]-mid)*clampf(e->mix.room.width,0,1);
+                        x+=(wet-x)*clampf(e->mix.reverb,0,1);
+                    } else if(!(e->mix.bypassMask&CR_BYPASS_ROOM))x+=reverberated[ch];
+                    pair[ch]=x;
+                }
+                break;
+            }
+            case 8:
+                for(int ch=0;ch<2;ch++)pair[ch]=mod_sample(&e->chorus,e->mix.chorus,ch,pair[ch],false);
+                break;
+            case 9:
+                for(int ch=0;ch<2;ch++)pair[ch]=mod_sample(&e->flanger,e->mix.flanger,ch,pair[ch],true);
+                break;
+            case 10:
+                for(int ch=0;ch<2;ch++)pair[ch]=phaser_sample(&e->phaser,e->mix.phaser,ch,pair[ch]);
+                break;
+            case 11:
+                if(e->mix.shape.mix>0){pair[0]*=e->shapeGain;pair[1]*=e->shapeGain;}
+                break;
+            }
+            if(scope)scope_sample(scope+2*stage+1,pair[0],pair[1]);
         }
-        for(int ch=0;ch<2;ch++) {
-            float x=pair[ch];
-            if(e->mix.room.enabled) {
-                float mid=(reverberated[0]+reverberated[1])*.5f;
-                float wet=mid+(reverberated[ch]-mid)*clampf(e->mix.room.width,0,1);
-                x+=(wet-x)*clampf(e->mix.reverb,0,1);
-            } else if(!(e->mix.bypassMask&CR_BYPASS_ROOM))x+=reverberated[ch];
-            if(scope) {taps[7][ch]=x;modTaps[0][ch]=x;}
-            x=mod_sample(&e->chorus,e->mix.chorus,ch,x,false);
-            if(scope)modTaps[1][ch]=x;
-            x=mod_sample(&e->flanger,e->mix.flanger,ch,x,true);
-            if(scope)modTaps[2][ch]=x;
-            x=phaser_sample(&e->phaser,e->mix.phaser,ch,x);
-            if(scope)modTaps[3][ch]=x;
-            if(e->mix.shape.mix>0)x*=e->shapeGain;
-            if(scope)modTaps[4][ch]=x;
-            (ch?right:left)[f]=master?clampf(x,-1,1):x;
-        }
-        if(scope) {
-            for(int i=0;i<8;i++)scope_sample(scope+i,taps[i][0],taps[i][1]);
-            for(int i=0;i<5;i++)scope_sample(scope+10+i,modTaps[i][0],modTaps[i][1]);
-        }
+        left[f]=master?clampf(pair[0],-1,1):pair[0];
+        right[f]=master?clampf(pair[1],-1,1):pair[1];
         mod_advance(&e->chorus,e->mix.chorus);
         mod_advance(&e->flanger,e->mix.flanger);
         phaser_advance(&e->phaser,e->mix.phaser);

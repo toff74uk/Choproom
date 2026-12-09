@@ -275,6 +275,8 @@ struct Rack: Codable {
     var crusher: CrusherSettings?
     var room: ReverbSettings?
     var enabledEffects: [String]?
+    // Optional for compatibility: existing sessions retain their original DSP order.
+    var effectOrder: [String]?
     // Presence in the rack and processing state are deliberately independent.
     var bypassedEffects: [String]?
     func isBypassed(_ name:String) -> Bool {
@@ -326,7 +328,7 @@ struct Rack: Codable {
               equalizer: eqSettings?.native ?? CREQOptions(),
               filterHighPass: filterHighPass == true, filterSlope: Int32(filterSlope ?? 0),
               saturation: saturation?.native ?? CRSaturation(),
-              chorus: chorusSettings?.native ?? CRModulation(), flanger: flangerSettings?.native ?? CRModulation(), dual:dualFilter?.native ?? CRDualFilter(), phaser:phaserSettings?.native ?? CRPhaser(), shape:shapeSettings?.native ?? CRShape(), bypassMask:bypassMask)
+              chorus: chorusSettings?.native ?? CRModulation(), flanger: flangerSettings?.native ?? CRModulation(), dual:dualFilter?.native ?? CRDualFilter(), phaser:phaserSettings?.native ?? CRPhaser(), shape:shapeSettings?.native ?? CRShape(), bypassMask:bypassMask, effectOrder:packedEffectOrder)
     }
 }
 

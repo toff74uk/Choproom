@@ -1,6 +1,6 @@
 #include "Spectrum.inc"
 // One render-thread producer. Readers copy completed stereo extrema without blocking audio.
-enum { SCOPE_BINS=384, SCOPE_FRAMES=48, SCOPE_TAPS=15 };
+enum { SCOPE_BINS=384, SCOPE_FRAMES=48, SCOPE_TAPS=24 };
 typedef struct {
     SpectrumTap spectrum;
     atomic_uint completed;
@@ -51,7 +51,6 @@ static inline void scope_sample(ScopeTap *tap,float l,float r) {
 }
 static void scope_dry(ScopeTap *t,float *l,float *r,int n) {
     for(int f=0;f<n;f++) {
-        for(int i=0;i<8;i++)scope_sample(t+i,l[f],r[f]);
-        for(int i=10;i<15;i++)scope_sample(t+i,l[f],r[f]);
+        for(int i=0;i<SCOPE_TAPS;i++)if(i!=14 && i!=15)scope_sample(t+i,l[f],r[f]);
     }
 }

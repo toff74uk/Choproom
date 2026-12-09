@@ -89,6 +89,7 @@ typedef struct {
     CRPhaser phaser;
     CRShape shape;
     uint32_t bypassMask; // stage bits, applied after automation
+    uint64_t effectOrder; // eleven 4-bit stage IDs plus one; zero preserves legacy order
 } CRMix;
 enum { CR_BYPASS_COMP=1u<<0, CR_BYPASS_SAT=1u<<1, CR_BYPASS_CRUSH=1u<<2,
        CR_BYPASS_FILTER=1u<<3, CR_BYPASS_EQ=1u<<4, CR_BYPASS_DELAY=1u<<5,

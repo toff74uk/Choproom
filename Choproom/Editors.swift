@@ -558,6 +558,35 @@ enum RackEffect: String, CaseIterable {
     }
 }
 
+extension Rack {
+    static var defaultEffectOrder: [RackEffect] {
+        RackEffect.allCases.sorted { $0.scopeStage < $1.scopeStage }
+    }
+    var orderedEffects: [RackEffect] {
+        var seen = Set<RackEffect>()
+        return ((effectOrder ?? []).compactMap(RackEffect.init(rawValue:)) + Self.defaultEffectOrder)
+            .filter { seen.insert($0).inserted }
+    }
+    var activeEffects: [RackEffect] { orderedEffects.filter { $0.active(self) } }
+    var packedEffectOrder: UInt64 {
+        guard effectOrder != nil else { return 0 }
+        return orderedEffects.enumerated().reduce(UInt64(0)) { packed, entry in
+            packed | (UInt64(entry.element.scopeStage + 1) << (4 * entry.offset))
+        }
+    }
+    mutating func placeEffectLast(_ effect: RackEffect) {
+        effectOrder = (orderedEffects.filter { $0 != effect } + [effect]).map(\.rawValue)
+    }
+    mutating func reorderActiveEffects(_ desired: [RackEffect]) {
+        let active = activeEffects
+        guard desired.count == active.count, Set(desired) == Set(active) else { return }
+        var iterator = desired.makeIterator()
+        effectOrder = orderedEffects.map { effect in
+            effect.active(self) ? (iterator.next() ?? effect).rawValue : effect.rawValue
+        }
+    }
+}
+
 // Effects use deliberately sized controls rather than platform-styled menu pickers.
 // Keeping the visible label to one line prevents a narrow grid proposal from
 // expanding the row vertically and covering the analyzer or adjacent controls.
@@ -664,6 +693,7 @@ struct EffectsView: View {
     @State private var selectedEffect = RackEffect.graphic
     @State private var satBand=1
     @State private var showLimiter = false
+    @State private var editingOrder = false
     @State private var showResponse = false
     @State private var eqNode = EQNode.one
     @State private var scopeOwner = UUID()
@@ -692,7 +722,8 @@ struct EffectsView: View {
     }
     private func enable(_ effect: RackEffect, _ on: Bool) {
         var next = rack
-        next.enabledEffects = RackEffect.allCases.filter { $0 == effect ? on : $0.active(rack) }.map(\.rawValue)
+        if on && !effect.active(rack) { next.placeEffectLast(effect) }
+        next.enabledEffects = next.orderedEffects.filter { $0 == effect ? on : $0.active(rack) }.map(\.rawValue)
         next.setBypass(effect.rawValue,false)
         if effect == .graphic {
             next.bands = nil; next.highPassOn = false; next.lowPassOn = false
@@ -739,6 +770,7 @@ struct EffectsView: View {
         .onAppear { studio.showScope(owner: scopeOwner, target: scopeTarget) }
         .onChange(of:scopeTarget) {_,next in studio.showScope(owner: scopeOwner, target: next) }
         .onDisappear { studio.hideScope(owner: scopeOwner) }
+        .sheet(isPresented: $editingOrder) { orderSheet }
         .sheet(isPresented:$plugins,onDismiss:{ studio.savePluginStates(); studio.flush() }) {
             PluginDesk(pad:pad,masterOnly:pad == nil,studio:studio)
         }
@@ -754,8 +786,8 @@ struct EffectsView: View {
             if let pad, studio.session.pads[pad].instrumentNote != nil && studio.sound.chain.padInstruments[pad] == nil {
                 Button("Enable instrument channel") { Task { await studio.prepareInstrumentStrip(pad) } }
             } else {
-                addMenu
-                ForEach(RackEffect.allCases.filter { $0.active(rack) }, id: \.self) { effect in effectCard(effect) }
+                HStack(spacing: 6) { addMenu; orderButton; Spacer(minLength: 0) }
+                ForEach(rack.activeEffects, id: \.self) { effect in effectCard(effect) }
                 if let insert {
                     Button { plugins = true } label: { Label(insert.name,systemImage:"puzzlepiece.extension") }
                 }
@@ -787,7 +819,8 @@ struct EffectsView: View {
     }
     private func setEQ(_ edited: Rack) {
         var next = edited
-        next.enabledEffects = RackEffect.allCases.filter { $0 == .graphic || $0.active(rack) }.map(\.rawValue)
+        if !RackEffect.graphic.active(rack) { next.placeEffectLast(.graphic) }
+        next.enabledEffects = next.orderedEffects.filter { $0 == .graphic || $0.active(rack) }.map(\.rawValue)
         setRack(next)
     }
     private func moveEQ(_ node: EQNode, _ hz: Double, _ gain: Double?) {
@@ -1022,8 +1055,69 @@ struct EffectsView: View {
         let mix = mixBinding(effect)
         return knob("Dry / wet", Binding(get: { mix.wrappedValue*100 }, set: { mix.wrappedValue = $0/100 }), 0...100, "%.0f%%")
     }
+    private func moveEffect(_ effect: RackEffect, by offset: Int) {
+        var effects = rack.activeEffects
+        guard let i = effects.firstIndex(of: effect), effects.indices.contains(i + offset) else { return }
+        effects.swapAt(i, i + offset)
+        var next = rack; next.reorderActiveEffects(effects); setRack(next)
+    }
+    private var orderButton: some View {
+        Button { editingOrder = true } label: {
+            Label("Order", systemImage: "arrow.up.arrow.down").lineLimit(1)
+        }.buttonStyle(FXButtonStyle())
+            .disabled(rack.activeEffects.count < 2)
+            .accessibilityLabel("Change effect order")
+    }
+    private var orderSheet: some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(rack.activeEffects, id: \.self) { effect in
+                        HStack {
+                            Text(effect.title).font(.system(size: 13, weight: .semibold))
+                            Spacer()
+                            if rack.isBypassed(effect.rawValue) {
+                                Text("Bypassed").font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                    }.onMove { source, destination in
+                        var ordered = rack.activeEffects
+                        ordered.move(fromOffsets: source, toOffset: destination)
+                        var next = rack; next.reorderActiveEffects(ordered); setRack(next)
+                    }
+                } header: { Text("Drag to change signal flow · top to bottom") }
+                if let insert {
+                    Label(insert.name + " · AUv3 insert", systemImage: "lock").foregroundStyle(.secondary)
+                }
+                if pad == nil && busID == nil {
+                    Label("Master output fader", systemImage: "lock").foregroundStyle(.secondary)
+                    if studio.session.limiter != nil {
+                        Label("Master limiter · final output", systemImage: "lock").foregroundStyle(.secondary)
+                    }
+                } else {
+                    Label("Channel fader · post FX", systemImage: "lock").foregroundStyle(.secondary)
+                }
+            }.environment(\.editMode, .constant(.active))
+                .navigationTitle(pad != nil ? "Track FX order" : (busID != nil ? "Bus FX order" : "Master FX order"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { editingOrder = false } } }
+        }
+    }
+    private func effectOptions(_ effect: RackEffect) -> [FXMenuOption] {
+        let effects = rack.activeEffects
+        var options: [FXMenuOption] = []
+        if let i = effects.firstIndex(of: effect) {
+            if i > 0 { options.append(FXMenuOption(title: "Move earlier") { moveEffect(effect, by: -1) }) }
+            if i + 1 < effects.count { options.append(FXMenuOption(title: "Move later") { moveEffect(effect, by: 1) }) }
+        }
+        options.append(FXMenuOption(title: "Remove "+effect.title, destructive: true) { enable(effect, false) })
+        return options
+    }
     private func effectTitle(_ effect: RackEffect) -> some View {
         HStack {
+            if let position = rack.activeEffects.firstIndex(of: effect) {
+                Text(String(format: "%02d", position+1)).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+            }
             Text(effect.title).font(.system(size: 13, weight: .semibold))
             Spacer(minLength: 4)
             if effect == .graphic {
@@ -1038,7 +1132,7 @@ struct EffectsView: View {
             if effect.active(rack) {
                 power(effect)
                 FXMenu(title: "Options for "+effect.title, value: "", width: 32, icon: "ellipsis", showTitle: false,
-                       options: [FXMenuOption(title: "Remove "+effect.title, destructive: true) { enable(effect,false) }])
+                       options: effectOptions(effect))
             } else {
                 Button("Add") { enable(effect, true) }.buttonStyle(FXButtonStyle())
             }
@@ -1101,7 +1195,7 @@ struct EffectsView: View {
     private var chain: some View {
         VStack(alignment: .leading, spacing: 6) {
             DeskCaption("Master chain")
-            ForEach(RackEffect.allCases.filter { $0.active(rack) || $0 == .graphic || $0 == selectedEffect }, id: \.self) { effect in
+            ForEach(rack.activeEffects + rack.orderedEffects.filter { !$0.active(rack) && ($0 == .graphic || $0 == selectedEffect) }, id: \.self) { effect in
                 HStack(spacing:2) {
                     if effect.active(rack) {power(effect,compact:true)}
                     Button { selectedEffect = effect; showLimiter = false } label: {
@@ -1109,13 +1203,14 @@ struct EffectsView: View {
                     }.buttonStyle(.plain)
                 }
             }
-            Button { showLimiter = true } label: {
-                chainLabel("Limiter", enabled: studio.session.limiter != nil && studio.session.limiter?.bypassed != true, selected: showLimiter)
-            }.buttonStyle(.plain)
             if let insert {
-                Button(insert.name, systemImage: "puzzlepiece.extension") { plugins = true }.font(.caption).lineLimit(2)
+                Button(insert.name, systemImage: "lock") { plugins = true }.font(.caption).lineLimit(2)
             }
+            Button { showLimiter = true } label: {
+                chainLabel("Limiter · last", enabled: studio.session.limiter != nil && studio.session.limiter?.bypassed != true, selected: showLimiter)
+            }.buttonStyle(.plain).accessibilityLabel("Master limiter, fixed final position")
             addMenu.font(.caption)
+            orderButton
             Button {
                 studio.writeAutomation.toggle()
             } label: {
@@ -1804,26 +1899,29 @@ private struct StripPan:View {
 struct VerticalMixFader:View {
     @Binding var value:Double
     let color:Color,label:String
+    var largeCap = false
     var body:some View {
         GeometryReader {geo in
-            let w=geo.size.width,h=geo.size.height,travel=max(1,h-16)
-            let y=8+(1-min(1,max(0,value)))*travel
+            let w=geo.size.width,h=geo.size.height
+            let inset: CGFloat = largeCap ? 12 : 8
+            let travel=max(1,h-2*inset)
+            let y=inset+(1-min(1,max(0,value)))*travel
             ZStack {
                 Canvas {ctx,size in
                     var ticks=Path()
                     for i in 0...10 {
-                        let dy=8+CGFloat(i)*travel/10
+                        let dy=inset+CGFloat(i)*travel/10
                         let length=w*(i%5==0 ? 0.64 : 0.4)
                         ticks.move(to:.init(x:(w-length)/2,y:dy));ticks.addLine(to:.init(x:(w+length)/2,y:dy))
                     }
                     ctx.stroke(ticks,with:.color(.white.opacity(0.22)),lineWidth:1)
-                    ctx.fill(Path(roundedRect:CGRect(x:w/2-2,y:8,width:4,height:travel),cornerRadius:2),with:.color(.black))
+                    ctx.fill(Path(roundedRect:CGRect(x:w/2-2,y:inset,width:4,height:travel),cornerRadius:2),with:.color(.black))
                 }
                 RoundedRectangle(cornerRadius:3).fill(Color(white:0.83)).overlay(Capsule().fill(Paint.ground).frame(width:min(19,w*0.5),height:2))
-                    .frame(width:min(30,w*0.8),height:15).position(x:w/2,y:y)
+                    .frame(width:min(largeCap ? 44 : 30,w*0.8),height:largeCap ? 22 : 15).position(x:w/2,y:y)
             }.contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance:0).onChanged {g in value=min(1,max(0,1-(g.location.y-8)/travel))})
-        }.accessibilityElement().accessibilityLabel(label+" volume").accessibilityValue(AutoControl.volume.display(value))
+            .gesture(DragGesture(minimumDistance:0).onChanged {g in value=min(1,max(0,1-(g.location.y-inset)/travel))})
+        }.accessibilityElement().accessibilityLabel(label+" volume").accessibilityValue(gainReadout(value))
         .accessibilityAdjustableAction {d in value=min(1,max(0,value+(d == .increment ? 0.025 : -0.025)))}
     }
 }

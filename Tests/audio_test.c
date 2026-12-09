@@ -19,6 +19,64 @@ static void effect_signal(CRMix mix,const float *signal,int frames,float *l,floa
     }
     cr_destroy(e);
 }
+static void effect_order_tests(void) {
+    static float signal[N],a[N],b[N],c[N],d[N];
+    CRMix mix={.cutoff=18000,.compression=1,.drive=.8f,
+        .compressor={.enabled=true,.threshold=-24,.ratio=8,.attackMS=1,.releaseMS=40}};
+    for(int i=0;i<8192;i++)signal[i]=.45f*sinf(2*3.14159265f*440*i/CR_RATE);
+    effect_signal(mix,signal,8192,a,b);
+    const int legacy[11]={0,1,2,3,4,5,6,8,9,10,11};
+    for(int i=0;i<11;i++)mix.effectOrder|=(uint64_t)(legacy[i]+1)<<(4*i);
+    effect_signal(mix,signal,8192,c,d);
+    for(int i=0;i<8192;i++)assert(a[i]==c[i] && b[i]==d[i]);
+    // Duplicate stage ID: defensively fall back to legacy processing.
+    mix.effectOrder=(mix.effectOrder&~UINT64_C(15))|2;
+    effect_signal(mix,signal,8192,c,d);
+    for(int i=0;i<8192;i++)assert(a[i]==c[i] && b[i]==d[i]);
+    // Saturation first, compressor second. The compressor must now receive the
+    // saturation output; the result must differ from the original order.
+    mix.effectOrder=(mix.effectOrder&~UINT64_C(255))|UINT64_C(0x12);
+    effect_signal(mix,signal,8192,c,d);
+    double difference=0;
+    for(int i=0;i<8192;i++)difference+=fabsf(a[i]-c[i]);
+    assert(difference>1);
+    // Bypass remains independent of position. Live taps identify the processor,
+    // and the compressor input equals saturation output in the new order.
+    CREngine *engine=cr_create();assert(engine);
+    assert(cr_mix(engine,mix));cr_scope_select(engine,64);
+    for(int at=0;at<8192;at+=CR_BLOCK) {
+        cr_begin_block(engine,c+at,d+at,CR_BLOCK);
+        for(int i=0;i<CR_BLOCK;i++){c[at+i]=signal[at+i];d[at+i]=signal[at+i]*.5f;}
+        cr_process_master(engine,c+at,d+at,CR_BLOCK);
+    }
+    CRWaveBin comp[64],sat[64];
+    int n=cr_scope_read(engine,64,0,comp,64);assert(n>0);
+    assert(cr_scope_read(engine,64,1,sat,64)==n);
+    for(int i=0;i<n;i++)assert(comp[i].inLow==sat[i].outLow && comp[i].inHigh==sat[i].outHigh);
+    cr_destroy(engine);
+    // Independent track and bus racks must use the same new order.
+    static float stereo[8192*2];
+    for(int i=0;i<8192;i++){stereo[2*i]=signal[i];stereo[2*i+1]=signal[i]*.5f;}
+    for(int bus=0;bus<2;bus++) {
+        for(int custom=0;custom<2;custom++) {
+            CRMix fx=mix;if(!custom)fx.effectOrder=0;
+            CREngine *q=cr_create();assert(q);
+            assert(cr_load(q,0,stereo,8192));
+            assert(cr_pad(q,0,(CRPad){.clip=0,.end=8192,.level=1,.busPlusOne=bus}));
+            if(bus)assert(cr_group(q,0,true,true,1,fx,true));
+            else assert(cr_pad_fx(q,0,fx));
+            assert(cr_hit(q,0,1));
+            cr_render(q,custom?c:a,custom?d:b,8192);
+            cr_destroy(q);
+        }
+        difference=0;
+        for(int i=0;i<8192;i++)difference+=fabsf(a[i]-c[i]);
+        assert(difference>1);
+    }
+    mix.bypassMask=CR_BYPASS_COMP|CR_BYPASS_SAT;
+    effect_signal(mix,signal,8192,c,d);
+    for(int i=0;i<8192;i++)assert(c[i]==signal[i]);
+}
 static void advanced_effect_tests(void) {
     static float signal[N],a[N],b[N],c[N],d[N];
     CRMix mix={.cutoff=18000,.compression=1,
@@ -493,6 +551,7 @@ int main(void) {
     mastering_eq_tests();
     resonant_filter_tests();
     advanced_effect_tests();
+    effect_order_tests();
     CREngine *e=cr_create(); assert(e);
     for(int i=0;i<N;i++) { src[i*2]=.52f; src[i*2+1]=.24f; }
     assert(cr_load(e,0,src,N)); assert(!cr_load(e,0,src,N));

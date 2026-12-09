@@ -426,22 +426,29 @@ struct TrackDesk:View {
         }
     }
     private var mixer:some View {
-        VStack(spacing:4){
-            HStack{
-                DeskCaption("Mixer")
-                Spacer()
-                Button("Create bus",systemImage:"plus"){busName="Bus";busMembers=[];busBuilder=true}.disabled(studio.playing || song.tracks.isEmpty)
-                Button("Master"){page = .master}
-            }.font(.caption).buttonStyle(.bordered)
-            ScrollView(.horizontal){
-                HStack(alignment:.top,spacing:5){
-                    ForEach(song.tracks){tr in
-                        SongChannel(studio:studio,track:tr,openFX:{select(tr.id);editor = .effects;page = .edit})
+        GeometryReader { geo in
+            VStack(spacing: 3) {
+                HStack(spacing: 5) {
+                    DeskCaption("Mixer")
+                    Spacer()
+                    Button("Create bus", systemImage: "plus") {
+                        busName="Bus";busMembers=[];busBuilder=true
+                    }.buttonStyle(FXButtonStyle()).disabled(studio.playing || song.tracks.isEmpty)
+                }.frame(height: 32)
+                HStack(spacing: 5) {
+                    ScrollView(.horizontal) {
+                        HStack(alignment: .top, spacing: 4) {
+                            ForEach(song.tracks) { tr in
+                                SongChannel(studio:studio,track:tr,openFX:{select(tr.id);editor = .effects;page = .edit})
+                            }
+                            ForEach(studio.session.groups ?? []) { g in
+                                SongBusChannel(studio:studio,group:g,openFX:{busFX=BusChoice(id:g.id)})
+                            }
+                        }.frame(height: max(80, geo.size.height - 35))
                     }
-                    ForEach(studio.session.groups ?? []){g in
-                        SongBusChannel(studio:studio,group:g,openFX:{busFX=BusChoice(id:g.id)})
-                    }
-                }
+                    SongMasterChannel(studio: studio, openFX: { page = .master })
+                        .frame(height: max(80, geo.size.height - 35))
+                }.frame(maxHeight: .infinity)
             }
         }
     }
@@ -1035,53 +1042,116 @@ private struct SongInstrumentDesk:View {
         }
     }
 }
-private struct SongChannel:View {
-    @ObservedObject var studio:Studio
-    let track:SongTrack,openFX:()->Void
-    private var p:Pad{studio.session.pads[track.strip]}
-    var body:some View{
-        VStack(spacing:5){
-            Text(track.name).font(.caption.bold()).lineLimit(2).frame(height:28)
-            DeskCaption(track.kind.rawValue)
-            HStack(spacing:3){
-                Button("M"){studio.mixPad(track.strip,\.mute,!p.mute)}.background(p.mute ? Paint.raised:Paint.ground)
-                Button("S"){studio.mixPad(track.strip,\.solo,p.solo != true)}.background(p.solo == true ? Paint.raised:Paint.ground)
-            }.font(.caption).buttonStyle(.bordered)
-            HStack(spacing:4){
-                StereoPeakMeter(studio:studio,target:track.strip).frame(width:15)
-                VerticalMixFader(value:Binding(get:{p.level},set:{studio.mixPad(track.strip,\.level,$0)}),color:.gray,label:track.name)
-            }.frame(minHeight:55,maxHeight:.infinity)
-            Text(String(format:"%.1f dB",20*log10(max(0.0001,p.level)))).font(.caption2.monospacedDigit())
-            ParameterKnob(label:"Pan",readout:String(format:"%+.0f",p.pan*100),value:Binding(get:{p.pan},set:{studio.mixPad(track.strip,\.pan,$0)}),range:-1...1)
-            Button("FX",action:openFX).buttonStyle(.bordered)
-            Menu(studio.session.group(track.strip)?.name ?? "Master"){
-                Button("Master"){if var g=studio.session.group(track.strip){g.members.remove(track.strip);studio.setGroup(g)}}
-                ForEach(studio.session.groups ?? []){g in Button(g.name){var next=g;next.members.insert(track.strip);studio.setGroup(next)}}
-            }.font(.caption2).disabled(studio.playing)
-        }.padding(6).frame(width:100).background(Paint.panel)
+private func mixerDB(_ gain: Double) -> String {
+    gain > 0 ? String(format: "%.1f dB", 20 * log10(gain)) : "−∞ dB"
+}
+
+private struct MixerChannelTitle: View {
+    let name: String
+    var body: some View {
+        Text(name).font(.system(size: 12, weight: .semibold))
+            .lineLimit(1).minimumScaleFactor(0.7).frame(height: 16)
     }
 }
-private struct SongBusChannel:View {
-    @ObservedObject var studio:Studio
-    let group:MixerGroup,openFX:()->Void
-    var body:some View{
-        VStack(spacing:5){
-            Text(group.name).font(.caption.bold()).lineLimit(2).frame(height:28)
-            DeskCaption("Bus")
-            HStack{
-                Button("M"){var g=group;g.mute.toggle();studio.setGroup(g)}.background(group.mute ? Paint.raised:Paint.ground)
-                Button("S"){var g=group;g.solo.toggle();studio.setGroup(g)}.background(group.solo ? Paint.raised:Paint.ground)
-            }.font(.caption).buttonStyle(.bordered)
-            HStack(spacing:4){
-                if let i=studio.session.groups?.firstIndex(where:{$0.id==group.id}){StereoPeakMeter(studio:studio,target:65+i).frame(width:15)}
-                VerticalMixFader(value:Binding(get:{group.volume},set:{v in var g=group;g.volume=v;studio.setGroup(g)}),color:.gray,label:group.name)
-            }.frame(minHeight:55,maxHeight:.infinity)
-            Text(String(format:"%.1f dB",20*log10(max(0.0001,group.volume)))).font(.caption2.monospacedDigit())
-            Button("FX",action:openFX).buttonStyle(.bordered)
-            Menu("Routing"){
-                ForEach(studio.song.tracks){t in Button((group.members.contains(t.strip) ? "Remove ":"Add ")+t.name){var g=group;if g.members.contains(t.strip){g.members.remove(t.strip)}else{g.members.insert(t.strip)};studio.setGroup(g)}}
-                Button("Delete bus",role:.destructive){studio.setGroup(group,remove:true)}
-            }.font(.caption2).disabled(studio.playing)
-        }.padding(6).frame(width:100).background(Paint.panel)
+
+private struct MixerLevelSection: View {
+    @ObservedObject var studio: Studio
+    let target: Int
+    let name: String
+    @Binding var value: Double
+    var body: some View {
+        VStack(spacing: 2) {
+            HStack(spacing: 3) {
+                StereoPeakMeter(studio: studio, target: target).frame(width: 16)
+                VerticalMixFader(value: $value, color: Paint.accent, label: name, largeCap: true)
+            }.frame(minHeight: 38, maxHeight: .infinity)
+            Text(mixerDB(value)).font(.system(size: 10, design: .monospaced))
+                .lineLimit(1).frame(height: 13)
+        }.layoutPriority(1)
+    }
+}
+
+private struct SongChannel: View {
+    @ObservedObject var studio: Studio
+    let track: SongTrack, openFX: () -> Void
+    private var p: Pad { studio.session.pads[track.strip] }
+    var body: some View {
+        VStack(spacing: 3) {
+            MixerChannelTitle(name: track.name)
+            HStack(spacing: 2) {
+                Button("M") { studio.mixPad(track.strip,\.mute,!p.mute) }
+                    .buttonStyle(FXButtonStyle(active: p.mute)).accessibilityLabel("Mute "+track.name)
+                Button("S") { studio.mixPad(track.strip,\.solo,p.solo != true) }
+                    .buttonStyle(FXButtonStyle(active: p.solo == true)).accessibilityLabel("Solo "+track.name)
+                Button("FX",action:openFX).buttonStyle(FXButtonStyle())
+                    .accessibilityLabel("Effects for "+track.name)
+            }.fixedSize(horizontal: true, vertical: false)
+            MixerLevelSection(studio: studio, target: track.strip, name: track.name,
+                value: Binding(get: { p.level }, set: { studio.mixPad(track.strip,\.level,$0) }))
+            HStack(spacing: 2) {
+                Text("L").font(.system(size: 9))
+                Slider(value: Binding(get: { p.pan }, set: { studio.mixPad(track.strip,\.pan,$0) }), in: -1...1)
+                    .accessibilityLabel(track.name+" pan")
+                    .accessibilityValue(AutoControl.pan.display(p.pan))
+                Text("R").font(.system(size: 9))
+            }.frame(height: 24)
+            Menu(studio.session.group(track.strip)?.name ?? "Master") {
+                Button("Master") {
+                    if var g=studio.session.group(track.strip) {g.members.remove(track.strip);studio.setGroup(g)}
+                }
+                ForEach(studio.session.groups ?? []) { g in
+                    Button(g.name) {var next=g;next.members.insert(track.strip);studio.setGroup(next)}
+                }
+            }.font(.system(size: 10)).lineLimit(1).controlSize(.mini)
+                .frame(height: 23).disabled(studio.playing)
+        }.padding(4).frame(width: 108).frame(maxHeight: .infinity).background(Paint.panel)
+    }
+}
+private struct SongBusChannel: View {
+    @ObservedObject var studio: Studio
+    let group: MixerGroup, openFX: () -> Void
+    private var current: MixerGroup { studio.session.groups?.first(where: { $0.id == group.id }) ?? group }
+    var body: some View {
+        VStack(spacing: 3) {
+            MixerChannelTitle(name: current.name)
+            HStack(spacing: 2) {
+                Button("M") {var g=current;g.mute.toggle();studio.setGroup(g)}
+                    .buttonStyle(FXButtonStyle(active: current.mute)).accessibilityLabel("Mute "+current.name)
+                Button("S") {var g=current;g.solo.toggle();studio.setGroup(g)}
+                    .buttonStyle(FXButtonStyle(active: current.solo)).accessibilityLabel("Solo "+current.name)
+                Button("FX",action:openFX).buttonStyle(FXButtonStyle())
+                    .accessibilityLabel("Effects for "+current.name)
+            }.fixedSize(horizontal: true, vertical: false)
+            if let i=studio.session.groups?.firstIndex(where:{$0.id==group.id}) {
+                MixerLevelSection(studio: studio, target: 65+i, name: current.name,
+                    value: Binding(get: { current.volume }, set: { v in var g=current;g.volume=v;studio.setGroup(g) }))
+            }
+            Text("BUS").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary).frame(height: 24)
+            Menu("Routing") {
+                ForEach(studio.song.tracks) { t in
+                    Button((current.members.contains(t.strip) ? "Remove " : "Add ")+t.name) {
+                        var g=current
+                        if g.members.contains(t.strip) {g.members.remove(t.strip)} else {g.members.insert(t.strip)}
+                        studio.setGroup(g)
+                    }
+                }
+                Button("Delete bus",role:.destructive){studio.setGroup(current,remove:true)}
+            }.font(.system(size: 10)).controlSize(.mini).frame(height: 23).disabled(studio.playing)
+        }.padding(4).frame(width: 108).frame(maxHeight: .infinity).background(Paint.panel)
+    }
+}
+private struct SongMasterChannel: View {
+    @ObservedObject var studio: Studio
+    let openFX: () -> Void
+    var body: some View {
+        VStack(spacing: 3) {
+            MixerChannelTitle(name: "MASTER")
+            Button("Master FX", action: openFX).buttonStyle(FXButtonStyle())
+            MixerLevelSection(studio: studio, target: 64, name: "Master",
+                value: Binding(get: { studio.session.outputLevel ?? 1 }, set: studio.setOutputLevel))
+            Text("STEREO").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary).frame(height: 24)
+            Text("OUTPUT").font(.system(size: 10)).foregroundStyle(.secondary).frame(height: 23)
+        }.padding(4).frame(width: 100).frame(maxHeight: .infinity).background(Paint.panel)
+            .overlay { Rectangle().strokeBorder(Paint.line, lineWidth: 1).allowsHitTesting(false) }
     }
 }

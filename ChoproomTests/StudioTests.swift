@@ -339,6 +339,31 @@ import CoreMIDI
         XCTAssertThrowsError(try session.validated())
     }
 
+    func testEffectOrderPersistsPerRackAndPreservesSettings() throws {
+        var rack = Rack()
+        rack.enabledEffects = [RackEffect.compression.rawValue, RackEffect.drive.rawValue, RackEffect.graphic.rawValue]
+        rack.compression = 0.7; rack.drive = 0.4
+        rack.setBypass(RackEffect.drive.rawValue, true)
+        XCTAssertEqual(rack.activeEffects, [.compression, .drive, .graphic])
+        XCTAssertEqual(rack.packedEffectOrder, 0)
+        rack.reorderActiveEffects([.graphic, .drive, .compression])
+        XCTAssertEqual(rack.activeEffects, [.graphic, .drive, .compression])
+        XCTAssertEqual(rack.compression, 0.7)
+        XCTAssertTrue(rack.isBypassed(RackEffect.drive.rawValue))
+        XCTAssertNotEqual(rack.packedEffectOrder, 0)
+        let encoded = try JSONEncoder().encode(rack)
+        let decoded = try JSONDecoder().decode(Rack.self, from: encoded)
+        XCTAssertEqual(decoded.activeEffects, rack.activeEffects)
+        XCTAssertEqual(decoded.native.effectOrder, rack.native.effectOrder)
+        XCTAssertEqual(decoded.drive, 0.4)
+        var other = Rack()
+        other.enabledEffects = rack.enabledEffects
+        XCTAssertEqual(other.activeEffects, [.compression, .drive, .graphic])
+        XCTAssertEqual(other.native.effectOrder, 0)
+        rack.reorderActiveEffects([.compression, .compression, .graphic])
+        XCTAssertEqual(rack.activeEffects, [.graphic, .drive, .compression])
+    }
+
     func testMasteringControlsAndLiveWaveformCaptures() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
