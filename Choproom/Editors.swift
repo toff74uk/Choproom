@@ -191,13 +191,19 @@ struct StepEditor: View {
         let pad = studio.session.pads[number]
         return HStack(spacing: layout.gap) {
             HStack(spacing: 0) {
-                Rectangle().fill(Paint.track(number)).frame(width: 3)
-                Button { studio.pad = number } label: {
+                HStack(spacing: 0) {
+                    Rectangle().fill(Paint.track(number)).frame(width: 3)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(studio.padTitle(number)).font(.system(size: 11, weight: .semibold)).lineLimit(1)
                         Text(padName(number)).font(.system(size: 9)).foregroundStyle(.secondary)
                     }.padding(.leading, 5).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                }.accessibilityLabel("Select track " + padName(number) + ", " + studio.padTitle(number))
+                }
+                .accessibilityHidden(true)
+                .overlay {
+                    PadTouch(label: "Preview " + padName(number) + ", " + studio.padTitle(number),
+                             press: { studio.hit(number, record: false) },
+                             release: { studio.release(number) })
+                }
                 Button { studio.mixPad(number, \.mute, !pad.mute) } label: {
                     Text("M").font(.system(size: 11, weight: .medium)).frame(width: 44, height: 44)
                         .foregroundStyle(pad.mute ? .white : .secondary)
