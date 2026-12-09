@@ -106,6 +106,30 @@ import CoreMIDI
         XCTAssertTrue(restored.rack.native.dual.highOn && restored.rack.native.dual.lowOn)
         XCTAssertEqual(restored.rack.phaser,0.4);XCTAssertEqual(restored.rack.shape,0.8)
     }
+    func testBlankTrackProjectAndNativeTimelineExport() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root,trackFirst:true);await studio.open()
+        defer{studio.suspend()}
+        XCTAssertTrue(studio.ready);XCTAssertEqual(studio.song.tracks.count,0)
+        let id=try XCTUnwrap(studio.addSongTrack(.instrument))
+        let clip=try XCTUnwrap(studio.createSongClip(track:id,length:16))
+        studio.toggleSongNote(clip:clip,key:60,tick:0,length:4)
+        studio.toggleSongNote(clip:clip,key:64,tick:8,length:4)
+        let plan=try studio.song.schedule(project:studio.session)
+        XCTAssertEqual(plan.events.count,4)
+        studio.playTrackSong()
+        try await Task.sleep(for:.milliseconds(100));studio.refreshTrackPosition()
+        XCTAssertTrue(studio.trackPlayback)
+        studio.stopTrackSong();await studio.exportTrackSong()
+        let url=try XCTUnwrap(studio.exportURL)
+        defer{try? FileManager.default.removeItem(at:url.deletingLastPathComponent())}
+        let file=try AVAudioFile(forReading:url)
+        XCTAssertEqual(file.length,plan.frames)
+        studio.flush()
+        let reopened=try JSONDecoder().decode(Session.self,from:Data(contentsOf:root.appendingPathComponent("session.json"))).validated()
+        XCTAssertEqual(reopened.trackSong?.clips.first?.notes.count,2)
+    }
     func testIndependentTrackSongAndClipEdits() throws {
         var project=Session();var song=TrackSong()
         for n in 0..<9 {

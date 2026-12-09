@@ -132,6 +132,7 @@ import SwiftUI
     }
     private let folder: URL
     private let factoryDemo:Bool
+    private let trackFirst:Bool
     private var saveWork: Task<Void, Never>?
     private var dirty = false
     private var recorder: AVAudioRecorder?
@@ -139,10 +140,11 @@ import SwiftUI
     private var interrupted: NSObjectProtocol?
     private var initialized = false
 
-    init(folder: URL? = nil,factoryDemo:Bool=false) {
-        self.factoryDemo=factoryDemo
+    init(folder: URL? = nil,factoryDemo:Bool=false,trackFirst:Bool=false) {
+        self.factoryDemo=factoryDemo;self.trackFirst=trackFirst
         let base=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("LightStudio",isDirectory:true)
-        self.folder=folder ?? (factoryDemo ? base.appendingPathComponent("DiscoCircuit",isDirectory:true):base)
+        let root=trackFirst ? base.appendingPathComponent("TrackSongs",isDirectory:true):base
+        self.folder=folder ?? (factoryDemo ? root.appendingPathComponent("DiscoCircuit",isDirectory:true):root)
         interrupted = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             let value = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             if value == AVAudioSession.InterruptionType.began.rawValue {
@@ -177,9 +179,15 @@ import SwiftUI
                 }
                 session = stored
             } else {
-                try await installDiscoDemo(bank:0,pattern:0)
-                session.tempo = 124; session.swing = 0.08
-                if factoryDemo {try await installCircuit()}
+                if trackFirst && !factoryDemo {
+                    session.trackSong=TrackSong();session.tempo=124;session.swing=0
+                    session.outputLevel=0.85
+                } else {
+                    try await installDiscoDemo(bank:0,pattern:0)
+                    session.tempo=124;session.swing=0.08
+                    if factoryDemo {try await installCircuit()}
+                    if trackFirst {convertCircuitToTracks()}
+                }
                 dirty = true
             }
             selectedSample = session.samples.first?.id
@@ -196,7 +204,8 @@ import SwiftUI
                     if let state = session.pads[n].insert {
                         sound.chain.padInserts[n] = try await HostedUnit.open(state,in:.effect)
                     }
-                    if session.pads[n].hasInstrumentStrip, let state = session.instrument {
+                    if session.pads[n].hasInstrumentStrip,
+                       let state = session.trackSong?.tracks.first(where:{$0.strip==n})?.plugin ?? session.instrument {
                         sound.chain.padInstruments[n] = try await HostedUnit.open(state,in:.instrument)
                     }
                 } catch { missing.append(padName(n) + ": " + error.localizedDescription) }
@@ -826,6 +835,7 @@ import SwiftUI
     }
     func resetFX() { session.rack = Rack(); cr_mix(sound.core, session.rack.native); changed() }
     func clock(tempo: Double? = nil, swing: Double? = nil, pattern: Int? = nil) {
+        if trackPlayback {return}
         if let tempo { session.tempo = tempo }; if let swing { session.swing = swing }
         if let pattern, !songPlaying {self.pattern=pattern}
         if songPlaying {changed();return}
@@ -877,6 +887,7 @@ import SwiftUI
         return (0..<session.laneSteps(pattern,n)).contains { lane.on($0) }
     }
     func transport() {
+        if session.trackSong != nil {if playing {stopTrackSong()} else {playTrackSong()};return}
         guard startAudio() else { return }
         if playing {
             playing=false;cr_transport(sound.core,false)
@@ -892,6 +903,7 @@ import SwiftUI
         }
     }
     func suspend() {
+        if trackPlayback {stopTrackSong()}
         midiActive=false;releaseMIDI()
         releasePerformance()
         if recording { finishMic() }
@@ -1035,6 +1047,12 @@ import SwiftUI
     }
     @discardableResult func savePluginStates() -> Bool {
         do {
+            if var song=session.trackSong {
+                for i in song.tracks.indices {
+                    if let unit=sound.chain.padInstruments[song.tracks[i].strip],song.tracks[i].plugin != nil {song.tracks[i].plugin=try unit.snapshot()}
+                }
+                session.trackSong=song;changed()
+            }
             for slot in Slot.allCases {
                 if let unit = sound.chain.unit(slot) { session.setPlugin(try unit.snapshot(),in:slot); changed() }
             }
@@ -1042,4 +1060,324 @@ import SwiftUI
             return true
         } catch { message = "Couldn’t save plug-in settings. " + error.localizedDescription; return false }
     }
+
+    // MARK: Independent track projects
+    @Published private(set) var trackPlayback=false
+    @Published private(set) var trackPlayhead=0.0
+    @Published private(set) var trackRecording:UUID?
+    private var trackSeen=false
+    private var recordOrigin=0
+    private var recordedNotes:[SongNote]=[]
+    private var previewSerial = -1
+    var song:TrackSong {session.trackSong ?? TrackSong()}
+    func changeSong(_ change:(inout TrackSong)throws->Void) {
+        guard session.trackSong != nil,!trackPlayback else{return}
+        do {
+            var draft=song;try change(&draft)
+            guard draft.valid(in:session) else{throw StudioError("This edit would create invalid clip data.")}
+            session.trackSong=draft;changed()
+        } catch{message=error.localizedDescription}
+    }
+    @discardableResult func addSongTrack(_ kind:SongTrackKind,name:String?=nil)->UUID? {
+        guard session.trackSong != nil,!trackPlayback else{return nil}
+        var draft=song
+        guard let slot=(0..<64).first(where:{n in !draft.tracks.contains{$0.strip==n}}) else{message="The 64-track render budget has been reached.";return nil}
+        let tr=SongTrack(name:name ?? kind.rawValue+" "+String(draft.tracks.count+1),kind:kind,strip:slot)
+        session.pads[slot]=kind == .instrument ? Pad(synth:SynthSettings(),synthNote:60,level:0.45,gate:true):Pad(level:0.65)
+        draft.tracks.append(tr);session.trackSong=draft
+        syncPad(slot);cr_pad_fx(sound.core,Int32(slot),Rack().native)
+        pad=slot;changed();return tr.id
+    }
+    func selectSongTrack(_ id:UUID) {
+        guard let tr=song.track(id) else{return}
+        if pad != tr.strip {releaseMIDI();pad=tr.strip}
+        if let id=session.pads[tr.strip].sample,id != selectedSample {selectSample(id)}
+    }
+    func renameSongTrack(_ id:UUID,_ name:String){
+        let clean=String(name.trimmingCharacters(in:.whitespacesAndNewlines).prefix(64))
+        guard !clean.isEmpty else{return}
+        changeSong{draft in if let i=draft.tracks.firstIndex(where:{$0.id==id}){draft.tracks[i].name=clean}}
+    }
+    func deleteSongTrack(_ id:UUID) {
+        guard !playing,let tr=song.track(id) else{return}
+        releaseMIDI();cr_release(sound.core,Int32(tr.strip))
+        do {try sound.updateRouting{
+            sound.chain.padInstruments[tr.strip]=nil;sound.chain.padInserts[tr.strip]=nil
+            session.pads[tr.strip]=Pad()
+            if var groups=session.groups {
+                for i in groups.indices{groups[i].members.remove(tr.strip)}
+                session.groups=groups
+            }
+            var draft=song;draft.clips.removeAll{$0.track==id};draft.tracks.removeAll{$0.id==id}
+            session.trackSong=draft
+            syncPad(tr.strip);cr_pad_fx(sound.core,Int32(tr.strip),Rack().native)
+        }} catch{message=error.localizedDescription}
+        changed()
+    }
+    @discardableResult func createSongClip(track id:UUID,length:Int=16,position:Int?=nil,library:Bool=false)->UUID? {
+        guard !trackPlayback,let tr=song.track(id),song.clips.count<TrackSong.maxClips else{return nil}
+        var ticks=length,notes:[SongNote]=[]
+        if tr.kind == .audio {
+            guard var note=makeSongNote(track:tr,key:0,tick:0,length:1,velocity:1) else{message="Import audio for this track first.";return nil}
+            let region=note.region!
+            ticks=max(1,Int((Double(region.end-region.start)*session.tempo*4/(60*Double(sampleRate))*pow(2,-Double(region.pitch)/12)).rounded()))
+            ticks=min(TrackSong.maxTicks,ticks);note.length=ticks
+            note.region?.stretch=true;notes=[note]
+        }
+        guard ticks>0,ticks<=TrackSong.maxTicks else{return nil}
+        var draft=song
+        let clip=SongClip(track:id,name:tr.name,position:nil,length:ticks,notes:notes)
+        draft.clips.append(clip)
+        if !library {
+            guard let at=position ?? draft.availablePosition(track:id,length:ticks,ignoring:clip.id) else{message="No free space on this track.";return nil}
+            do{try draft.move(clip.id,to:at)}catch{message=error.localizedDescription;return nil}
+        }
+        guard draft.valid(in:session) else{message="The clip exceeds the project limits.";return nil}
+        session.trackSong=draft;changed();return clip.id
+    }
+    func duplicateSongClip(_ id:UUID)->UUID? {
+        guard !playing else{return nil}
+        do {
+            var draft=song;let new=try draft.duplicate(id)
+            guard draft.valid(in:session) else{throw StudioError("Clip limit reached.")}
+            session.trackSong=draft;changed();return new
+        }catch{message=error.localizedDescription;return nil}
+    }
+    func splitSongClip(_ id:UUID,at tick:Int)->UUID? {
+        guard !playing else{return nil}
+        do{
+            var draft=song;let new=try draft.split(id,at:tick)
+            guard draft.valid(in:session) else{throw StudioError("Could not split this clip.")}
+            session.trackSong=draft;changed();return new
+        }catch{message=error.localizedDescription;return nil}
+    }
+    func placeSongClip(_ id:UUID){
+        guard let c=song.clip(id),let at=song.availablePosition(track:c.track,length:c.length,ignoring:id) else{message="No free space on the track.";return}
+        changeSong{try $0.move(id,to:at)}
+    }
+    func resizeSongClip(_ id:UUID,length:Int){
+        guard !playing,(1...TrackSong.maxTicks).contains(length) else{return}
+        changeSong{draft in
+            guard let i=draft.clips.firstIndex(where:{$0.id==id}) else{return}
+            var c=draft.clips[i]
+            c.length=length
+            c.notes=c.notes.compactMap{n in
+                guard n.tick<length else{return nil}
+                var v=n;v.length=min(n.length,length-n.tick)
+                if draft.track(c.track)?.kind == .audio {v.length=length-v.tick}
+                return v
+            }
+            if let start=c.position,!draft.canPlace(c,at:start){throw StudioError("The clip would overlap another clip.")}
+            draft.clips[i]=c
+        }
+    }
+    func assignSongSample(_ asset:UUID,to trackID:UUID){
+        guard !playing,let tr=song.track(trackID),tr.kind != .instrument,let sample=session.samples.first(where:{$0.id==asset}) else{return}
+        var p=session.pads[tr.strip];p.sample=asset;p.slice=0;p.chopRegion=ChopRegion(start:0,end:sample.frames)
+        p.sampleMode = .repitch;p.semitones=0;p.reverse=false
+        session.pads[tr.strip]=p;selectSongTrack(trackID);selectSample(asset);syncPad(tr.strip)
+        changed()
+    }
+    func importSongSample(_ url:URL,to trackID:UUID) async {
+        guard !playing,!busy,ready,let tr=song.track(trackID),tr.kind != .instrument else{return}
+        busy=true;defer{busy=false}
+        do{
+            let sample=try await addFile(url,name:url.deletingPathExtension().lastPathComponent)
+            assignSongSample(sample.id,to:trackID)
+            if tr.kind == .audio {_=createSongClip(track:trackID)}
+            changed();flush()
+        }catch{message=error.localizedDescription}
+    }
+    func setSongSynth(_ id:UUID,_ settings:SynthSettings){
+        guard let tr=song.track(id),tr.kind == .instrument,tr.plugin==nil,settings.valid else{return}
+        session.pads[tr.strip].synth=settings;syncPad(tr.strip);changed()
+    }
+    func chooseSongInstrument(_ id:UUID,_ choice:PluginChoice?) async {
+        guard ready,!playing,!busy,let tr=song.track(id),tr.kind == .instrument,
+              let i=song.tracks.firstIndex(where:{$0.id==id}) else{return}
+        busy=true;defer{busy=false}
+        do{
+            let state=choice.map{PluginState(id:$0.id,name:$0.name)}
+            var unit:HostedUnit?
+            if let state{unit=try await HostedUnit.open(state,in:.instrument)}
+            releaseMIDI()
+            try sound.updateRouting{
+                sound.chain.padInstruments[tr.strip]=unit
+                var draft=song,p=session.pads[tr.strip]
+                draft.tracks[i].plugin=state;session.trackSong=draft
+                p.instrumentNote=state == nil ? nil:60;p.isolatedInstrument=state != nil
+                p.synth=state == nil ? SynthSettings():nil;p.synthNote=state == nil ? 60:nil
+                session.pads[tr.strip]=p;syncPad(tr.strip)
+            }
+            changed();flush()
+        }catch{message=error.localizedDescription}
+    }
+    func makeSongNote(track:SongTrack,key:Int,tick:Int,length:Int,velocity:Double)->SongNote?{
+        guard (0...127).contains(key),length>0,tick>=0 else{return nil}
+        let p=session.pads[track.strip]
+        var note=SongNote(tick:tick,length:length,key:key,velocity:min(1,max(0.01,velocity)))
+        if track.kind != .instrument {
+            guard let asset=p.sample,let source=session.samples.first(where:{$0.id==asset}) else{return nil}
+            var region=ChopRegion(start:0,end:source.frames),pitch=p.semitones,reverse=p.reverse,stretch=p.playbackMode == .stretch
+            if track.kind == .chops {
+                guard (0..<source.count).contains(key) else{return nil}
+                region=source.region(key);pitch=source.chopOptions?.pitch ?? p.semitones
+                reverse=source.voice(key).reverse;stretch=source.chopOptions?.playbackMode == .stretch
+            }else if let r=p.region(in:source){region=r}
+            note.region=SongSampleRegion(asset:asset,start:region.start,end:region.end,pitch:pitch,reverse:reverse,stretch:stretch)
+        }
+        return note
+    }
+    func toggleSongNote(clip id:UUID,key:Int,tick:Int,length:Int=1,velocity:Double=0.8){
+        guard let c=song.clip(id),let tr=song.track(c.track),tr.kind != .audio,(0..<c.length).contains(tick) else{return}
+        changeSong{draft in
+            guard let i=draft.clips.firstIndex(where:{$0.id==id}) else{return}
+            if let n=draft.clips[i].notes.firstIndex(where:{$0.tick==tick && $0.key==key}){
+                draft.clips[i].notes.remove(at:n);return
+            }
+            guard let n=makeSongNote(track:tr,key:key,tick:tick,length:min(length,c.length-tick),velocity:velocity) else{throw StudioError("Choose a sample or chop first.")}
+            draft.clips[i].notes.append(n)
+        }
+    }
+    @discardableResult func auditionSongNote(track id:UUID,key:Int,velocity:Double=0.8)->Int?{
+        guard let tr=song.track(id),let note=makeSongNote(track:tr,key:key,tick:0,length:1,velocity:velocity),startAudio() else{return nil}
+        previewSerial=previewSerial <= -1000000 ? -1:previewSerial-1
+        let token=previewSerial
+        do {
+            let event=try song.nativeEvent(note:note,track:tr,project:session,token:token)
+            guard cr_track_hit(sound.core,event) else{return nil}
+            if let recording=trackRecording,let clip=song.clip(recording),clip.track==id {
+                let frame=max(0,cr_timeline_frame(sound.core))
+                let tick=Int((Double(frame)*session.tempo*4/(60*Double(sampleRate))).rounded())%clip.length
+                var captured=note;captured.tick=tick;captured.length=min(tr.kind == .instrument ? 2:1,clip.length-tick)
+                if recordedNotes.count<8192 {recordedNotes.append(captured)}
+            }
+            return token
+        }catch{message=error.localizedDescription;return nil}
+    }
+    func releaseSongNote(track id:UUID,key:Int,token:Int) {
+        guard let tr=song.track(id),tr.kind == .instrument else{return}
+        cr_track_release(sound.core,Int32(tr.strip),Int32(token),Int32(key))
+    }
+    func playTrackSong(launch:[UUID]?=nil,record clip:UUID?=nil){
+        guard session.trackSong != nil,!playing,ready,!busy else{return}
+        do{
+            let plan=try song.schedule(project:session,launch:launch)
+            for tr in song.tracks where tr.plugin != nil {
+                guard sound.chain.padInstruments[tr.strip] != nil else{throw StudioError("Restore the instrument on "+tr.name+".")}
+            }
+            releaseMIDI();sound.suspend()
+            cr_transport(sound.core,false)
+            let ok=plan.events.withUnsafeBufferPointer{cr_timeline_set(sound.core,$0.baseAddress,Int32($0.count),plan.frames,plan.loop)}
+            guard ok else{throw StudioError("The audio timeline could not be prepared.")}
+            cr_clock(sound.core,session.tempo,0,0)
+            guard cr_timeline_play(sound.core) else{throw StudioError("The timeline could not start.")}
+            trackPlayhead=0;trackSeen=false;recordedNotes=[];trackRecording=clip
+            try sound.start();trackPlayback=true;playing=true
+        }catch{
+            trackPlayback=false;playing=false;trackRecording=nil;cr_transport(sound.core,false)
+            message=error.localizedDescription
+        }
+    }
+    func refreshTrackPosition(){
+        guard trackPlayback else{return}
+        let frame=cr_timeline_frame(sound.core)
+        if frame>=0{
+            trackSeen=true
+            let ticks=Double(frame)*session.tempo*4/(60*Double(sampleRate))
+            if abs(ticks-trackPlayhead)>0.06{trackPlayhead=ticks}
+        }else if trackSeen{stopTrackSong()}
+    }
+    func stopTrackSong(){
+        guard trackPlayback else{return}
+        cr_transport(sound.core,false);trackPlayback=false;playing=false;trackSeen=false
+        if let id=trackRecording {
+            let captured=recordedNotes
+            changeSong{draft in
+                guard let i=draft.clips.firstIndex(where:{$0.id==id}) else{return}
+                for n in captured where !draft.clips[i].notes.contains(where:{$0.tick==n.tick && $0.key==n.key}){
+                    if draft.clips[i].notes.count<8192{draft.clips[i].notes.append(n)}
+                }
+            }
+        }
+        recordedNotes=[];trackRecording=nil;trackPlayhead=0
+    }
+    func exportTrackSong() async {
+        guard !busy,ready,!recording else{return}
+        do{
+            let plan=try song.schedule(project:session)
+            guard !plan.events.isEmpty else{throw StudioError("Add notes or audio to the arrangement first.")}
+            for tr in song.tracks where tr.plugin != nil {
+                guard sound.chain.padInstruments[tr.strip] != nil else{throw StudioError("Restore the instrument on "+tr.name+".")}
+            }
+            for tr in song.tracks where session.pads[tr.strip].insert != nil {
+                guard sound.chain.padInserts[tr.strip] != nil else{throw StudioError("Restore the insert on "+tr.name+".")}
+            }
+            guard savePluginStates() else{return}
+            if trackPlayback{stopTrackSong()}
+            busy=true;defer{busy=false}
+            sound.suspend();defer{_=startAudio()}
+            let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+            let url=dir.appendingPathComponent("Light Studio - Song.wav")
+            do{try await sound.bounceTimeline(project:session,plan:plan,to:url);exportURL=url}
+            catch{try? FileManager.default.removeItem(at:dir);throw error}
+        }catch{message=error.localizedDescription}
+    }
+    func makeSongBus(name:String,members:Set<Int>){
+        guard !playing,!members.isEmpty else{return}
+        let name=String(name.trimmingCharacters(in:.whitespacesAndNewlines).prefix(64))
+        guard !name.isEmpty else{return}
+        setGroup(MixerGroup(name:name,members:members))
+    }
+    private func convertCircuitToTracks(){
+        let old=session,scenes=old.arrangement ?? [0,1,2,3]
+        var draft=TrackSong()
+        var mapping:[Int:SongTrack]=[:]
+        // Each drum receives its own channel. Chops, bass and strings each share a
+        // dedicated track strip, not a bank. The source regions are pinned per hit.
+        for n in 0..<16 where old.patterns.contains(where:{$0[n].pages.contains{$0 != 0}}){
+            let tr=SongTrack(name:padTitle(n),kind:.oneShot,strip:n)
+            mapping[n]=tr;draft.tracks.append(tr)
+        }
+        for (bank,name,kind) in [(1,"Disco chops",SongTrackKind.chops),(2,"Mono bass",.instrument),(3,"Additive strings",.instrument)] {
+            let tr=SongTrack(name:name,kind:kind,strip:bank*16)
+            draft.tracks.append(tr)
+            for n in bank*16..<bank*16+16 {mapping[n]=tr}
+            if kind == .instrument {session.pads[tr.strip].semitones=0}
+        }
+        var position=0
+        for b in scenes {
+            let length=old.beats(b)*4
+            for tr in draft.tracks {
+                var notes:[SongNote]=[]
+                for n in 0..<64 where mapping[n]?.id==tr.id {
+                    let p=old.pads[n],lane=old.patterns[b][n]
+                    for tick in 0..<length {
+                        guard let step=old.sequencerStep(pattern:b,pad:n,tick:tick),lane.on(step) else{continue}
+                        let d=lane.details?[step]
+                        var note=SongNote(tick:tick,length:min(length-tick,max(1,lane.gate)),key:tr.kind == .instrument ? min(127,max(0,(p.synthNote ?? 60)+p.semitones)):tr.kind == .chops ? p.slice:0,velocity:Double(d?.velocity ?? 127)/127)
+                        if tr.kind != .instrument {
+                            guard let id=p.sample,let sample=old.samples.first(where:{$0.id==id}),let r=p.region(in:sample) else{continue}
+                            note.region=SongSampleRegion(asset:id,start:r.start,end:r.end,pitch:p.semitones,reverse:p.reverse,stretch:p.playbackMode == .stretch)
+                        }
+                        notes.append(note)
+                    }
+                }
+                if !notes.isEmpty {draft.clips.append(SongClip(track:tr.id,name:old.sceneName(b),position:position,length:length,notes:notes))}
+            }
+            position+=length
+        }
+        if var groups=old.groups {
+            for i in groups.indices {groups[i].members=Set(groups[i].members.compactMap{mapping[$0]?.strip})}
+            session.groups=groups
+        }
+        let used=Set(draft.tracks.map(\.strip))
+        for n in 0..<64 where !used.contains(n){session.pads[n]=Pad()}
+        // Keep the original demo (with bank automation) independently available.
+        // This converted song has independent clips, original stock effects and source material.
+        session.automation=[];session.patterns=Array(repeating:Array(repeating:Lane(),count:64),count:4)
+        session.arrangement=nil;session.trackSong=draft
+    }
+
 }

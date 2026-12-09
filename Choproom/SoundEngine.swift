@@ -66,7 +66,7 @@ final class SoundEngine {
         }
         if let synth=pad.synth {
             p.synth=synth.native(note:pad.synthNote ?? 60);p.gate=true
-            p.semitones=Int32(pad.semitones);p.choke=Int32(synth.mono ? 10+(number ?? 0)/16:pad.choke)
+            p.semitones=Int32(pad.semitones);p.choke=Int32(synth.mono ? (project.trackSong == nil ? 10+(number ?? 0)/16 : 128+(number ?? 0)):pad.choke)
             return p
         }
         if let note = pad.instrumentNote { p.midiNotePlusOne = Int32(max(0,min(127,note))+1); return p }
@@ -122,7 +122,21 @@ final class SoundEngine {
         cr_transport(offline, true)
         let file = try SampleIO.output(url)
         let length = Int((Double(sampleRate) * 60 * Double(scenes.reduce(0){$0+project.beats($1)}) / project.tempo).rounded())
-        let delay=project.limiter?.latencyFrames ?? 0,total=length+delay
+        try renderFile(core:offline,buffer:buffer,file:file,length:length,delay:project.limiter?.latencyFrames ?? 0,dither:fullSong && project.limiter?.reference == .cd)
+    }
+    func bounceTimeline(project:Session,plan:TrackSchedule,to url:URL) async throws {
+        chain.resetAudio();defer{chain.resetAudio()}
+        guard let offline=cr_create(),let buffer=AVAudioPCMBuffer(pcmFormat:SampleIO.format,frameCapacity:1024) else{throw StudioError("The song renderer could not start.")}
+        defer{cr_destroy(offline)}
+        cr_share_clips(offline,core);Self.configure(offline,project:project,pattern:0)
+        cr_clock(offline,project.tempo,0,0)
+        guard plan.events.withUnsafeBufferPointer({cr_timeline_set(offline,$0.baseAddress,Int32($0.count),plan.frames,false)}),
+              cr_timeline_play(offline) else{throw StudioError("Could not prepare the song renderer.")}
+        let file=try SampleIO.output(url)
+        try renderFile(core:offline,buffer:buffer,file:file,length:Int(plan.frames),delay:project.limiter?.latencyFrames ?? 0,dither:project.limiter?.reference == .cd)
+    }
+    private func renderFile(core offline:OpaquePointer,buffer:AVAudioPCMBuffer,file:AVAudioFile,length:Int,delay:Int,dither:Bool)throws {
+        let total=length+delay,renderer=chain
         var rendered=0,written=0,seed:UInt32=0x9f8312ab
         func noise()->Float {seed ^= seed<<13;seed ^= seed>>17;seed ^= seed<<5;return Float(seed)/Float(UInt32.max)}
         while rendered<total {
@@ -133,7 +147,6 @@ final class SoundEngine {
             guard status==noErr else {throw StudioError("A plug-in could not render this song (audio error "+String(status)+").")}
             let skip=min(n,max(0,delay-rendered)),count=min(n-skip,length-written)
             if count>0 {
-                let dither=fullSong && project.limiter?.reference == .cd
                 for ch in 0..<2 {
                     let samples=buffer.floatChannelData![ch]
                     for i in 0..<count {

@@ -91,7 +91,7 @@ private struct PluginBrowser: View {
         } message: { Text(studio.message ?? "") }
     }
 }
-private struct PluginEditor: View {
+struct PluginEditor: View {
     let unit: HostedUnit
     @Environment(\.dismiss) private var dismiss
     @State private var controller: UIViewController?
