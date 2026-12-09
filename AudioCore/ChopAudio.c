@@ -218,7 +218,7 @@ struct CREngine {
     int64_t timelineLength,timelineFrame;
     bool timelineLoop,timelinePlaying;
     _Atomic int64_t visibleTimeline;
-    uint8_t timelineNotes[CR_PADS][128];
+    int32_t timelineNotes[CR_PADS][128];
 
 };
 
@@ -683,7 +683,7 @@ static Voice *trigger(CREngine *e,int number,CRPad p,float velocity) {
     if (!c.data || p.end > c.frames || p.start < 0 || p.end <= p.start) return NULL;
     for (int i=0;i<VOICES;i++) {
         Voice *old=&e->voices[i];
-        if (old->active && (old->number==number || (p.choke && old->pad.choke==p.choke))) old->releasing=true;
+        if (old->active && ((old->number==number && !p.polySample) || (p.choke && old->pad.choke==p.choke))) old->releasing=true;
     }
     unsigned slot=e->nextVoice;
     for (int i=0;i<VOICES;i++) { slot=(e->nextVoice+i)%VOICES; if (!e->voices[slot].active) break; }
@@ -711,7 +711,7 @@ static Voice *trigger(CREngine *e,int number,CRPad p,float velocity) {
 static void track_event(CREngine *e,CRTrackEvent v) {
     int n=v.strip;CRPad p=e->pads[n];
     if(v.release) {
-        if(p.midiNotePlusOne>0 && e->timelineNotes[n][v.note]){
+        if(p.midiNotePlusOne>0 && e->timelineNotes[n][v.note] && e->timelineNotes[n][v.note]==v.token){
             e->timelineNotes[n][v.note]=0;emit(e,n,0x80,v.note,0);
         }
         for(int i=0;i<VOICES;i++)if(e->voices[i].active&&e->voices[i].number==n&&e->voices[i].token==v.token)e->voices[i].releasing=true;
@@ -720,11 +720,11 @@ static void track_event(CREngine *e,CRTrackEvent v) {
     if(!audible(e,n))return;
     if(p.midiNotePlusOne>0&&!p.synth.enabled) {
         if(e->timelineNotes[n][v.note])emit(e,n,0x80,v.note,0);
-        e->timelineNotes[n][v.note]=1;emit(e,n,0x90,v.note,(int)clampf(roundf(v.velocity*127),1,127));return;
+        e->timelineNotes[n][v.note]=v.token;emit(e,n,0x90,v.note,(int)clampf(roundf(v.velocity*127),1,127));return;
     }
     if(p.synth.enabled)p.synth.note=v.note;
     else if(v.clip>=0){p.clip=v.clip;p.start=v.start;p.end=v.end;p.semitones=v.semitones;p.reverse=v.reverse;
-        p.stretch=v.stretch;p.durationRatio=v.durationRatio>0?v.durationRatio:1;p.fitBeats=0;p.loop=false;}
+        p.stretch=v.stretch;p.durationRatio=v.durationRatio>0?v.durationRatio:1;p.fitBeats=0;p.loop=false;p.polySample=true;}
     Voice *voice=trigger(e,n,p,v.velocity);
     if(voice)voice->token=v.token;
 }

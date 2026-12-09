@@ -6,6 +6,16 @@ classes = {
 };
 objectVersion = 56;
 objects = {
+C1D2E3F40000000000000101 = {
+isa = PBXFileReference;
+lastKnownFileType = sourcecode.swift;
+path = TrackSong.swift;
+sourceTree = "<group>";
+};
+C1D2E3F40000000000000102 = {
+isa = PBXBuildFile;
+fileRef = C1D2E3F40000000000000101;
+};
 61B0EDB2C5E40761393A8C21 = {
 isa = PBXFileReference;
 lastKnownFileType = sourcecode.swift;
@@ -106,6 +116,7 @@ sourceTree = "<group>";
 isa = PBXGroup;
 children = (
 61B0EDB2C5E40761393A8C21,
+C1D2E3F40000000000000101,
 06459FA342D71DB275D88183,
 AE0D01234E56000000001001,
 AE0D01234E56000000001005,
@@ -417,6 +428,7 @@ isa = PBXSourcesBuildPhase;
 buildActionMask = 2147483647;
 files = (
 0DCAF71DA784AE8C4CBB316E,
+C1D2E3F40000000000000102,
 3292F147EC8419D94719CF07,
 AE0D01234E56000000001002,
 AE0D01234E56000000001006,

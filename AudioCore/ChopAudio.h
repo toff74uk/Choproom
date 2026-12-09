@@ -20,7 +20,7 @@ typedef struct {
 typedef struct {
     int32_t clip, start, end, semitones, choke, midiNotePlusOne;
     float level, pan;
-    bool reverse, gate, loop, muted, solo, isolated, stretch;
+    bool reverse, gate, loop, muted, solo, isolated, stretch, polySample;
     float durationRatio;
     int32_t fitBeats, busPlusOne;
     CRSynth synth;

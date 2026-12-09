@@ -380,6 +380,7 @@ struct BankTrack: Codable, Equatable {
     var source:TrackSource
 }
 struct Session: Codable {
+    var trackSong:TrackSong?
     // Bank-backed tracks are an intermediate step toward unrestricted native tracks.
     var tracks:[BankTrack]?
     var sceneNames:[String]?
@@ -494,6 +495,7 @@ struct Session: Codable {
                   return samples.contains { $0.id == id && (0..<16).contains(p.slice) && p.region(in: $0)?.valid(frames: $0.frames) == true }
               })
         else { throw StudioError("The saved session could not be read.") }
+        if let song=trackSong,!song.valid(in:self) {throw StudioError("Invalid independent track project.")}
         return self
     }
 }

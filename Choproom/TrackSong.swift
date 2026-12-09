@@ -1,0 +1,194 @@
+import Foundation
+
+// Musical time is sixteenth-note ticks, independent of the render strip and audio clock.
+// Tracks and clips have their own identity; strip numbers are implementation-only routing.
+enum SongTrackKind:String,Codable,CaseIterable,Identifiable {
+    case instrument="Instrument",oneShot="One shot",chops="Chops",audio="Audio"
+    var id:Self{self}
+    var icon:String {
+        switch self{case .instrument:return "pianokeys";case .oneShot:return "square.grid.3x3";case .chops:return "scissors";case .audio:return "waveform"}
+    }
+    var detail:String {
+        switch self{case .instrument:return "Light Synth or an AUv3 instrument";case .oneShot:return "A single drum or sample";case .chops:return "Slice a recording into playable sounds";case .audio:return "Loops, stems and recordings"}
+    }
+}
+struct SongTrack:Codable,Identifiable {
+    var id=UUID()
+    var name:String
+    let kind:SongTrackKind
+    let strip:Int
+    var plugin:PluginState?
+}
+struct SongSampleRegion:Codable,Equatable {
+    let asset:UUID
+    var start:Int,end:Int
+    var pitch=0
+    var reverse=false
+    var stretch=false
+}
+struct SongNote:Codable,Identifiable {
+    var id=UUID()
+    var tick:Int,length:Int,key:Int
+    var velocity:Double=0.8
+    // The audio region is pinned to the clip, not a mutable global chop index.
+    var region:SongSampleRegion?
+}
+struct SongClip:Codable,Identifiable {
+    var id=UUID()
+    var track:UUID
+    var name:String
+    var position:Int? // nil = clip shelf only
+    var length:Int
+    var notes:[SongNote]=[]
+    var end:Int?{position.map{$0+length}}
+}
+struct TrackSchedule {
+    let events:[CRTrackEvent]
+    let frames:Int64
+    let ticks:Int
+    let loop:Bool
+}
+struct TrackSong:Codable {
+    static let maxTicks=16384, maxClips=512, maxEvents=65536
+    var tracks:[SongTrack]=[]
+    var clips:[SongClip]=[]
+    var endTick:Int {clips.compactMap(\.end).max() ?? 0}
+    func track(_ id:UUID)->SongTrack?{tracks.first{$0.id==id}}
+    func clip(_ id:UUID)->SongClip?{clips.first{$0.id==id}}
+    func clips(for track:UUID)->[SongClip]{clips.filter{$0.track==track}}
+    func valid(in project:Session)->Bool {
+        guard tracks.count<=64,clips.count<=Self.maxClips,Set(tracks.map(\.id)).count==tracks.count,
+              Set(tracks.map(\.strip)).count==tracks.count,Set(clips.map(\.id)).count==clips.count,
+              (40...240).contains(project.tempo),tracks.allSatisfy({(0..<64).contains($0.strip) && !$0.name.isEmpty && $0.name.count<=64}) else{return false}
+        for track in tracks {
+            let p=project.pads[track.strip]
+            if track.kind == .instrument {
+                guard (p.synth != nil && track.plugin==nil) || (p.instrumentNote != nil && p.hasInstrumentStrip && track.plugin != nil) else{return false}
+            } else if p.synth != nil || p.instrumentNote != nil || track.plugin != nil {return false}
+            let arranged=clips(for:track.id).filter{$0.position != nil}.sorted{($0.position ?? 0)<($1.position ?? 0)}
+            for (a,b) in zip(arranged,arranged.dropFirst()) {if (a.end ?? 0)>(b.position ?? 0){return false}}
+        }
+        var totalNotes=0
+        for c in clips {
+            guard let tr=track(c.track),(1...Self.maxTicks).contains(c.length),
+                  (c.position.map{(0...Self.maxTicks-c.length).contains($0)} ?? true),
+                  c.notes.count<=8192,Set(c.notes.map(\.id)).count==c.notes.count else{return false}
+            totalNotes+=c.notes.count
+            if totalNotes>Self.maxEvents{return false}
+            if tr.kind == .audio && c.notes.count>1{return false}
+            for n in c.notes {
+                guard (0..<c.length).contains(n.tick),(1...c.length-n.tick).contains(n.length),
+                      (0...127).contains(n.key),(0.01...1).contains(n.velocity) else{return false}
+                if tr.kind == .instrument {if n.region != nil{return false}}
+                else {
+                    guard let r=n.region,let a=project.samples.first(where:{$0.id==r.asset}),
+                          ChopRegion(start:r.start,end:r.end).valid(frames:a.frames),(-24...24).contains(r.pitch) else{return false}
+                }
+            }
+        }
+        return true
+    }
+    func availablePosition(track:UUID,length:Int,after:Int=0,ignoring:UUID?=nil)->Int? {
+        guard self.track(track) != nil,length>0,length<=Self.maxTicks else{return nil}
+        var candidate=max(0,after)
+        for c in clips(for:track).filter({$0.position != nil && $0.id != ignoring}).sorted(by:{($0.position ?? 0)<($1.position ?? 0)}) {
+            guard let start=c.position,let end=c.end else{continue}
+            if candidate+length<=start{break}
+            if candidate<end{candidate=end}
+        }
+        return candidate+length<=Self.maxTicks ? candidate:nil
+    }
+    func canPlace(_ c:SongClip,at:Int)->Bool {
+        guard at>=0,at<=Self.maxTicks-c.length else{return false}
+        return !clips.contains{$0.track==c.track && $0.id != c.id && ($0.position.map{$0<at+c.length} ?? false) && ($0.end ?? 0)>at}
+    }
+    mutating func move(_ id:UUID,to position:Int?)throws {
+        guard let i=clips.firstIndex(where:{$0.id==id}) else{throw StudioError("Select a clip first.")}
+        if let position,!canPlace(clips[i],at:position){throw StudioError("Clips on the same track cannot overlap.")}
+        clips[i].position=position
+    }
+    @discardableResult mutating func duplicate(_ id:UUID,at position:Int?=nil)throws->UUID {
+        guard var c=clip(id),clips.count<Self.maxClips else{throw StudioError("Select a clip or free a clip slot.")}
+        let p=position ?? (c.position == nil ? nil:availablePosition(track:c.track,length:c.length,after:c.end ?? 0))
+        c.id=UUID();c.position=nil;c.name=String((c.name+" copy").prefix(64))
+        c.notes=c.notes.map{n in var v=n;v.id=UUID();return v}
+        if let p {guard canPlace(c,at:p) else{throw StudioError("Choose an empty part of the track.")};c.position=p}
+        else if clip(id)?.position != nil {throw StudioError("There is no room after this clip.")}
+        clips.append(c);return c.id
+    }
+    @discardableResult mutating func split(_ id:UUID,at tick:Int)throws->UUID {
+        guard let i=clips.firstIndex(where:{$0.id==id}),clips.count<Self.maxClips else{throw StudioError("Select a clip.")}
+        let c=clips[i]
+        guard let t=track(c.track),tick>0,tick<c.length else{throw StudioError("Choose a split point inside the clip.")}
+        var a=c,b=c;a.length=tick;b.id=UUID();b.length=c.length-tick;b.position=c.position.map{$0+tick}
+        a.notes=[];b.notes=[]
+        for n in c.notes {
+            if n.tick>=tick {var r=n;r.tick-=tick;b.notes.append(r);continue}
+            var l=n;l.length=min(n.length,tick-n.tick)
+            if n.tick+n.length>tick && (t.kind == .instrument || t.kind == .audio) {
+                var r=n;r.id=UUID();r.tick=0;r.length=n.tick+n.length-tick
+                if t.kind == .audio,let region=n.region {
+                    let width=region.end-region.start
+                    guard width>1 else{throw StudioError("The audio region is too short to split.")}
+                    let cut=min(width-1,max(1,Int((Double(width)*Double(l.length)/Double(n.length)).rounded())))
+                    var first=region,second=region
+                    if region.reverse {first.start=region.end-cut;second.end=first.start}
+                    else {first.end=region.start+cut;second.start=first.end}
+                    l.region=first;r.region=second
+                }
+                b.notes.append(r)
+            }
+            a.notes.append(l)
+        }
+        clips[i]=a;clips.append(b);return b.id
+    }
+    func nativeEvent(note:SongNote,track:SongTrack,project:Session,token:Int,frame:Int64=0)throws->CRTrackEvent {
+        var v=CRTrackEvent()
+        v.frame=frame;v.strip=Int32(track.strip);v.token=Int32(token);v.note=Int32(note.key);v.clip = -1
+        v.velocity=Float(note.velocity);v.durationRatio=1
+        if let r=note.region {
+            guard let index=project.samples.firstIndex(where:{$0.id==r.asset}) else{throw StudioError("An audio source is missing.")}
+            v.clip=Int32(index);v.start=Int32(r.start);v.end=Int32(r.end);v.semitones=Int32(r.pitch)
+            v.reverse=r.reverse;v.stretch=r.stretch
+            if track.kind == .audio && r.stretch {
+                let target=Double(note.length)*60*Double(sampleRate)/(4*project.tempo)
+                v.durationRatio=Float(max(0.25,min(4,target/Double(r.end-r.start))))
+            }
+        }
+        return v
+    }
+    func schedule(project:Session,launch:[UUID]?=nil)throws->TrackSchedule {
+        guard valid(in:project) else{throw StudioError("The track project contains invalid clip data.")}
+        var placements:[(SongClip,Int)]=[]
+        var length=endTick
+        if let launch {
+            let chosen=launch.compactMap{clip($0)}
+            guard !chosen.isEmpty,chosen.count==launch.count,Set(chosen.map(\.track)).count==chosen.count else{throw StudioError("Choose one clip per track to launch.")}
+            func gcd(_ a:Int,_ b:Int)->Int {var a=a,b=b;while b != 0{let r=a%b;a=b;b=r};return a}
+            length=1
+            for c in chosen {
+                length=length/gcd(length,c.length)*c.length
+                guard length<=4096 else{throw StudioError("These clip lengths create too long a combined loop.")}
+            }
+            for c in chosen {for at in stride(from:0,to:length,by:c.length){placements.append((c,at))}}
+        } else {placements=clips.compactMap{c in c.position.map{(c,$0)}}}
+        guard length>0 else{throw StudioError("Add a clip to the arrangement first.")}
+        let samplesPerTick=Double(sampleRate)*60/(project.tempo*4)
+        func frame(_ tick:Int)->Int64{Int64((Double(tick)*samplesPerTick).rounded())}
+        var events:[CRTrackEvent]=[]
+        var token=1
+        for (c,start) in placements {
+            guard let t=track(c.track) else{continue}
+            for n in c.notes {
+                let v=try nativeEvent(note:n,track:t,project:project,token:token,frame:frame(start+n.tick))
+                events.append(v)
+                var off=v;off.release=true;off.clip = -1
+                off.frame=frame(start+(t.kind == .oneShot || t.kind == .chops ? c.length:n.tick+n.length))
+                events.append(off);token+=1
+                guard events.count<=131072 else{throw StudioError("This arrangement exceeds the real-time event budget.")}
+            }
+        }
+        events.sort{a,b in a.frame != b.frame ? a.frame<b.frame:a.release != b.release ? a.release:a.token<b.token}
+        return TrackSchedule(events:events,frames:frame(length),ticks:length,loop:launch != nil)
+    }
+}

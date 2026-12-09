@@ -106,6 +106,28 @@ import CoreMIDI
         XCTAssertTrue(restored.rack.native.dual.highOn && restored.rack.native.dual.lowOn)
         XCTAssertEqual(restored.rack.phaser,0.4);XCTAssertEqual(restored.rack.shape,0.8)
     }
+    func testIndependentTrackSongAndClipEdits() throws {
+        var project=Session();var song=TrackSong()
+        for n in 0..<9 {
+            let tr=SongTrack(name:"Instrument "+String(n),kind:.instrument,strip:n)
+            song.tracks.append(tr);project.pads[n]=Pad(synth:SynthSettings(),synthNote:60,level:0.3,gate:true)
+            song.clips.append(SongClip(track:tr.id,name:"Notes",position:n*4,length:16,notes:[SongNote(tick:0,length:8,key:60+n)]))
+        }
+        let original=song.clips[0].id
+        let copy=try song.duplicate(original)
+        XCTAssertThrowsError(try song.move(copy,to:0))
+        try song.move(copy,to:32)
+        let right=try song.split(copy,at:4)
+        XCTAssertEqual(song.clip(right)?.notes.first?.length,4)
+        XCTAssertEqual(song.clip(original)?.notes.first?.length,8)
+        project.trackSong=song
+        let reopened=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(project)).validated()
+        let plan=try XCTUnwrap(reopened.trackSong).schedule(project:reopened)
+        XCTAssertEqual(reopened.trackSong?.tracks.count,9)
+        XCTAssertTrue(plan.events.contains{$0.strip==8})
+        XCTAssertTrue(plan.events.contains{$0.strip==0 && $0.frame>0})
+        XCTAssertEqual(plan.frames,Int64((Double(plan.ticks)*Double(sampleRate)*60/(4*project.tempo)).rounded()))
+    }
     func testTrackClipMoveAndArrangementRoundTrip() throws {
         var p=Session()
         p.tracks=(0..<4).map{BankTrack(name:"Track "+String($0+1),source:.chops)}
