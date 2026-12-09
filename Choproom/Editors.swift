@@ -484,7 +484,7 @@ struct PadSettings: View {
             Section(studio.padTitle(studio.pad)) {
                 ValueSlider(label:"Level",readout:"\(Int(p.level*100))%",value:bind(\.level),range:0...1)
                 if p.instrumentNote == nil { ValueSlider(label:"Pan",readout:p.pan == 0 ? "Centre" : String(format:"%+.0f",p.pan*100),value:bind(\.pan),range: -1...1) }
-                if p.instrumentNote == nil {
+                if p.instrumentNote == nil && p.synth == nil {
                     Picker("Sample playback",selection:Binding(get:{p.playbackMode},set:{studio.editPad(\.sampleMode,$0)})) {
                         Text("Stretch").tag(SampleMode.stretch)
                         Text("Repitch").tag(SampleMode.repitch)
@@ -505,7 +505,7 @@ struct PadSettings: View {
                     studio.editPad(\.semitones,newPitch)
                 }),in: -24...24)
                 Toggle("Mute",isOn:bind(\.mute))
-                if p.instrumentNote == nil {
+                if p.instrumentNote == nil && p.synth == nil {
                 Toggle("Reverse",isOn:bind(\.reverse)); Picker("Trigger", selection: Binding(get: { p.chopLoop == true ? ChopPlay.loop : p.gate ? .noteOn : .oneShot }, set: { mode in
                     studio.editPad(\.gate, mode != .oneShot)
                     studio.editPad(\.chopLoop, mode == .loop)

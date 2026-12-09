@@ -441,7 +441,11 @@ private struct ClipWorkspace:View {
             }
             HStack(spacing:8){
                 Button("Pads",systemImage:"square.grid.2x2"){edit(.pads)}
-                Button(studio.session.track(selectedBank).source == .synth ? "Instrument":"Edit sample",systemImage:"waveform"){edit(studio.session.track(selectedBank).source == .synth ? .synth:.chop)}
+                Button(studio.session.track(selectedBank).source == .synth ? "Instrument":"Edit sample",systemImage:"waveform"){
+                    studio.selectBank(selectedBank)
+                    if studio.session.track(selectedBank).source == .synth {edit(.synth)}
+                    else {studio.selectTrackSample(selectedBank);edit(.chop)}
+                }
                 Button("Sequence",systemImage:"square.grid.3x3"){edit(.steps)}
                 Spacer()
                 Menu("Copy / move") {
@@ -459,6 +463,7 @@ private struct ClipWorkspace:View {
                 }
             }.font(.caption).buttonStyle(.bordered)
         }.padding(4)
+        .onAppear { selectedBank=studio.bank;selectedScene=studio.pattern }
         .sheet(isPresented:$trackBuilder){
             NavigationStack {
                 Form {

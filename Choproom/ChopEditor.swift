@@ -279,6 +279,7 @@ private struct ChopDesk: View {
 
     private var padGrid: some View {
         VStack(spacing: 4) {
+            DeskCaption("Track pads · " + bankLetters[studio.bank])
             ForEach((0..<4).reversed(), id: \.self) { row in
                 HStack(spacing: 4) {
                     ForEach(0..<4, id: \.self) { col in
@@ -290,23 +291,25 @@ private struct ChopDesk: View {
     }
 
     private func pad(_ index: Int) -> some View {
-        let filled = index < source.count
-        let name = padName(studio.bank*16+index)
-        let duration = filled ? "\(Int((Double(source.cuts[index+1]-source.cuts[index])*1000/Double(sampleRate)).rounded())) ms" : "Empty"
+        let n = studio.bank*16+index
+        let assigned = studio.session.pads[n]
+        let filled = assigned.hasSound
         return VStack(alignment: .leading, spacing: 2) {
-            Text(name).bold()
-            Text(duration).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.65)
+            Text(padName(n)).bold()
+            Text(studio.padTitle(n)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.65)
         }.font(.caption2.monospacedDigit()).padding(.leading, 6)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .background(filled ? Paint.raised : Paint.panel, in: RoundedRectangle(cornerRadius: 4))
-            .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(index == part ? Paint.accent : Paint.line, lineWidth: index == part ? 2 : 1) }
+            .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(studio.pad == n ? Color.white : Paint.line, lineWidth: studio.pad == n ? 2 : 1) }
             .overlay {
                 if filled {
-                    PadTouch(label: "Preview " + name + ", " + duration, press: {
-                        studio.slice = index; preview(index)
-                    }, release: {
-                        if previewPad == index && source.voice(index).play != .oneShot { studio.stopChopPreview() }
-                    })
+                    PadTouch(label: padName(n) + ", " + studio.padTitle(n), press: {
+                        studio.stopChopPreview()
+                        if assigned.sample == source.id {
+                            studio.slice = min(max(0, assigned.slice), source.count-1)
+                        }
+                        studio.hit(n)
+                    }, release: { studio.release(n) })
                 }
             }
     }

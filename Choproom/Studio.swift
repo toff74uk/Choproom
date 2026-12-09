@@ -425,6 +425,16 @@ import SwiftUI
         catch { message = "Couldn't save this session. " + error.localizedDescription }
     }
     func selectBank(_ b: Int) { pad = b * 16 + pad % 16 }
+    func selectTrackSample(_ bank: Int) {
+        guard (0..<4).contains(bank) else { return }
+        selectBank(bank)
+        let range = bank*16..<bank*16+16
+        let n = session.pads[pad].sample != nil ? pad : range.first(where: { session.pads[$0].sample != nil })
+        if let n, let id = session.pads[n].sample, let source = session.samples.first(where: { $0.id == id }) {
+            selectSample(id)
+            slice = min(max(0, session.pads[n].slice), source.count-1)
+        }
+    }
     func padTitle(_ n: Int) -> String {
         let p = session.pads[n]
         if let name=p.customName?.trimmingCharacters(in:.whitespacesAndNewlines),!name.isEmpty {return name}
