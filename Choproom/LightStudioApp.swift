@@ -4,8 +4,9 @@ import SwiftUI
     @AppStorage("trackProjectCatalog") private var catalogData=Data()
     private var custom:[TrackProjectEntry]{(try? JSONDecoder().decode([TrackProjectEntry].self,from:catalogData)) ?? []}
     private var projects:[TrackProjectEntry]{
-        [TrackProjectEntry(id:"main",name:"My song"),TrackProjectEntry(id:"demo",name:"Disco Circuit")]+custom+
-        [TrackProjectEntry(id:"legacy",name:"Previous workspace"),TrackProjectEntry(id:"legacy-demo",name:"Original demo")]
+        let builtIn = [TrackProjectEntry(id:"main",name:"My song"), TrackProjectEntry(id:"demo",name:"Disco Circuit")]
+        let legacy = [TrackProjectEntry(id:"legacy",name:"Previous workspace"), TrackProjectEntry(id:"legacy-demo",name:"Original demo")]
+        return builtIn + custom + legacy
     }
     var body:some Scene{
         WindowGroup{
