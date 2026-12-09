@@ -65,6 +65,21 @@ import SwiftUI
         guard !playing,scenes.count<=128,scenes.allSatisfy({(0..<4).contains($0)}) else {return}
         session.arrangement=scenes;changed()
     }
+    func configureSynth(bank:Int,settings:SynthSettings = SynthSettings(),root:Int=48) {
+        guard !playing,(0..<4).contains(bank),settings.valid else{return}
+        let range=bank*16..<bank*16+16
+        guard range.allSatisfy({n in
+            let p=session.pads[n];return p.synth != nil || (!p.hasSound && p.insert==nil)
+        }) else{message="Choose an empty bank for Light Synth.";return}
+        for n in range {
+            let fresh=session.pads[n].synth==nil
+            session.pads[n].synth=settings
+            if fresh {session.pads[n].synthNote=min(127,max(0,root+n%16));session.pads[n].level=0.4;session.pads[n].gate=true}
+            syncPad(n)
+        }
+        nameTrack(bank,name:session.track(bank).source == .synth ? session.track(bank).name:"Light Synth",source:.synth)
+        changed()
+    }
     func nameTrack(_ bank:Int,name:String,source:TrackSource) {
         guard (0..<4).contains(bank),!playing else {return}
         if session.tracks==nil {session.tracks=(0..<4).map{session.track($0)}}
@@ -236,7 +251,7 @@ import SwiftUI
         guard let bank = (0..<4).first(where: { b in
             (b*16..<b*16+16).allSatisfy { n in
                 let p = session.pads[n]
-                return p.sample == nil && p.instrumentNote == nil && p.insert == nil && p.fx == nil &&
+                return !p.hasSound && p.insert == nil && p.fx == nil &&
                     session.patterns.allSatisfy { $0[n].pages.allSatisfy { $0 == 0 } }
             }
         }), let b = session.patterns.indices.first(where: { b in
@@ -297,6 +312,7 @@ import SwiftUI
     func padTitle(_ n: Int) -> String {
         let p = session.pads[n]
         if let name=p.customName?.trimmingCharacters(in:.whitespacesAndNewlines),!name.isEmpty {return name}
+        if let note = p.synthNote,p.synth != nil {return Self.noteName(note+p.semitones)}
         if let note = p.instrumentNote { return Self.noteName(note + p.semitones) }
         guard let s = session.samples.first(where: { $0.id == p.sample }) else { return "Empty" }
         if let fixed = p.chopRegion, !s.cuts.indices.contains(p.slice+1) || fixed != s.region(p.slice) {
@@ -315,7 +331,7 @@ import SwiftUI
     func hit(_ n: Int, velocity: Float = 1, record:Bool=true) {
         pad = n
         if session.pads[n].instrumentNote != nil && sound.chain.instrument == nil { message = "Load an instrument in Plug-ins to play this pad."; return }
-        guard (session.pads[n].sample != nil || session.pads[n].instrumentNote != nil), startAudio() else { return }
+        guard session.pads[n].hasSound, startAudio() else { return }
         cr_hit(sound.core, Int32(n), velocity)
         if playing && overdub && record {
             let tick=Int(cr_nearest_step(sound.core)) % session.laneTicks(pattern,n)
@@ -404,6 +420,7 @@ import SwiftUI
         for (n, part) in targets {
             let voice = s.voice(part)
             session.pads[n].instrumentNote = nil
+            session.pads[n].synth=nil;session.pads[n].synthNote=nil
             session.pads[n].sample = s.id; session.pads[n].slice = part
             session.pads[n].chopRegion = s.region(part)
             if let pitch=s.chopOptions?.pitch {session.pads[n].semitones=pitch}
@@ -504,7 +521,7 @@ import SwiftUI
             }
         }
         let empty=(0..<4).first { bank in (bank*16..<bank*16+16).allSatisfy {n in
-            let p=session.pads[n];return p.sample==nil && p.instrumentNote==nil && p.fx==nil && p.insert==nil &&
+            let p=session.pads[n];return !p.hasSound && p.fx==nil && p.insert==nil &&
                 session.patterns.allSatisfy {$0[n].pages.allSatisfy {$0==0}} && session.group(n)==nil
         }}
         guard let bank=existing ?? empty else {message="The starter groove needs a free pad bank for its sounds.";return}
@@ -813,7 +830,7 @@ import SwiftUI
         let hasKeys=session.pads.indices.contains{hasSongHits($0) && session.pads[$0].instrumentNote != nil && session.audible($0)}
         if hasKeys && sound.chain.instrument == nil { message = "Load an instrument or mute its pad lanes before bouncing this pattern."; return }
         guard savePluginStates() else { return }
-        guard session.pads.indices.contains(where: { hasSongHits($0) && (session.pads[$0].sample != nil || session.pads[$0].instrumentNote != nil) && session.audible($0) }) else {
+        guard session.pads.indices.contains(where: { hasSongHits($0) && session.pads[$0].hasSound && session.audible($0) }) else {
             message = "Add a hit to this pattern before bouncing it."; return
         }
         busy = true; defer { busy = false }
@@ -855,6 +872,7 @@ import SwiftUI
             let n = bank*16+i
             session.pads[n].isolatedInstrument = units[n] != nil
             session.pads[n].instrumentNote = 60+i
+            session.pads[n].synth=nil;session.pads[n].synthNote=nil
             session.pads[n].sample = nil
             session.pads[n].chopRegion = nil; session.pads[n].chopLoop = nil
             session.pads[n].semitones = 0
@@ -883,7 +901,7 @@ import SwiftUI
             session.setPlugin(state,in:slot)
             if slot == .instrument, unit != nil, !session.pads.contains(where: { $0.instrumentNote != nil }) {
                 if let empty = (0..<4).reversed().first(where: { b in
-                    session.pads[(b*16)..<(b*16+16)].allSatisfy { $0.sample == nil }
+                    session.pads[(b*16)..<(b*16+16)].allSatisfy { !$0.hasSound }
                 }) { await mapKeys(to:empty) }
             }
             changed(); flush()

@@ -364,7 +364,7 @@ private struct ChopDesk: View {
         let first = all ? studio.bank*16 : studio.pad
         sendBank = all; sendTarget = first; sendPart = part
         let count = all ? source.count : 1
-        if studio.session.pads[first..<first+count].contains(where: { $0.sample != nil || $0.instrumentNote != nil }) {
+        if studio.session.pads[first..<first+count].contains(where: { $0.hasSound }) {
             confirmSend = true
         } else { send(all: all, target: first, part: part) }
     }

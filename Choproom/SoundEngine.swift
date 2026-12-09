@@ -64,6 +64,11 @@ final class SoundEngine {
             p.muted = p.muted || group.mute; p.solo = p.solo || group.solo
             p.busPlusOne=Int32((project.groups?.firstIndex(where:{$0.id==group.id}) ?? -1)+1)
         }
+        if let synth=pad.synth {
+            p.synth=synth.native(note:pad.synthNote ?? 60);p.gate=true
+            p.semitones=Int32(pad.semitones);p.choke=Int32(synth.mono ? 10+(number ?? 0)/16:pad.choke)
+            return p
+        }
         if let note = pad.instrumentNote { p.midiNotePlusOne = Int32(max(0,min(127,note))+1); return p }
         guard let i = project.samples.firstIndex(where: { $0.id == pad.sample }),
               let region = pad.region(in: project.samples[i]) else { return p }

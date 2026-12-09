@@ -190,7 +190,11 @@ extension Studio {
             }
             guard !key.cc,v>0 else {continue}
             endNote(key)
-            if session.keyboardMode == .instrument {
+            if session.pads[pad].synth != nil {
+                if startAudio(),cr_keyboard(sound.core,Int32(pad),Int32(key.channel),Int32(key.number),Int32(v)) {
+                    midiNotes[key] = .instrument(pad,key.channel,key.number)
+                }
+            } else if session.keyboardMode == .instrument {
                 guard sound.chain.instrument != nil,let n=session.pads[pad].instrumentNote != nil ? pad : session.pads.firstIndex(where:{$0.instrumentNote != nil}),startAudio() else {continue}
                 if cr_keyboard(sound.core,Int32(n),Int32(key.channel),Int32(key.number),Int32(v)) {
                     midiNotes[key] = .instrument(n,key.channel,key.number)

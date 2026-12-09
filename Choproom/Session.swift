@@ -41,7 +41,37 @@ struct Sample: Codable, Identifiable {
 
 enum SampleMode: String, Codable { case stretch, repitch }
 
+enum SynthMode:Int,Codable,CaseIterable {
+    case analogue,additive,fm,wavetable
+    var title:String {["Virtual analogue","Additive","FM","Wavetable morph"][rawValue]}
+}
+struct SynthSettings:Codable,Equatable {
+    var mode=SynthMode.analogue
+    var morph=0.25,ratio=2.0,index=1.8
+    var attack=4.0,decay=180.0,sustain=0.5,release=100.0
+    var cutoff=3500.0,resonance=0.15
+    var harmonics:[Double]=[1,0.4,0.25,0.12,0.08,0.05,0.03,0.01]
+    var mono=false
+    var valid:Bool {(0...1).contains(morph) && (0.25...16).contains(ratio) && (0...12).contains(index) &&
+        (0.5...5000).contains(attack) && (1...5000).contains(decay) && (0...1).contains(sustain) &&
+        (1...5000).contains(release) && (20...18000).contains(cutoff) && (0...1).contains(resonance) &&
+        harmonics.count==8 && harmonics.allSatisfy{(-1...1).contains($0)}}
+    func native(note:Int)->CRSynth {
+        var s=CRSynth();s.enabled=true;s.note=Int32(note);s.mode=Int32(mode.rawValue)
+        s.morph=Float(morph);s.ratio=Float(ratio);s.index=Float(index)
+        s.attack=Float(attack);s.decay=Float(decay);s.sustain=Float(sustain);s.release=Float(release)
+        s.cutoff=Float(cutoff);s.resonance=Float(resonance)
+        withUnsafeMutableBytes(of:&s.harmonics){bytes in
+            let v=bytes.bindMemory(to:Float.self)
+            for i in 0..<min(8,harmonics.count){v[i]=Float(harmonics[i])}
+        }
+        return s
+    }
+}
 struct Pad: Codable {
+    var synth:SynthSettings?
+    var synthNote:Int?
+    var hasSound:Bool { sample != nil || instrumentNote != nil || synth != nil }
     var customName:String?
     var instrumentNote: Int?
     var sample: UUID?
@@ -320,7 +350,7 @@ struct Lane: Codable {
 }
 
 enum TrackSource: String, Codable, CaseIterable {
-    case drums="Drums", chops="Chops", sampler="Sampler", audio="Audio clips"
+    case drums="Drums", chops="Chops", sampler="Sampler", audio="Audio clips", synth="Light Synth"
 }
 struct BankTrack: Codable, Equatable {
     var name:String
@@ -436,6 +466,7 @@ struct Session: Codable {
                       [1,2,4].contains($0.gridBeats) && $0.voices.count == s.count && (-24...24).contains($0.pitch ?? 0) } ?? true) &&
                   zip(s.cuts, s.cuts.dropFirst()).allSatisfy { $0.0 < $0.1 }
               }), pads.allSatisfy({ p in
+                  if let synth=p.synth {return synth.valid && (0...127).contains(p.synthNote ?? -1) && p.instrumentNote==nil && p.sample==nil}
                   guard let id = p.sample else { return true }
                   return samples.contains { $0.id == id && (0..<16).contains(p.slice) && p.region(in: $0)?.valid(frames: $0.frames) == true }
               })

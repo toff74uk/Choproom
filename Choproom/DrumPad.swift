@@ -91,10 +91,10 @@ struct PadInspector: View {
                             Button(action: edit) { Image(systemName: "slider.horizontal.3") }.accessibilityLabel("Edit selected pad")
                         }.font(.subheadline)
                         if let sample = studio.session.samples.first(where: { $0.id == pad.sample }) {
-                            TrackWave(studio: studio, s: sample, slice: pad.slice, region: pad.chopRegion, tint: Paint.pad(studio.pad))
+                            TrackWave(studio: studio, s: sample, slice: pad.slice, region: pad.chopRegion, tint: Paint.wave)
                                 .frame(height: size.size.height < 350 ? 22 : 38)
                         } else {
-                            DeskCaption(pad.instrumentNote == nil ? "Empty pad" : "AUv3 instrument")
+                            DeskCaption(pad.synth != nil ? "Light Synth":pad.instrumentNote == nil ? "Empty pad" : "AUv3 instrument")
                         }
                     }.deskPanel()
                     if hasStrip {

@@ -11,7 +11,8 @@ typedef struct {
     CRPad pad; double cursor, rate; float left, right, envelope;
     int number, age; bool active, releasing;
     int outputFrames, hop, phase;
-    double pitch, grain, previousGrain;
+    double pitch, grain, previousGrain,oscPhase,modPhase,frequency;
+    float attackFrames,decayFrames,sustain,releaseCoeff,svfA,svfG,ic1,ic2,oscNorm;
 } Voice;
 typedef enum { LIMITER, RESET_METER, GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, DETAILS, PATTERN_LENGTH, OUTPUT_LEVEL, MIX, CLOCK, ARRANGE, TRANSPORT, KEYBOARD, HIT, RELEASE, AUDITION, STOP_AUDITION } Kind;
 typedef struct {
@@ -170,6 +171,7 @@ typedef struct {
 #include "MasterLimiter.inc"
 struct CREngine {
     MasterLimiter limiter;
+    float sine[2049];
     EffectScope scope;
     atomic_bool monitorPeaks;
     bool collectingPeaks;
@@ -264,6 +266,7 @@ CREngine *cr_create(void) {
     atomic_init(&e->monitorPeaks, false);
     for (int i=0; i<129; i++) atomic_init(&e->publishedPeaks[i], 0);
     scope_init(&e->scope);limiter_init(&e->limiter);
+    for(int i=0;i<=2048;i++)e->sine[i]=sinf((float)(6.283185307179586*i/2048));
     e->outputLevel=1;
     e->bpm = 100;
     apply_mix(&e->master, (CRMix){.cutoff = 18000});
@@ -532,6 +535,41 @@ static void note_off(CREngine *e,int pad) {
 static bool audible(const CREngine *e,int n) {
     return !e->pads[n].muted && (!e->solos || e->pads[n].solo);
 }
+static inline float osc_sine(const CREngine *e,double phase) {
+    phase-=floor(phase);double at=phase*2048;int i=(int)at;
+    return e->sine[i]+(e->sine[i+1]-e->sine[i])*(float)(at-i);
+}
+static float synth_sample(CREngine *e,Voice *v) {
+    CRSynth s=v->pad.synth;double f=v->frequency;float x=0;
+    if(s.mode==2) {
+        double ratio=clampf(s.ratio,.25f,16);
+        double index=fmin(clampf(s.index,0,12),fmax(0,(.44*CR_RATE/f-1)/ratio-1));
+        x=osc_sine(e,v->oscPhase+index*osc_sine(e,v->modPhase)/6.283185307179586);
+        v->modPhase+=f*ratio/CR_RATE;v->modPhase-=floor(v->modPhase);
+    } else {
+        int maxH=(int)fmin(s.mode==1?8:16,floor(.45*CR_RATE/f));
+        float morph=clampf(s.morph,0,1);
+        for(int n=1;n<=maxH;n++) {
+            float w,saw=(n%2?1.f:-1.f)/n,pulse=n%2?1.f/n:0;
+            if(s.mode==1)w=clampf(s.harmonics[n-1],-1,1);
+            else if(s.mode==3) {
+                float tri=n%2?(n%4==1?1.f:-1.f)/(n*n):0;
+                w=morph<.5f?tri+(saw-tri)*2*morph:saw+(pulse-saw)*(2*morph-1);
+            } else w=saw+(pulse-saw)*morph;
+            x+=w*osc_sine(e,v->oscPhase*n);
+        }
+        x*=v->oscNorm;
+    }
+    v->oscPhase+=f/CR_RATE;v->oscPhase-=floor(v->oscPhase);
+    float v3=x-v->ic2,v1=v->svfA*(v->ic1+v->svfG*v3),v2=v->ic2+v->svfG*v1;
+    v->ic1=2*v1-v->ic1;v->ic2=2*v2-v->ic2;
+    if(v->releasing)v->envelope*=v->releaseCoeff;
+    else if(v->age<v->attackFrames)v->envelope=fminf(1,(v->age+1)/v->attackFrames);
+    else v->envelope=v->sustain+(1-v->sustain)*fmaxf(0,1-(v->age-v->attackFrames)/v->decayFrames);
+    v->age++;
+    if(v->releasing && v->envelope<.0001f)v->active=false;
+    return v2*v->envelope;
+}
 static void trigger(CREngine *e,int number,CRPad p,float velocity) {
     if (p.muted || (number>=0 && !audible(e,number))) return;
     if (number>=0 && p.midiNotePlusOne>0 && p.midiNotePlusOne<=128) {
@@ -540,6 +578,32 @@ static void trigger(CREngine *e,int number,CRPad p,float velocity) {
         int key=(int)clampf(p.midiNotePlusOne+p.semitones,1,128);
         e->held[number]=key;
         emit(e,number,0x90,key-1,(int)clampf(roundf(velocity*(p.isolated?1.f:p.level)*127),1,127));
+        return;
+    }
+    if(p.synth.enabled && number>=0) {
+        for(int i=0;i<VOICES;i++) {
+            Voice *old=&e->voices[i];
+            if(old->active && ((old->number==number && (!old->pad.synth.enabled || old->pad.synth.note==p.synth.note)) ||
+                (p.choke && old->pad.choke==p.choke))) {
+                old->releasing=true;
+                if(old->pad.synth.enabled && p.choke)old->releaseCoeff=.96f;
+            }
+        }
+        unsigned slot=e->nextVoice;
+        for(int i=0;i<VOICES;i++){slot=(e->nextVoice+i)%VOICES;if(!e->voices[slot].active)break;}
+        e->nextVoice=(slot+1)%VOICES;
+        Voice *v=&e->voices[slot];
+        *v=(Voice){.pad=p,.number=number,.active=true,.left=clampf(velocity,0,1),.right=clampf(velocity,0,1)};
+        v->frequency=440*pow(2,(clampf(p.synth.note+p.semitones,0,127)-69)/12.);
+        v->attackFrames=fmaxf(1,clampf(p.synth.attack,.5f,5000)*CR_RATE/1000);
+        v->decayFrames=fmaxf(1,clampf(p.synth.decay,1,5000)*CR_RATE/1000);
+        v->sustain=clampf(p.synth.sustain,0,1);
+        v->releaseCoeff=expf(-6.907755f/(clampf(p.synth.release,1,5000)*CR_RATE/1000));
+        v->svfG=tanf(3.14159265f*clampf(p.synth.cutoff,20,18000)/CR_RATE);
+        float k=2-1.8f*clampf(p.synth.resonance,0,1);
+        v->svfA=1/(1+v->svfG*(v->svfG+k));
+        float norm=0;for(int i=0;i<8;i++)norm+=fabsf(clampf(p.synth.harmonics[i],-1,1));
+        v->oscNorm=p.synth.mode==1?1/fmaxf(1,norm):.55f;
         return;
     }
     if (p.clip < 0 || p.clip >= CR_CLIPS) return;
@@ -625,7 +689,7 @@ static void sequence_hit(CREngine *e,int pad) {
     trigger(e,pad,e->pads[pad],e->velocity[pad]);
     e->sequenced[pad]=e->held[pad]!=0;
     int gate=e->duration[e->pattern][pad];
-    e->remainingGate[pad]=gate ? gate : ((e->sequenced[pad] || e->pads[pad].loop) ? 1 : 0);
+    e->remainingGate[pad]=gate ? gate : ((e->sequenced[pad] || e->pads[pad].loop || e->pads[pad].synth.enabled) ? 1 : 0);
 }
 static bool play_chance(CREngine *e,unsigned encoded) {
     if(!encoded || encoded>=101) return true;
@@ -778,6 +842,14 @@ static void consume(CREngine *e) {
                 break;
             case KEYBOARD: {
                 CRPad p=e->pads[c.index];
+                if(p.synth.enabled) {
+                    if(c.b>0){p.synth.note=(int)c.a;trigger(e,c.index,p,(float)c.b/127);}
+                    else for(int i=0;i<VOICES;i++) {
+                        Voice *v=&e->voices[i];
+                        if(v->active && v->number==c.index && v->pad.synth.enabled && v->pad.synth.note==(int)c.a)v->releasing=true;
+                    }
+                    break;
+                }
                 if (!c.b || (audible(e,c.index) && (p.isolated || p.level>0)))
                     emit(e,c.index,(c.b ? 0x90 : 0x80)|c.bank,(int)c.a,c.b ? (int)clampf(roundf(c.b*(p.isolated?1:p.level)),1,127):0);
                 break;
@@ -914,6 +986,14 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
         float pair[2]={0,0};
         for (int i=0;i<VOICES;i++) {
             Voice *v=&e->voices[i]; if (!v->active) continue;
+            if(v->pad.synth.enabled) {
+                float x=synth_sample(e,v);
+                if(v->number>=0) {
+                    e->bus[v->number][0][f]+=x*v->left;e->bus[v->number][1][f]+=x*v->right;
+                    e->active|=UINT64_C(1)<<v->number;
+                }
+                continue;
+            }
             const float *src=e->clips[v->pad.clip].data;
             double position=v->cursor, previous=position;
             float blend=1;

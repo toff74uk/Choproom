@@ -331,7 +331,25 @@ static void creative_effect_tests(void) {
     effect_signal(m,signal,8192,a,b);assert(memcmp(a,signal,sizeof(a))==0);
     puts("Dual-filter response and six model stability, phaser and drawable volume curve passed.");
 }
+static void synth_tests(void) {
+    CREngine *e=cr_create();assert(e);
+    CRPad p={.clip=-1,.level=.4f,.gate=true,.synth={.enabled=true,.note=48,.mode=1,.attack=1,.decay=50,.sustain=.7f,.release=30,.cutoff=6000,.harmonics={1,.3f,.1f}}};
+    for(int mode=0;mode<4;mode++){
+        p.synth.mode=mode;p.synth.ratio=2;p.synth.index=1.8f;p.synth.morph=.4f;
+        assert(cr_pad(e,0,p));assert(cr_hit(e,0,1));cr_render(e,left,right,4096);
+        assert(energy(left,500,4096)>1);
+        assert(cr_release(e,0));cr_render(e,left,right,8192);
+        assert(energy(left,7000,8192)<1e-5);
+    }
+    p.synth.mode=1;assert(cr_pad(e,0,p));
+    assert(cr_keyboard(e,0,0,60,100));assert(cr_keyboard(e,0,0,64,100));cr_render(e,left,right,4096);
+    assert(energy(left,1000,4096)>1);
+    assert(cr_keyboard(e,0,0,60,0));assert(cr_keyboard(e,0,0,64,0));cr_render(e,left,right,8192);
+    assert(energy(left,7000,8192)<1e-5);
+    cr_destroy(e);puts("Native analogue, additive, FM and wavetable morph voices, polyphonic MIDI and release passed.");
+}
 int main(void) {
+    synth_tests();
     creative_effect_tests();
     arrangement_tests();
     bypass_tests();

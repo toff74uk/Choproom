@@ -12,11 +12,18 @@ static inline uint32_t cr_packet_word(const MIDIEventPacket *packet, unsigned i)
 enum { CR_RATE = 44100, CR_PADS = 64, CR_CLIPS = 32, CR_PATTERNS = 4, CR_BLOCK = 1024 };
 typedef struct CREngine CREngine;
 typedef struct {
+    bool enabled;
+    int32_t note,mode;
+    float morph,ratio,index,attack,decay,sustain,release,cutoff,resonance;
+    float harmonics[8];
+} CRSynth;
+typedef struct {
     int32_t clip, start, end, semitones, choke, midiNotePlusOne;
     float level, pan;
     bool reverse, gate, loop, muted, solo, isolated, stretch;
     float durationRatio;
     int32_t fitBeats, busPlusOne;
+    CRSynth synth;
 } CRPad;
 typedef struct {
     bool enabled;

@@ -63,6 +63,15 @@ import CoreMIDI
         XCTAssertEqual(map.count, 4)
     }
 
+    func testNativeSynthRecall() throws {
+        var p=Session()
+        var synth=SynthSettings();synth.mode = .fm;synth.mono=true
+        p.pads[32]=Pad(synth:synth,synthNote:29,level:0.4,gate:true)
+        let copy=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(p)).validated()
+        let native=SoundEngine.native(copy.pads[32],in:copy,number:32)
+        XCTAssertTrue(native.synth.enabled);XCTAssertEqual(native.synth.note,29)
+        XCTAssertEqual(native.synth.mode,2);XCTAssertEqual(native.choke,12)
+    }
     func testCreativeEffectsRestore() throws {
         var p=Session()
         p.rack.dualFilter=DualFilterSettings(highOn:true,lowOn:true,highHz:180,lowHz:6000,model:.ms20Early)
