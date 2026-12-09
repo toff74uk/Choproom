@@ -6,24 +6,28 @@ enum Paint {
     static let panel = Color(white: 0.145)
     static let raised = Color(white: 0.19)
     static let line = Color.white.opacity(0.12)
-    static let accent = Color(red: 0.15, green: 0.60, blue: 0.74)
-    static let coral = Color(red: 1, green: 0.39, blue: 0.26)
-    static let mint = Color(red: 0.27, green: 0.85, blue: 0.63)
-    static let gold = Color(red: 1, green: 0.78, blue: 0.25)
-    static let lilac = Color(red: 0.66, green: 0.55, blue: 0.98)
-    static let cyan = Color(red: 0.27, green: 0.81, blue: 0.89)
-    static let pink = Color(red: 0.94, green: 0.48, blue: 0.71)
-    static let banks = [accent, accent, accent, accent]
-    static func pad(_ index: Int) -> Color { accent }
-    static func track(_ index: Int) -> Color {
-        [accent, Color(red: 0.45, green: 0.65, blue: 0.67),
-         Color(red: 0.48, green: 0.55, blue: 0.69), Color(red: 0.56, green: 0.65, blue: 0.58)][index % 4]
+    static let accent = Color(white:0.48)
+    static let coral = Color(white:0.78)
+    static let mint = Color(white:0.82)
+    static let gold = Color(white:0.85)
+    static let lilac = Color(white:0.68)
+    static let cyan = Color(white:0.75)
+    static let pink = Color(white:0.65)
+    static let wave = Color(red:0.27,green:0.81,blue:0.89)
+    static let banks = [accent,accent,accent,accent]
+    static func pad(_ index:Int)->Color {Color(white:0.55)}
+    static func track(_ index:Int)->Color {Color(white:0.55)}
+    static func clip(_ index:Int)->Color {
+        [Color(red:0.72,green:0.59,blue:0.36),Color(red:0.31,green:0.69,blue:0.65),
+         Color(red:0.60,green:0.48,blue:0.76),Color(red:0.39,green:0.56,blue:0.78)][index%4]
     }
 }
 enum Page: String {
-    case pads = "Pads", chop = "Sample", steps = "Seq", mixer = "Mix", fx = "Master"
+    case clips="Clips", arrange="Arrange", pads = "Pads", chop = "Sample", steps = "Seq", mixer = "Mix", fx = "Master"
     var icon: String {
         switch self {
+        case .clips:return "rectangle.grid.2x2"
+        case .arrange:return "timeline.selection"
         case .pads: return "square.grid.2x2"
         case .chop: return "waveform"
         case .steps: return "square.grid.3x3"
@@ -52,7 +56,7 @@ struct DeskCaption: View {
 struct Console: View {
     @ObservedObject var studio: Studio
     @State private var page: Page
-    init(studio: Studio, initialPage: Page = .pads) {
+    init(studio: Studio, initialPage: Page = .clips) {
         self.studio = studio
         _page = State(initialValue: initialPage)
     }
@@ -72,7 +76,11 @@ struct Console: View {
                 header.padding(.horizontal, 8).background(Paint.panel)
                 Divider()
                 Group {
-                    if landscape && page == .pads {
+                    if page == .clips {
+                        ClipWorkspace(studio:studio,edit:{page = $0},importFile:{chooser=true})
+                    } else if page == .arrange {
+                        SongWorkspace(studio:studio)
+                    } else if landscape && page == .pads {
                         landscapeWorkspace
                     } else if page == .chop {
                         ChopEditor(studio: studio, library: { library = true }, importFile: { chooser = true },
@@ -93,7 +101,7 @@ struct Console: View {
                 .padding(.horizontal, landscape && page == .pads ? 8 : 6)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 HStack(spacing: 0) {
-                    ForEach([Page.pads, .steps, .chop, .mixer, .fx], id: \.self) { destination in
+                    ForEach([Page.clips,.arrange,.pads, .steps, .chop, .mixer, .fx], id: \.self) { destination in
                         let current = page == destination
                         Button { page = destination } label: {
                             Text(destination.rawValue.uppercased())
@@ -105,12 +113,13 @@ struct Console: View {
                                 .overlay(alignment: .trailing) { Rectangle().fill(Paint.line).frame(width: 1) }
                         }.buttonStyle(.plain).accessibilityAddTraits(current ? .isSelected : [])
                     }
-                }.frame(height: 25)
+                }.frame(height: 30)
             }
             .padding(.bottom, min(geo.safeAreaInsets.bottom, 13))
             .background(Paint.ground.ignoresSafeArea())
             .ignoresSafeArea(.container, edges: .bottom)
         }
+        .task { while !Task.isCancelled {studio.refreshSongPosition();try? await Task.sleep(for:.milliseconds(80))} }
         .onAppear { cr_monitor_peaks(studio.sound.core, page == .mixer || page == .fx) }
         .onChange(of: page) { _, next in cr_monitor_peaks(studio.sound.core, next == .mixer || next == .fx) }
         .onDisappear { cr_monitor_peaks(studio.sound.core, false) }
@@ -157,12 +166,13 @@ struct Console: View {
             }.fixedSize()
             Spacer(minLength: 2)
             Button {
+                guard !studio.songPlaying else {return}
                 studio.overdub.toggle()
                 if studio.overdub && !studio.playing { studio.transport() }
             } label: {
                 Image(systemName: studio.overdub ? "record.circle.fill" : "circle.fill")
-                    .foregroundStyle(studio.overdub ? .white : .red)
-                    .frame(width: 38, height: 36).background(studio.overdub ? Color.red : Paint.raised, in: RoundedRectangle(cornerRadius: 2))
+                    .foregroundStyle(studio.overdub ? .white : .gray)
+                    .frame(width: 38, height: 36).background(studio.overdub ? Color(white:0.35) : Paint.raised, in: RoundedRectangle(cornerRadius: 2))
             }.buttonStyle(.plain).accessibilityLabel(studio.overdub ? "Disarm overdub" : "Record pad hits into pattern")
             Button { if studio.playing { studio.transport() } } label: {
                 Image(systemName: "stop.fill").foregroundStyle(.white)
@@ -252,7 +262,7 @@ struct Console: View {
             Button {
                 Task { await studio.toggleMic(); page = .chop }
             } label: {
-                Image(systemName: studio.recording ? "stop.circle.fill" : "mic.fill").foregroundStyle(studio.recording ? Color.red : Paint.coral).frame(width: 38,height: 42)
+                Image(systemName: studio.recording ? "stop.circle.fill" : "mic.fill").foregroundStyle(studio.recording ? Color.white : Paint.coral).frame(width: 38,height: 42)
             }.accessibilityLabel(studio.recording ? "Finish microphone recording" : "Record microphone")
         }.padding(.horizontal, 12).background(Paint.panel, in: RoundedRectangle(cornerRadius: 2))
     }
@@ -367,4 +377,203 @@ struct ShareFile: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [url], applicationActivities: nil) }
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+private struct ClipWorkspace:View {
+    @ObservedObject var studio:Studio
+    let edit:(Page)->Void
+    let importFile:()->Void
+    @State private var selectedBank=0
+    @State private var selectedScene=0
+    @State private var trackBuilder=false
+    @State private var trackName=""
+    @State private var trackSource=TrackSource.drums
+    var body:some View {
+        VStack(spacing:5) {
+            HStack {
+                DeskCaption("Tracks / clips")
+                Spacer()
+                Button("Import",systemImage:"folder",action:importFile)
+                Button("Track builder",systemImage:"plus") {
+                    trackName=studio.session.track(selectedBank).name
+                    trackSource=studio.session.track(selectedBank).source;trackBuilder=true
+                }
+                Button("Arrange",systemImage:"arrow.right"){edit(.arrange)}
+            }.font(.caption).buttonStyle(.bordered)
+            GeometryReader {geo in
+                let rowHeight=max(37,(geo.size.height-38)/4)
+                VStack(spacing:4) {
+                    HStack(spacing:4) {
+                        Text("TRACK").font(.caption2).frame(width:108,alignment:.leading)
+                        ForEach(0..<4,id:\.self){scene in
+                            Button {
+                                guard !studio.playing else{return}
+                                selectedScene=scene;studio.clock(pattern:scene)
+                            } label:{
+                                HStack(spacing:4){
+                                    Image(systemName:"play.fill").font(.system(size:9))
+                                    Text(studio.session.sceneName(scene)).lineLimit(1)
+                                }.frame(maxWidth:.infinity,minHeight:30)
+                                    .background(studio.pattern==scene ? Paint.raised:Paint.panel)
+                            }.buttonStyle(.plain).accessibilityLabel("Select "+studio.session.sceneName(scene))
+                        }
+                    }
+                    ForEach(0..<4,id:\.self){bank in
+                        HStack(spacing:4){
+                            Button {selectedBank=bank;studio.selectBank(bank)} label:{
+                                VStack(alignment:.leading,spacing:3){
+                                    Text(studio.session.track(bank).name).font(.caption.bold()).lineLimit(1)
+                                    DeskCaption(studio.session.track(bank).source.rawValue)
+                                }.frame(width:100,height:rowHeight,alignment:.leading).padding(.leading,8)
+                                    .background(selectedBank==bank ? Paint.raised:Paint.panel)
+                            }.buttonStyle(.plain)
+                            ForEach(0..<4,id:\.self){scene in clip(bank,scene,height:rowHeight)}
+                        }
+                    }
+                }
+            }
+            HStack(spacing:8){
+                Button("Pads",systemImage:"square.grid.2x2"){edit(.pads)}
+                Button("Edit sample",systemImage:"waveform"){edit(.chop)}
+                Button("Sequence",systemImage:"square.grid.3x3"){edit(.steps)}
+                Spacer()
+                Menu("Copy / move") {
+                    ForEach(0..<4,id:\.self){scene in
+                        if scene != selectedScene {
+                            Button("Copy to "+studio.session.sceneName(scene)){studio.copyClip(bank:selectedBank,from:selectedScene,to:scene,move:false)}
+                            Button("Move to "+studio.session.sceneName(scene)){studio.copyClip(bank:selectedBank,from:selectedScene,to:scene,move:true)}
+                        }
+                    }
+                    Button("Clear selected clip",role:.destructive){studio.clearClip(bank:selectedBank,scene:selectedScene)}
+                }.disabled(studio.playing || !studio.session.clipExists(bank:selectedBank,scene:selectedScene))
+                Button(studio.playing ? "Stop" : "Play scene",systemImage:studio.playing ? "stop.fill":"play.fill"){
+                    if !studio.playing {studio.clock(pattern:selectedScene)}
+                    studio.transport()
+                }
+            }.font(.caption).buttonStyle(.bordered)
+        }.padding(4)
+        .sheet(isPresented:$trackBuilder){
+            NavigationStack {
+                Form {
+                    Picker("Bank",selection:$selectedBank){
+                        ForEach(0..<4,id:\.self){Text("Bank "+bankLetters[$0]).tag($0)}
+                    }.onChange(of:selectedBank){_,b in trackName=studio.session.track(b).name;trackSource=studio.session.track(b).source}
+                    TextField("Track name",text:$trackName)
+                    Picker("Source workflow",selection:$trackSource){ForEach(TrackSource.allCases,id:\.self){Text($0.rawValue).tag($0)}}
+                    Text("This version uses four real pad-bank tracks. Audio and sampler clips use the selected bank's sample voices.").font(.caption).foregroundStyle(.secondary)
+                }.navigationTitle("Track builder").toolbar {
+                    ToolbarItem(placement:.cancellationAction){Button("Cancel"){trackBuilder=false}}
+                    ToolbarItem(placement:.confirmationAction){Button("Save"){studio.nameTrack(selectedBank,name:trackName,source:trackSource);studio.selectBank(selectedBank);trackBuilder=false}}
+                }
+            }.presentationDetents([.medium,.large])
+        }
+    }
+    private func clip(_ bank:Int,_ scene:Int,height:CGFloat)->some View {
+        let filled=studio.session.clipExists(bank:bank,scene:scene)
+        let selected=selectedBank==bank && selectedScene==scene
+        return Button {
+            guard !studio.songPlaying else{return}
+            selectedBank=bank;selectedScene=scene;studio.selectBank(bank);studio.clock(pattern:scene)
+        } label:{
+            VStack(alignment:.leading,spacing:3){
+                Text(filled ? studio.session.sceneName(scene):"Empty").font(.caption2.bold()).lineLimit(1)
+                if filled {
+                    Canvas {ctx,size in
+                        var p=Path()
+                        for i in 0..<16 {
+                            let tick=i*studio.session.beats(scene)*4/16
+                            for n in 0..<16 {
+                                if let step=studio.session.sequencerStep(pattern:scene,pad:bank*16+n,tick:tick),
+                                   studio.session.patterns[scene][bank*16+n].on(step) {
+                                    p.addRect(CGRect(x:CGFloat(i)*size.width/16,y:CGFloat(n)*size.height/16,width:max(1,size.width/16-1),height:max(1,size.height/16)))
+                                }
+                            }
+                        }
+                        ctx.fill(p,with:.color(Paint.clip(bank)))
+                    }
+                } else {Spacer(minLength:0)}
+            }.padding(5).frame(maxWidth:.infinity).frame(height:height)
+                .background(filled ? Paint.clip(bank).opacity(0.16):Paint.panel)
+                .overlay(Rectangle().strokeBorder(selected ? Color.white:Paint.line,lineWidth:selected ? 1.5:0.7))
+        }.buttonStyle(.plain)
+    }
+}
+private struct SongWorkspace:View {
+    @ObservedObject var studio:Studio
+    @State private var selected=0
+    private var scenes:[Int]{studio.session.arrangement ?? []}
+    private var seconds:Double{Double(scenes.reduce(0){$0+studio.session.beats($1)})*60/studio.session.tempo}
+    var body:some View {
+        VStack(spacing:6){
+            HStack {
+                DeskCaption("Song arrangement")
+                Text(String(format:"%d sections · %d:%02d",scenes.count,Int(seconds)/60,Int(seconds)%60)).font(.caption.monospacedDigit())
+                Spacer()
+                Button(studio.playing ? "Stop":"Play song",systemImage:studio.playing ? "stop.fill":"play.fill"){
+                    if studio.playing {studio.transport()} else {studio.playSong()}
+                }.disabled(!studio.playing && scenes.isEmpty)
+                Button("Export WAV",systemImage:"square.and.arrow.up"){Task{await studio.bounce(resample:false,fullSong:true)}}.disabled(scenes.isEmpty || studio.busy)
+            }.buttonStyle(.bordered).font(.caption)
+            GeometryReader {geo in
+                let h=max(32,(geo.size.height-33)/4)
+                HStack(spacing:4){
+                    VStack(alignment:.leading,spacing:4){
+                        DeskCaption("Track").frame(height:28)
+                        ForEach(0..<4,id:\.self){bank in
+                            Text(studio.session.track(bank).name).font(.caption.bold()).lineLimit(1).frame(width:96,height:h,alignment:.leading).padding(.leading,6).background(Paint.panel)
+                        }
+                    }
+                    ScrollView(.horizontal){
+                        HStack(spacing:3){
+                            ForEach(scenes.indices,id:\.self){i in
+                                let scene=scenes[i]
+                                let active=studio.songPosition==i
+                                Button {selected=i} label:{
+                                    VStack(spacing:4){
+                                        Text("\(i+1) · "+studio.session.sceneName(scene)).font(.caption2.bold()).lineLimit(1).frame(height:28)
+                                        ForEach(0..<4,id:\.self){bank in
+                                            let filled=studio.session.clipExists(bank:bank,scene:scene)
+                                            VStack(alignment:.leading,spacing:3){
+                                                Text(filled ? studio.session.sceneName(scene):"").font(.caption2).lineLimit(1)
+                                                if filled {
+                                                    Canvas {ctx,size in
+                                                        var p=Path()
+                                                        for step in 0..<32 {
+                                                            let tick=step*studio.session.beats(scene)*4/32
+                                                            let hits=(0..<16).filter{n in
+                                                                guard let x=studio.session.sequencerStep(pattern:scene,pad:bank*16+n,tick:tick) else{return false}
+                                                                return studio.session.patterns[scene][bank*16+n].on(x)
+                                                            }.count
+                                                            if hits>0 {p.addRect(CGRect(x:CGFloat(step)*size.width/32,y:0,width:1.5,height:min(size.height,CGFloat(hits+1)*3)))}
+                                                        }
+                                                        ctx.fill(p,with:.color(Paint.clip(bank)))
+                                                    }
+                                                } else {Spacer(minLength:0)}
+                                            }.padding(4).frame(height:h).frame(maxWidth:.infinity).background(filled ? Paint.clip(bank).opacity(0.20):Paint.panel)
+                                        }
+                                    }.frame(width:max(80,min(180,CGFloat(studio.session.beats(scene))*4)))
+                                        .overlay(Rectangle().strokeBorder(active ? Color.white:selected==i ? Color.gray:Paint.line,lineWidth:active ? 2:1))
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+            HStack{
+                Menu("Add scene",systemImage:"plus"){
+                    ForEach(0..<4,id:\.self){s in Button(studio.session.sceneName(s)){studio.editArrangement(scenes+[s]);selected=max(0,scenes.count)}}
+                }
+                Button("Earlier",systemImage:"arrow.left"){shift(-1)}.disabled(selected<=0 || !scenes.indices.contains(selected))
+                Button("Later",systemImage:"arrow.right"){shift(1)}.disabled(selected+1>=scenes.count)
+                Button("Duplicate",systemImage:"plus.square.on.square"){guard scenes.indices.contains(selected) else{return};var a=scenes;a.insert(a[selected],at:selected+1);studio.editArrangement(a);selected+=1}.disabled(!scenes.indices.contains(selected))
+                Button("Delete",systemImage:"trash"){guard scenes.indices.contains(selected) else{return};var a=scenes;a.remove(at:selected);studio.editArrangement(a);selected=max(0,min(selected,a.count-1))}.disabled(!scenes.indices.contains(selected))
+                Spacer(minLength:0)
+            }.font(.caption).buttonStyle(.bordered).disabled(studio.playing)
+        }.padding(4)
+    }
+    private func shift(_ offset:Int){
+        let next=selected+offset
+        guard scenes.indices.contains(selected),scenes.indices.contains(next) else{return}
+        var a=scenes;a.swapAt(selected,next);studio.editArrangement(a);selected=next
+    }
 }

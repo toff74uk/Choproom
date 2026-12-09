@@ -114,6 +114,10 @@ void cr_scale_output(CREngine *e,float *left,float *right,int frames);
 bool cr_mix(CREngine *e, CRMix settings);
 bool cr_clock(CREngine *e, double bpm, double swing, int pattern);
 bool cr_transport(CREngine *e, bool playing);
+// A song is a sequence of existing scene/pattern slots, switched on audio-clock boundaries.
+bool cr_arrange(CREngine *e,const int32_t *scenes,int count);
+int cr_song_position(const CREngine *e);
+bool cr_scene_automation(CREngine *e,int scene,int target,int param,const float *points);
 bool cr_keyboard(CREngine *e, int pad, int channel, int note, int velocity);
 bool cr_hit(CREngine *e, int pad, float velocity);
 bool cr_release(CREngine *e, int pad);

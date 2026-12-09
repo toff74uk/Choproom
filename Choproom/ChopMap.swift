@@ -27,6 +27,8 @@ struct ChopOptions: Codable, Equatable {
     var gridBeats = 1
     var snap = true
     var voices: [ChopVoice] = []
+    var pitch:Int?
+    var playbackMode:SampleMode?
 }
 
 struct ChopMap: Equatable {

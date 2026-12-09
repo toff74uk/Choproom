@@ -26,7 +26,8 @@ private struct ChopDesk: View {
     @ObservedObject var studio: Studio
     let source: Sample
     let library: () -> Void, importFile: () -> Void, record: () -> Void
-    @State private var inspector = false
+    @State private var inspector = true
+    @State private var chopMode = false
     @State private var repeatPreview = false
     @State private var previewPad: Int?
     @State private var previewWhole = false
@@ -48,39 +49,39 @@ private struct ChopDesk: View {
     }
 
     var body: some View {
-        GeometryReader { geo in
-            let railWidth = min(268, max(184, geo.size.width * 0.28))
-            HStack(spacing: 6) {
-                VStack(spacing: 4) {
-                    ChopWave(studio: studio, source: source, span: $span, origin: $origin, touched: waveTap)
-                    HStack(spacing: 4) {
-                        trimDial("Start", part)
-                        trimDial("End", part + 1)
-                        Spacer(minLength: 0)
-                        previewTools.fixedSize(horizontal: true, vertical: false)
-                        ViewThatFits(in: .horizontal) {
-                            editTools.fixedSize(horizontal: true, vertical: false)
-                            editMenu
-                        }
-                    }.frame(height: controlHeight)
+        GeometryReader {geo in
+            VStack(spacing:4){
+                sampleRow.frame(height:controlHeight)
+                HStack(spacing:5){
+                    tab("Select",active:!chopMode){chopMode=false}
+                    tab("Chop",active:chopMode){chopMode=true}
+                    methodMenu
+                    modeTools
+                    Spacer(minLength:0)
+                    tab(inspector ? "Show pads":"Hide pads",active:!inspector){inspector.toggle()}
+                    bankMenu
+                }.frame(height:controlHeight)
+                HStack(spacing:5){
+                    ChopWave(studio:studio,source:source,span:$span,origin:$origin,touched:waveTap)
+                    if !inspector {padGrid.frame(width:min(230,max(140,geo.size.width*0.26)))}
                 }
-                ScrollView(.vertical) {
-                    VStack(spacing: 4) {
-                        sampleRow.frame(height: controlHeight)
-                        HStack(spacing: 4) {
-                            methodMenu
-                            modeTools
-                        }.frame(height: controlHeight)
-                        HStack(spacing: 4) {
-                            tab("Pads", active: !inspector) { inspector = false }
-                            tab("Slice", active: inspector) { inspector = true }
-                            Spacer(minLength: 0)
-                            bankMenu
-                        }.frame(height: controlHeight)
-                        if inspector { sliceInspector } else { padGrid }
-                        sendButton.frame(height: controlHeight)
-                    }.frame(height: max(geo.size.height, 4 * controlHeight + 132))
-                }.scrollBounceBehavior(.basedOnSize).frame(width: railWidth)
+                HStack(spacing:5){
+                    trimDial("Start",part)
+                    trimDial("End",part+1)
+                    DeskDial(label:"Pitch",valueText:String(format:"%+d st",options.pitch ?? 0),
+                             value:Binding(get:{Double((options.pitch ?? 0)+24)/48},set:{fraction in
+                        let pitch=Int((fraction*48).rounded())-24
+                        if pitch != (options.pitch ?? 0) {studio.editChops{$0.options.pitch=pitch}}
+                    }),compact:true,onEditingChanged:chopGesture).frame(minWidth:65,maxWidth:85)
+                    Menu(options.playbackMode == .stretch ? "Stretch":"Repitch"){
+                        Button("Vinyl repitch"){studio.editChops{$0.options.playbackMode = .repitch}}
+                        Button("Keep tempo"){studio.editChops{$0.options.playbackMode = .stretch}}
+                    }.font(.caption2)
+                    Spacer(minLength:0)
+                    previewTools.fixedSize(horizontal:true,vertical:false)
+                    ViewThatFits(in:.horizontal){editTools.fixedSize();editMenu}
+                    sendButton.frame(maxWidth:112)
+                }.frame(height:controlHeight)
             }
         }.font(.caption).buttonStyle(.plain)
             .onDisappear { studio.stopChopPreview(); studio.endChopGesture() }
@@ -142,7 +143,7 @@ private struct ChopDesk: View {
 
     private var sendButton: some View {
         Button { requestSend(all: true) } label: {
-            Text(sent ?? "Send \(source.count) to bank " + bankLetters[studio.bank]).bold().lineLimit(1)
+            Text(sent ?? "Send chops → " + bankLetters[studio.bank]).bold().lineLimit(1)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Paint.accent, in: RoundedRectangle(cornerRadius: 4))
         }.accessibilityLabel(sent ?? "Send \(source.count) slices to bank " + bankLetters[studio.bank])
@@ -254,7 +255,7 @@ private struct ChopDesk: View {
     }
 
     private func waveTap(_ frame: Int) {
-        if options.method == .manual {
+        if chopMode && options.method == .manual {
             let step = Double(sampleRate)*15/studio.session.tempo
             let start = source.cuts[0]
             let snapped = start + Int(((Double(frame-start)/step).rounded()*step).rounded())
@@ -265,6 +266,7 @@ private struct ChopDesk: View {
             }
         }
         studio.slice = min(source.count-1, max(0, source.cuts.lastIndex { $0 <= frame } ?? 0))
+        if !chopMode {preview(studio.slice)}
     }
 
     private func preview(_ index: Int, whole: Bool = false) {
@@ -432,7 +434,7 @@ private struct ChopWave: View {
                             }
                         }
                         ctx.stroke(wave,with:.color(.secondary),lineWidth:1)
-                        ctx.stroke(selectedWave,with:.color(Paint.accent),lineWidth:1)
+                        ctx.stroke(selectedWave,with:.color(Paint.wave),lineWidth:1)
                         for (index, cut) in s.cuts.enumerated() where cut>=start && cut<=end {
                             let x=w*Double(cut-start)/Double(end-start)
                             var line=Path();line.move(to:.init(x:x,y:0));line.addLine(to:.init(x:x,y:h))
@@ -457,7 +459,7 @@ private struct ChopWave: View {
                         if pinchSpan==nil { pinchSpan=span; anchor=origin+f*span }
                         zoom((pinchSpan ?? span)/g.magnification,around:f,anchor:anchor)
                     }.onEnded { _ in pinchSpan=nil; panStart=nil })
-                    TimelineView(.periodic(from: .now, by: 1.0/30)) { _ in
+                    TimelineView(.animation(minimumInterval:1.0/60)) { _ in
                         let f = Int(cr_audition_frame(core))
                         if f >= start && f < end {
                             Rectangle().fill(Color.white).frame(width: 1, height: h)

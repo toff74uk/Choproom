@@ -13,7 +13,7 @@ typedef struct {
     int outputFrames, hop, phase;
     double pitch, grain, previousGrain;
 } Voice;
-typedef enum { LIMITER, RESET_METER, GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, DETAILS, PATTERN_LENGTH, OUTPUT_LEVEL, MIX, CLOCK, TRANSPORT, KEYBOARD, HIT, RELEASE, AUDITION, STOP_AUDITION } Kind;
+typedef enum { LIMITER, RESET_METER, GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, DETAILS, PATTERN_LENGTH, OUTPUT_LEVEL, MIX, CLOCK, ARRANGE, TRANSPORT, KEYBOARD, HIT, RELEASE, AUDITION, STOP_AUDITION } Kind;
 typedef struct {
     union { float points[128]; CRStepDetail details[128]; };
     uint16_t pages[8];
@@ -152,7 +152,8 @@ struct CREngine {
     int patternBeats[CR_PATTERNS], laneBeats[CR_PATTERNS][CR_PADS];
     Voice voices[VOICES]; unsigned nextVoice;
     Command queue[QUEUE]; atomic_uint head, tail;
-    atomic_int visibleStep, nearest, auditionFrame;
+    atomic_int visibleStep, nearest, auditionFrame, visibleSection;
+    int song[128],songCount,section;
     CRMidiEvent events[1024];
     int eventCount, offset, held[CR_PADS];
     CRStepDetail details[CR_PATTERNS][CR_PADS][128];
@@ -168,9 +169,9 @@ struct CREngine {
     Submix *groups[64]; // Published to the renderer through a GROUP command.
     uint64_t activeGroups;
     bool prepared;
-    uint16_t automated[65], holding[65];
+    uint16_t automated[CR_PATTERNS][65], holding[65];
     float heldValue[65][15];
-    float points[65][15][128];
+    float points[CR_PATTERNS][65][15][128];
     float outputLevel;
     CRMix baseMix[65];
     float baseLevel[64],basePan[64];
@@ -220,7 +221,7 @@ CREngine *cr_create(void) {
     CREngine *e = calloc(1, sizeof(*e));
     if (!e) return NULL;
     atomic_init(&e->head, 0); atomic_init(&e->tail, 0);
-    atomic_init(&e->auditionFrame, -1); atomic_init(&e->visibleStep, -1); atomic_init(&e->nearest, 0);
+    atomic_init(&e->auditionFrame, -1); atomic_init(&e->visibleStep, -1); atomic_init(&e->nearest, 0);atomic_init(&e->visibleSection,-1);
     for (int i = 0; i < CR_PADS; i++) e->pads[i].clip = -1;
     for (int b=0;b<CR_PATTERNS;b++) e->patternBeats[b]=4;
     for(int n=0;n<=64;n++) e->baseMix[n].cutoff=18000;
@@ -239,7 +240,7 @@ void cr_destroy(CREngine *e) {
     free(e);
 }
 bool cr_load(CREngine *e, int slot, const float *samples, int frames) {
-    if (!samples || slot < 0 || slot >= CR_CLIPS || e->clips[slot].data || frames <= 0 || frames > CR_RATE * 120) return false;
+    if (!samples || slot < 0 || slot >= CR_CLIPS || e->clips[slot].data || frames <= 0 || frames > CR_RATE * 600) return false;
     size_t bytes = (size_t)frames * 2 * sizeof(float);
     float *copy = malloc(bytes); if (!copy) return false;
     memcpy(copy, samples, bytes);
@@ -302,10 +303,16 @@ bool cr_perform(CREngine *e,int target,int param,float value) {
     if(target<0 || target>64 || param<0 || param>=15 || (target==64 && param<2)) return false;
     return send(e,(Command){.kind=PERFORM,.index=target,.bank=param,.a=value});
 }
-bool cr_automation(CREngine *e,int target,int param,const float *points) {
+static bool enqueue_automation(CREngine *e,int scene,int target,int param,const float *points) {
     if(target<0 || target>64 || param<0 || param>=15 || (target==64 && param<2) || !points) return false;
-    Command c={.kind=AUTO_LANE,.index=target,.bank=param};
+    Command c={.kind=AUTO_LANE,.index=target,.bank=param,.a=scene};
     memcpy(c.points,points,sizeof(c.points)); return send(e,c);
+}
+bool cr_automation(CREngine *e,int target,int param,const float *points) {
+    return enqueue_automation(e,-1,target,param,points);
+}
+bool cr_scene_automation(CREngine *e,int scene,int target,int param,const float *points) {
+    return scene>=0 && scene<CR_PATTERNS && enqueue_automation(e,scene,target,param,points);
 }
 bool cr_pad(CREngine *e,int n,CRPad p) { return n>=0 && n<CR_PADS && send(e,(Command){.kind=SET_PAD,.index=n,.pad=p}); }
 bool cr_pad_fx(CREngine *e,int n,CRMix fx) {
@@ -432,6 +439,13 @@ bool cr_mix(CREngine *e,CRMix fx) { return send(e,(Command){.kind=MIX,.mix=fx});
 bool cr_clock(CREngine *e,double bpm,double swing,int p) {
     return p>=0 && p<CR_PATTERNS && send(e,(Command){.kind=CLOCK,.index=p,.a=bpm,.b=swing});
 }
+bool cr_arrange(CREngine *e,const int32_t *scenes,int count) {
+    if(count<0 || count>128 || (count && !scenes))return false;
+    Command c={.kind=ARRANGE,.index=count};
+    for(int i=0;i<count;i++){if(scenes[i]<0||scenes[i]>=CR_PATTERNS)return false;c.points[i]=(float)scenes[i];}
+    return send(e,c);
+}
+int cr_song_position(const CREngine *e){return atomic_load(&e->visibleSection);}
 bool cr_transport(CREngine *e,bool on) { return send(e,(Command){.kind=TRANSPORT,.a=on}); }
 bool cr_keyboard(CREngine *e,int pad,int channel,int note,int velocity) {
     return pad>=0 && pad<CR_PADS && channel>=0 && channel<16 && note>=0 && note<128 && velocity>=0 && velocity<128 &&
@@ -540,10 +554,10 @@ static void recall(CREngine *e,int n) {
     CRMix m=e->baseMix[n];
     if(n<64) {e->pads[n].level=e->baseLevel[n]; e->pads[n].pan=e->basePan[n];}
     int length=4*e->patternBeats[e->pattern];
-    unsigned mask=(e->playing ? e->automated[n] : 0) | e->holding[n];
+    unsigned mask=(e->playing ? e->automated[e->pattern][n] : 0) | e->holding[n];
     while(mask) {
         int p=__builtin_ctz(mask); mask &= mask-1;
-        const float *points=e->points[n][p];
+        const float *points=e->points[e->pattern][n][p];
         float v=NAN;
         if(e->holding[n] & (1u<<p)) v=e->heldValue[n][p];
         else for(int k=0;k<length;k++) {
@@ -563,7 +577,11 @@ static void recall(CREngine *e,int n) {
     set_rack(e,n,m);
 }
 static void recall_all(CREngine *e) {
-    for(int n=0;n<=64;n++) if(e->automated[n]) recall(e,n);
+    for(int n=0;n<=64;n++) {
+        unsigned mask=e->holding[n];
+        for(int b=0;b<CR_PATTERNS;b++)mask|=e->automated[b][n];
+        if(mask)recall(e,n);
+    }
 }
 static void sequence_hit(CREngine *e,int pad) {
     trigger(e,pad,e->pads[pad],e->velocity[pad]);
@@ -606,6 +624,28 @@ static void step_on(CREngine *e) {
     }
     for(e->nextPhase=1;e->nextPhase<12 && !e->rollAt[e->nextPhase];e->nextPhase++) {}
 }
+static void stop_song(CREngine *e) {
+    e->playing=false;
+    for(int i=0;i<CR_PADS;i++)note_off(e,i);
+    for(int i=0;i<VOICES;i++)e->voices[i].releasing=true;
+    memset(e->remainingGate,0,sizeof(e->remainingGate));
+    recall_all(e);
+    atomic_store(&e->visibleStep,-1);
+    atomic_store(&e->visibleSection,-1);
+}
+static void advance_step(CREngine *e) {
+    e->position-=step_length(e);
+    if(++e->step>=4*e->patternBeats[e->pattern]) {
+        e->step=0;
+        if(e->songCount) {
+            if(++e->section>=e->songCount) {stop_song(e);return;}
+            e->pattern=e->song[e->section];
+            atomic_store(&e->visibleSection,e->section);
+            memset(e->admitted,0,sizeof(e->admitted));
+        }
+    }
+    step_on(e);
+}
 static void consume(CREngine *e) {
     unsigned tail=atomic_load_explicit(&e->tail,memory_order_relaxed);
     unsigned head=atomic_load_explicit(&e->head,memory_order_acquire);
@@ -629,10 +669,12 @@ static void consume(CREngine *e) {
                 recall(e,c.index);break;
             }
             case AUTO_LANE: {
-                memcpy(e->points[c.index][c.bank],c.points,sizeof(c.points));
-                uint16_t bit=1u<<c.bank; e->automated[c.index] &= ~bit;
-                for(int i=0;i<128;i++) if(isfinite(c.points[i])) {e->automated[c.index]|=bit;break;}
-                recall(e,c.index);break;
+                int scene=c.a<0?e->pattern:(int)c.a;
+                memcpy(e->points[scene][c.index][c.bank],c.points,sizeof(c.points));
+                uint16_t bit=1u<<c.bank; e->automated[scene][c.index] &= ~bit;
+                for(int i=0;i<128;i++) if(isfinite(c.points[i])) {e->automated[scene][c.index]|=bit;break;}
+                if(scene==e->pattern)recall(e,c.index);
+                break;
             }
             case SET_PAD: {
                 uint64_t bit=UINT64_C(1)<<c.index;
@@ -640,7 +682,7 @@ static void consume(CREngine *e) {
                 if (c.pad.solo) e->solos |= bit; else e->solos &= ~bit;
                 if (e->pads[c.index].midiNotePlusOne!=c.pad.midiNotePlusOne || c.pad.isolated!=e->pads[c.index].isolated || c.pad.muted || (!c.pad.isolated && c.pad.level<=0)) note_off(e,c.index);
                 e->pads[c.index]=c.pad; e->baseLevel[c.index]=c.pad.level; e->basePan[c.index]=c.pad.pan;
-                if(e->automated[c.index] || e->holding[c.index]) recall(e,c.index);
+                if(e->automated[e->pattern][c.index] || e->holding[c.index]) recall(e,c.index);
                 if (previous!=e->solos)
                     for (int n=0;n<CR_PADS;n++) if (e->held[n] && !audible(e,n)) note_off(e,n);
                 break;
@@ -678,16 +720,23 @@ static void consume(CREngine *e) {
                 e->bpm=clampf(c.a,40,240); e->swing=clampf(c.b,0,.5); e->pattern=c.index; e->step %= 4*e->patternBeats[e->pattern];
                 e->position=phase*step_length(e); recall_all(e); break;
             }
+            case ARRANGE:
+                if(!e->playing) {
+                    e->songCount=c.index;
+                    for(int i=0;i<c.index;i++)e->song[i]=(int)c.points[i];
+                    e->section=0;atomic_store(&e->visibleSection,-1);
+                }
+                break;
             case TRANSPORT:
                 e->random=0x51f15e5du;memset(e->admitted,0,sizeof(e->admitted));
                 memset(e->remainingGate,0,sizeof(e->remainingGate));
                 e->playing=c.a!=0; e->step=0; e->position=0;
-                if (e->playing) step_on(e);
-                else {
-                    for (int i=0;i<CR_PADS;i++) note_off(e,i);
-                    for (int i=0;i<VOICES;i++) e->voices[i].releasing=true;
-                    recall_all(e); atomic_store(&e->visibleStep,-1);
-                }
+                if (e->playing) {
+                    e->section=0;
+                    if(e->songCount)e->pattern=e->song[0];
+                    atomic_store(&e->visibleSection,e->songCount?0:-1);
+                    step_on(e);
+                } else stop_song(e);
                 break;
             case KEYBOARD: {
                 CRPad p=e->pads[c.index];
@@ -785,7 +834,8 @@ int cr_prepare_block(CREngine *e,int limit) {
     e->eventCount=0; e->offset=0; consume(e); e->prepared=true;
     if(!e->playing) return limit;
     if(e->position>=step_length(e)) {
-        e->position-=step_length(e);e->step=(e->step+1)%(4*e->patternBeats[e->pattern]); step_on(e);
+        advance_step(e);
+        if(!e->playing)return limit;
     }
     int remaining=(int)ceil(step_length(e)-e->position);
     return remaining<limit ? remaining : limit;
@@ -817,7 +867,7 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
     for (int f=0;f<frames;f++) {
         e->offset=f;
         if (e->playing && e->position>=step_length(e)) {
-            e->position-=step_length(e); e->step=(e->step+1)%(4*e->patternBeats[e->pattern]); step_on(e);
+            advance_step(e);
         }
         if(e->playing && e->nextPhase<12 && e->position*12>=e->nextPhase*step_length(e)) {
             for(uint64_t mask=e->rollAt[e->nextPhase];mask;mask &= mask-1) sequence_hit(e,__builtin_ctzll(mask));

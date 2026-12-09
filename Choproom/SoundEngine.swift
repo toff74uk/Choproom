@@ -93,13 +93,13 @@ final class SoundEngine {
             if let fx = project.pads[n].fx { cr_pad_fx(target, Int32(n), fx.native) }
             for b in project.patterns.indices { project.patterns[b][n].sync(target,pattern:b,pad:n) }
         }
-        for lane in project.automation ?? [] where lane.pattern==pattern { lane.sync(target) }
+        for lane in project.automation ?? [] { lane.sync(target) }
         (project.limiter ?? MasterLimit()).sync(target,enabled:project.limiter != nil)
         cr_output_level(target,Float(project.outputLevel ?? 1))
         cr_mix(target, project.rack.native)
         cr_clock(target, project.tempo, project.swing, Int32(pattern))
     }
-    func bounce(project: Session, pattern: Int, to url: URL) async throws {
+    func bounce(project: Session, pattern: Int, to url: URL, fullSong:Bool = false) async throws {
         let renderer = chain
         renderer.resetAudio()
         defer { renderer.resetAudio() }
@@ -109,9 +109,14 @@ final class SoundEngine {
         defer { cr_destroy(offline) }
         cr_share_clips(offline, core)
         Self.configure(offline, project: project, pattern: pattern)
+        let scenes=fullSong ? (project.arrangement ?? []) : [pattern]
+        if fullSong {
+            let indices=scenes.map(Int32.init)
+            guard !indices.isEmpty,indices.withUnsafeBufferPointer({cr_arrange(offline,$0.baseAddress,Int32($0.count))}) else {throw StudioError("Invalid song arrangement.")}
+        }
         cr_transport(offline, true)
         let file = try SampleIO.output(url)
-        let length = Int((Double(sampleRate) * 60 * Double(project.beats(pattern)) / project.tempo).rounded())
+        let length = Int((Double(sampleRate) * 60 * Double(scenes.reduce(0){$0+project.beats($1)}) / project.tempo).rounded())
         var written = 0
         while written < length {
             let n = min(1024, length - written)

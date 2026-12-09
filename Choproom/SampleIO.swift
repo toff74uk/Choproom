@@ -11,7 +11,7 @@ struct Decoded {
 
 enum SampleIO {
     static let format = AVAudioFormat(standardFormatWithSampleRate: Double(sampleRate), channels: 2)!
-    static let maxFrames = sampleRate * 120
+    static let maxFrames = sampleRate * maxSampleSeconds
 
     // Decode in chunks. Core Audio handles codec and rate conversion; mono is explicitly duplicated.
     static func read(_ url: URL, budget: Int) throws -> Decoded {
@@ -40,7 +40,7 @@ enum SampleIO {
             guard ExtAudioFileRead(file, &n, buffer.mutableAudioBufferList) == noErr else { throw StudioError("Audio decoding failed.") }
             if n == 0 { break }
             guard data.count / 2 + Int(n) <= limit else {
-                throw StudioError(limit == maxFrames ? "Use a sample of two minutes or less." : "This session has reached its audio memory limit.")
+                throw StudioError(limit == maxFrames ? "Use a sample of ten minutes or less." : "This session has reached its audio memory limit.")
             }
             let right = audio[channels == 2 ? 1 : 0]
             for i in 0..<Int(n) { data.append(audio[0][i]); data.append(right[i]) }

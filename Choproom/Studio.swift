@@ -39,6 +39,67 @@ import SwiftUI
     }
     @Published var pattern = 0
     @Published var playing = false
+    @Published private(set) var songPlaying=false
+    @Published private(set) var songPosition = -1
+    private var songSeen=false
+    func playSong() {
+        let scenes=session.arrangement ?? []
+        guard !playing,!scenes.isEmpty,startAudio() else {return}
+        overdub=false
+        let indices=scenes.map(Int32.init)
+        guard indices.withUnsafeBufferPointer({cr_arrange(sound.core,$0.baseAddress,Int32($0.count))}) else {message="Could not queue the song.";return}
+        songSeen=false;songPosition = -1;songPlaying=true;playing=true
+        cr_transport(sound.core,true)
+    }
+    func refreshSongPosition() {
+        guard songPlaying else {return}
+        let p=Int(cr_song_position(sound.core))
+        if p>=0 {songSeen=true;if songPosition != p {songPosition=p}}
+        else if songSeen {
+            songPlaying=false;playing=false;songPosition = -1;songSeen=false
+            cr_arrange(sound.core,nil,0)
+            cr_clock(sound.core,session.tempo,session.swing,Int32(pattern))
+        }
+    }
+    func editArrangement(_ scenes:[Int]) {
+        guard !playing,scenes.count<=128,scenes.allSatisfy({(0..<4).contains($0)}) else {return}
+        session.arrangement=scenes;changed()
+    }
+    func nameTrack(_ bank:Int,name:String,source:TrackSource) {
+        guard (0..<4).contains(bank),!playing else {return}
+        if session.tracks==nil {session.tracks=(0..<4).map{session.track($0)}}
+        session.tracks?[bank]=BankTrack(name:name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "Bank "+bankLetters[bank]:String(name.prefix(48)),source:source)
+        changed()
+    }
+    func nameScene(_ scene:Int,name:String) {
+        guard (0..<4).contains(scene),!playing else {return}
+        if session.sceneNames==nil {session.sceneNames=(0..<4).map{session.sceneName($0)}}
+        session.sceneNames?[scene]=String(name.prefix(32));changed()
+    }
+    func copyClip(bank:Int,from:Int,to:Int,move:Bool) {
+        guard !playing else {return}
+        do {
+            var next=session
+            try next.copyClip(bank:bank,from:from,to:to,move:move)
+            let range=bank*16..<bank*16+16
+            for lane in session.automation ?? [] where (lane.pattern==to || (move && lane.pattern==from)) && range.contains(lane.target) {lane.sync(sound.core,clear:true)}
+            session=next
+            for n in range {
+                session.patterns[to][n].sync(sound.core,pattern:to,pad:n)
+                if move {session.patterns[from][n].sync(sound.core,pattern:from,pad:n)}
+            }
+            for lane in session.automation ?? [] where lane.pattern==to && range.contains(lane.target){lane.sync(sound.core)}
+            changed()
+        } catch {message=error.localizedDescription}
+    }
+    func clearClip(bank:Int,scene:Int) {
+        guard !playing,(0..<4).contains(bank),(0..<4).contains(scene) else {return}
+        let range=bank*16..<bank*16+16
+        for n in range {session.patterns[scene][n]=Lane();session.patterns[scene][n].sync(sound.core,pattern:scene,pad:n)}
+        for lane in session.automation ?? [] where lane.pattern==scene && range.contains(lane.target){lane.sync(sound.core,clear:true)}
+        session.automation=(session.automation ?? []).filter{!($0.pattern==scene && range.contains($0.target))}
+        changed()
+    }
     @Published var overdub = false
     @Published var recording = false
     @Published var busy = true
@@ -77,7 +138,7 @@ import SwiftUI
     var sample: Sample? { session.samples.first { $0.id == selectedSample } }
     var bank: Int { pad / 16 }
     var head: Int { Int(cr_step(sound.core)) }
-    var available: Int { sampleRate * 300 - session.samples.reduce(0) { $0 + $1.frames } }
+    var available: Int { sampleRate * sessionAudioSeconds - session.samples.reduce(0) { $0 + $1.frames } }
     private var manifest: URL { folder.appendingPathComponent("session.json") }
 
     func open() async {
@@ -87,7 +148,7 @@ import SwiftUI
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: manifest.path) {
                 var stored = try JSONDecoder().decode(Session.self, from: Data(contentsOf: manifest)).validated()
-                var budget = sampleRate * 300
+                var budget = sampleRate * sessionAudioSeconds
                 for (slot, asset) in stored.samples.enumerated() {
                     let url = folder.appendingPathComponent(asset.file)
                     let limit = budget
@@ -185,7 +246,6 @@ import SwiftUI
         do {
             try await installDiscoDemo(bank:bank,pattern:b)
             if playing { transport() }
-            for lane in session.automation ?? [] where lane.pattern==pattern {lane.sync(sound.core,clear:true)}
             pad = bank*16; pattern = b
             SoundEngine.configure(sound.core,project:session,pattern:b)
             changed(); flush()
@@ -279,6 +339,9 @@ import SwiftUI
         var voice = CRPad()
         voice.clip = Int32(slot); voice.start = Int32(region.start); voice.end = Int32(region.end)
         voice.level = 0.85
+        voice.semitones=Int32(source.chopOptions?.pitch ?? 0)
+        voice.stretch=source.chopOptions?.playbackMode == .stretch
+        voice.durationRatio=1
         voice.reverse = !whole && source.voice(part).reverse
         voice.loop = repeatPreview || (!whole && source.voice(part).play == .loop)
         cr_audition(sound.core, voice)
@@ -343,6 +406,8 @@ import SwiftUI
             session.pads[n].instrumentNote = nil
             session.pads[n].sample = s.id; session.pads[n].slice = part
             session.pads[n].chopRegion = s.region(part)
+            if let pitch=s.chopOptions?.pitch {session.pads[n].semitones=pitch}
+            if let mode=s.chopOptions?.playbackMode {session.pads[n].sampleMode=mode}
             session.pads[n].reverse = voice.reverse; session.pads[n].gate = voice.play != .oneShot
             session.pads[n].chopLoop = voice.play == .loop
             syncPad(n)
@@ -619,11 +684,8 @@ import SwiftUI
     func resetFX() { session.rack = Rack(); cr_mix(sound.core, session.rack.native); changed() }
     func clock(tempo: Double? = nil, swing: Double? = nil, pattern: Int? = nil) {
         if let tempo { session.tempo = tempo }; if let swing { session.swing = swing }
-        if let pattern, pattern != self.pattern {
-            for lane in session.automation ?? [] where lane.pattern==self.pattern {lane.sync(sound.core,clear:true)}
-            self.pattern=pattern
-            for lane in session.automation ?? [] where lane.pattern==pattern {lane.sync(sound.core)}
-        }
+        if let pattern, !songPlaying {self.pattern=pattern}
+        if songPlaying {changed();return}
         cr_clock(sound.core, session.tempo, session.swing, Int32(self.pattern)); changed()
     }
     private func syncLane(_ n: Int) { session.patterns[pattern][n].sync(sound.core,pattern:pattern,pad:n); changed() }
@@ -673,14 +735,26 @@ import SwiftUI
     }
     func transport() {
         guard startAudio() else { return }
-        playing.toggle(); cr_transport(sound.core, playing)
+        if playing {
+            playing=false;cr_transport(sound.core,false)
+            if songPlaying {
+                songPlaying=false;songPosition = -1;songSeen=false
+                cr_arrange(sound.core,nil,0)
+                cr_clock(sound.core,session.tempo,session.swing,Int32(pattern))
+            }
+        } else {
+            cr_arrange(sound.core,nil,0)
+            cr_clock(sound.core,session.tempo,session.swing,Int32(pattern))
+            playing=true;cr_transport(sound.core,true)
+        }
     }
     func suspend() {
         midiActive=false;releaseMIDI()
         releasePerformance()
         if recording { finishMic() }
-        playing = false
-        cr_transport(sound.core,false)
+        playing = false;songPlaying=false;songPosition = -1;songSeen=false
+        cr_transport(sound.core,false);cr_arrange(sound.core,nil,0)
+        cr_clock(sound.core,session.tempo,session.swing,Int32(pattern))
         overdub = false; sound.suspend(); savePluginStates(); flush()
     }
 
@@ -721,7 +795,7 @@ import SwiftUI
         }
     }
 
-    func bounce(resample: Bool) async {
+    func bounce(resample: Bool, fullSong:Bool = false) async {
         guard !busy, ready, !recording else { return }
         for slot in Slot.allCases where session.plugin(slot) != nil && sound.chain.unit(slot) == nil {
             message = "Restore or remove the unavailable plug-in before bouncing."; return
@@ -733,12 +807,13 @@ import SwiftUI
                 message = "Restore the plug-in for " + padName(n) + " before bouncing."; return
             }
         }
-        let hasKeys = session.patterns[pattern].enumerated().contains {
-            hasHits($0.offset) && session.pads[$0.offset].instrumentNote != nil && session.audible($0.offset)
-        }
+        let scenes=fullSong ? (session.arrangement ?? []) : [pattern]
+        guard !scenes.isEmpty else {message="Add scenes to the arrangement first.";return}
+        func hasSongHits(_ n:Int)->Bool {scenes.contains{b in (0..<session.laneSteps(b,n)).contains{session.patterns[b][n].on($0)}}}
+        let hasKeys=session.pads.indices.contains{hasSongHits($0) && session.pads[$0].instrumentNote != nil && session.audible($0)}
         if hasKeys && sound.chain.instrument == nil { message = "Load an instrument or mute its pad lanes before bouncing this pattern."; return }
         guard savePluginStates() else { return }
-        guard session.patterns[pattern].enumerated().contains(where: { hasHits($0.offset) && (session.pads[$0.offset].sample != nil || session.pads[$0.offset].instrumentNote != nil) && session.audible($0.offset) }) else {
+        guard session.pads.indices.contains(where: { hasSongHits($0) && (session.pads[$0].sample != nil || session.pads[$0].instrumentNote != nil) && session.audible($0) }) else {
             message = "Add a hit to this pattern before bouncing it."; return
         }
         busy = true; defer { busy = false }
@@ -747,12 +822,12 @@ import SwiftUI
         sound.suspend()
         defer { if resume { _ = startAudio() } }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let name = "Pattern " + bankLetters[pattern]
+        let name = fullSong ? "Song" : "Pattern " + bankLetters[pattern]
         let url = dir.appendingPathComponent("Light Studio - " + name + ".wav")
         let snapshot = session, p = pattern, engine = sound
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            try await engine.bounce(project:snapshot,pattern:p,to:url)
+            try await engine.bounce(project:snapshot,pattern:p,to:url,fullSong:fullSong)
             if resample {
                 let s = try await addFile(url, name: name + " bounce"); selectSample(s.id); changed(); flush()
                 try? FileManager.default.removeItem(at: dir)

@@ -290,7 +290,27 @@ static void bypass_tests(void) {
     cr_destroy(e);
     puts("Bypass preserves dry audio and wins over modulation/automation.");
 }
+static void arrangement_tests(void) {
+    CREngine *e=cr_create();assert(e);
+    float sound[512];for(int i=0;i<512;i++)sound[i]=.4f;
+    assert(cr_load(e,0,sound,256));
+    assert(cr_pad(e,0,(CRPad){.clip=0,.end=256,.level=1}));
+    assert(cr_pattern_beats(e,0,1));assert(cr_pattern_beats(e,1,1));
+    assert(cr_row(e,0,0,1));assert(cr_row(e,1,0,1));
+    float values[128];for(int i=0;i<128;i++)values[i]=NAN;
+    values[0]=.25f;assert(cr_scene_automation(e,1,0,0,values));
+    int32_t chain[]={0,1};
+    assert(cr_arrange(e,chain,2));assert(cr_clock(e,120,0,0));assert(cr_transport(e,true));
+    cr_render(e,left,right,22050);
+    assert(cr_song_position(e)==0);assert(left[40]>.35f);
+    cr_render(e,left,right,22050);
+    assert(cr_song_position(e)==1);assert(fabsf(left[40]-.1f)<.001f);
+    cr_render(e,left,right,512);assert(cr_song_position(e)==-1);assert(cr_step(e)==-1);
+    cr_destroy(e);
+    puts("Song scene transitions and scene-specific automation passed.");
+}
 int main(void) {
+    arrangement_tests();
     bypass_tests();
     modulation_and_saturation_tests();
     chop_loop_tests();

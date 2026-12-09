@@ -2,6 +2,8 @@ import Foundation
 
 let bankLetters = ["A", "B", "C", "D"]
 let sampleRate = 44_100
+let maxSampleSeconds = 600
+let sessionAudioSeconds = 720
 let demoVoices = ["Kick", "Snare", "Closed hat", "Open hat", "Low tom", "Clap", "Rim", "Shaker", "Sub kick", "High tom", "Tick", "Conga", "Zap", "Ride", "Woodblock", "Noise"]
 let discoVoices = ["Kick", "Snare", "Closed hat", "Open hat", "Handclap", "Tambourine", "Rim", "Shaker",
                    "Conga", "Bass pluck", "Disco stab", "Octave bass", "Low tom", "Ride", "Filter riser", "Downsweep"]
@@ -266,7 +268,38 @@ struct Lane: Codable {
     }
 }
 
+enum TrackSource: String, Codable, CaseIterable {
+    case drums="Drums", chops="Chops", sampler="Sampler", audio="Audio clips"
+}
+struct BankTrack: Codable, Equatable {
+    var name:String
+    var source:TrackSource
+}
 struct Session: Codable {
+    // Bank-backed tracks are an intermediate step toward unrestricted native tracks.
+    var tracks:[BankTrack]?
+    var sceneNames:[String]?
+    var arrangement:[Int]?
+    func track(_ bank:Int)->BankTrack {
+        tracks?[bank] ?? BankTrack(name:"Bank "+bankLetters[bank],source:.drums)
+    }
+    func sceneName(_ scene:Int)->String {sceneNames?[scene] ?? "Scene "+bankLetters[scene]}
+    func clipExists(bank:Int,scene:Int)->Bool {
+        patterns[scene][bank*16..<bank*16+16].contains { $0.pages.contains { $0 != 0 } }
+    }
+    mutating func copyClip(bank:Int,from:Int,to:Int,move:Bool)throws {
+        guard (0..<4).contains(bank),(0..<4).contains(from),(0..<4).contains(to),from != to,
+              clipExists(bank:bank,scene:from) else {throw StudioError("Choose a different, non-empty source clip.")}
+        guard !clipExists(bank:bank,scene:to) else {throw StudioError("Choose an empty clip slot.")}
+        guard beats(from)==beats(to) else {throw StudioError("Set the destination scene to the same length before copying.")}
+        let range=bank*16..<bank*16+16
+        let source=Array(patterns[from][range])
+        for (i,n) in range.enumerated(){patterns[to][n]=source[i];if move{patterns[from][n]=Lane()}}
+        let lanes=(automation ?? []).filter{$0.pattern==from && range.contains($0.target)}
+        var all=(automation ?? []).filter{ !($0.pattern==to && range.contains($0.target)) && !(move && $0.pattern==from && range.contains($0.target)) }
+        all += lanes.map { lane in var result=lane;result.pattern=to;return result }
+        automation=all
+    }
     var midiMappings:[MIDIBinding]?
     var keyboardMode:KeyboardMode?
     var firstMIDINote:Int?
@@ -337,14 +370,18 @@ struct Session: Codable {
                 lane.points.allSatisfy({(0..<128).contains($0.key) && lane.control.range.contains($0.value)})
             else {throw StudioError("This automation lane contains an invalid step or value.")}
         }
+        guard (tracks == nil || tracks?.count == 4),
+              (sceneNames == nil || sceneNames?.count == 4),
+              (arrangement?.count ?? 0)<=128,
+              (arrangement ?? []).allSatisfy({(0..<4).contains($0)}) else {throw StudioError("Invalid track or arrangement metadata.")}
         let ids = Set(samples.map(\.id))
         guard patternLengths.map({ $0.count == 4 && $0.allSatisfy { (1...32).contains($0) } }) ?? true, version == 1, pads.count == 64, patterns.count == 4, patterns.allSatisfy({ $0.count == 64 }),
               samples.count <= 32, ids.count == samples.count,
               samples.allSatisfy({ s in
-                  s.frames > 0 && s.frames <= 120 * sampleRate && s.file == URL(fileURLWithPath: s.file).lastPathComponent &&
+                  s.frames > 0 && s.frames <= maxSampleSeconds * sampleRate && s.file == URL(fileURLWithPath: s.file).lastPathComponent &&
                   (2...17).contains(s.cuts.count) && s.cuts[0] >= 0 && s.cuts[s.count] <= s.frames &&
                   (s.chopOptions.map { (0...100).contains($0.sensitivity) && (1...16).contains($0.equalCount) &&
-                      [1,2,4].contains($0.gridBeats) && $0.voices.count == s.count } ?? true) &&
+                      [1,2,4].contains($0.gridBeats) && $0.voices.count == s.count && (-24...24).contains($0.pitch ?? 0) } ?? true) &&
                   zip(s.cuts, s.cuts.dropFirst()).allSatisfy { $0.0 < $0.1 }
               }), pads.allSatisfy({ p in
                   guard let id = p.sample else { return true }
@@ -406,7 +443,7 @@ struct AutoLane: Codable {
         if !clear {
             for (i,v) in points where values.indices.contains(i) && control.range.contains(v) {values[i]=Float(v)}
         }
-        cr_automation(core,Int32(target),Int32(control.rawValue),&values)
+        cr_scene_automation(core,Int32(pattern),Int32(target),Int32(control.rawValue),&values)
     }
 }
 

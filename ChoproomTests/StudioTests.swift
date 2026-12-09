@@ -63,6 +63,21 @@ import CoreMIDI
         XCTAssertEqual(map.count, 4)
     }
 
+    func testTrackClipMoveAndArrangementRoundTrip() throws {
+        var p=Session()
+        p.tracks=(0..<4).map{BankTrack(name:"Track "+String($0+1),source:.chops)}
+        p.sceneNames=["Intro","Groove","Break","Main"];p.arrangement=[0,1,2,3,1]
+        p.patterns[0][16].set(3,on:true)
+        p.automation=[AutoLane(pattern:0,target:16,control:.cutoff,points:[0:500])]
+        try p.copyClip(bank:1,from:0,to:1,move:false)
+        XCTAssertTrue(p.patterns[0][16].on(3));XCTAssertTrue(p.patterns[1][16].on(3))
+        XCTAssertThrowsError(try p.copyClip(bank:1,from:0,to:1,move:false))
+        try p.copyClip(bank:1,from:1,to:2,move:true)
+        XCTAssertFalse(p.clipExists(bank:1,scene:1));XCTAssertTrue(p.clipExists(bank:1,scene:2))
+        XCTAssertTrue(p.automation?.contains{$0.pattern==2 && $0.target==16} == true)
+        let restored=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(p)).validated()
+        XCTAssertEqual(restored.arrangement,p.arrangement);XCTAssertEqual(restored.tracks,p.tracks)
+    }
     func testEffectBypassPreservesSettings() throws {
         var project=Session()
         project.rack.enabledEffects=["Saturation","Chorus","Compressor"]
