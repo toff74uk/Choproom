@@ -369,7 +369,7 @@ import CoreMIDI
 
     func testLandscapeKeepsAllPadTouchTargetsInOneHalf() async throws {
         let studio = Studio()
-        let host = UIHostingController(rootView: Console(studio:studio))
+        let host = UIHostingController(rootView: Console(studio:studio,initialPage:.pads))
         let window = UIWindow(frame:CGRect(x:0,y:0,width:667,height:375))
         window.rootViewController = host
         window.isHidden = false

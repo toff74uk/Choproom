@@ -357,7 +357,7 @@ import SwiftUI
         session.rack.bands=[0.5,0,-0.8,0.5]
         session.rack.compression=0.75
         session.rack.compressor=CompressorSettings(threshold:-12,ratio:2,attack:25,release:140,knee:6,makeup:0)
-        var limit=MasterLimit();limit.reference = .cd;limit.ceiling = -1;limit.drive=2;limit.release=120
+        var limit=MasterLimit();limit.reference = .cd;limit.ceiling = -0.3;limit.drive=2;limit.release=120
         session.limiter=limit
         session.outputLevel=1
     }

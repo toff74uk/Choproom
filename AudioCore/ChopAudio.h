@@ -125,8 +125,11 @@ typedef struct { float before, after; } CRSpectrumBin;
 // Reads one completed stereo Hann window, analyzed on the caller's thread in peak dBFS.
 bool cr_spectrum_read(CREngine *e, int target, int stage, CRSpectrumBin *bins, int count);
 bool cr_limiter(CREngine *e,bool enabled,float driveDB,float ceilingDB,float releaseMS);
+// Reconstruction-aware limiter: factor 4/8/16, partition hop 128/192/256.
+bool cr_limiter_tp(CREngine *e,bool enabled,float driveDB,float ceilingDB,float releaseMS,int factor,int hop);
+int cr_gr_read(const CREngine *e,float *reduction,int capacity);
 bool cr_reset_meter(CREngine *e);
-typedef struct { float momentary,integrated,truePeak,reduction; } CRLevels;
+typedef struct { float momentary,integrated,truePeak,reduction,shortTerm; } CRLevels;
 CRLevels cr_levels(const CREngine *e);
 // Meter taps match scope target numbers and report post-fader sample peaks.
 typedef struct { float left, right; } CRPeak;

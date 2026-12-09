@@ -1,15 +1,35 @@
-// Stereo-linked sample-peak limiter, followed by output metering at the engine's 44.1 kHz rate.
+// Stereo-linked limiter and output metering at 44.1 kHz.
+// Raised-cosine overlapping partitions form a unity partition of the signal.
+// Each partition receives a gain bounded by the sum of absolute reconstructed
+// contributions of every overlapping partition. Thus the selected finite
+// reconstruction grid is bounded by the reserved ceiling, even across gain changes.
+enum { GUARD_R=32, GUARD_HOP_MAX=256, GUARD_FACTOR_MAX=16, GUARD_SLOTS=8,
+       GUARD_RING=4096, GUARD_PART_MAX=(2*GUARD_HOP_MAX+2*GUARD_R+1)*GUARD_FACTOR_MAX,
+       GR_HISTORY=240 };
+typedef struct {
+    int64_t id;
+    float absValue[2][GUARD_PART_MAX],gain;
+} GuardPart;
 enum { TP_TAPS=32, LOUDNESS_BINS=1001, METER_HOP=CR_RATE/10 };
 typedef struct {
     bool enabled;
     float drive, ceiling, release, gain;
+    int factor,guardHop;
+    int64_t guardFrame;
+    float guardFIR[16][2*GUARD_R],guardWindow[2*GUARD_HOP_MAX+1];
+    float guardInput[2][GUARD_RING],guardDry[2][GUARD_RING];
+    GuardPart part[GUARD_SLOTS];
+    atomic_int grHistory[GR_HISTORY];
+    atomic_uint grCount;
+    unsigned grFrames;
+    float grMin;
     float fir[3][TP_TAPS], history[2][TP_TAPS*2];
     int cursor, frames, hop, hops;
     double k[2][5], state[2][2][2];
-    double energy, window[4], sums[LOUDNESS_BINS], total;
+    double energy, window[30], sums[LOUDNESS_BINS], total;
     uint64_t counts[LOUDNESS_BINS], blocks;
     float truePeak, minGain;
-    atomic_int published[4];
+    atomic_int published[5];
 } MasterLimiter;
 
 static void meter_reset(MasterLimiter *m) {
@@ -17,7 +37,14 @@ static void meter_reset(MasterLimiter *m) {
     m->energy=m->total=0;m->blocks=0;m->truePeak=0;m->minGain=1;
     memset(m->history,0,sizeof(m->history));memset(m->state,0,sizeof(m->state));
     memset(m->window,0,sizeof(m->window));memset(m->sums,0,sizeof(m->sums));memset(m->counts,0,sizeof(m->counts));
-    for(int i=0;i<4;i++) atomic_store(&m->published[i],i==3?0:-20000);
+    for(int i=0;i<5;i++) atomic_store(&m->published[i],i==3?0:-20000);
+    atomic_store(&m->grCount,0);m->grFrames=0;m->grMin=1;
+    for(int i=0;i<GR_HISTORY;i++)atomic_store(&m->grHistory[i],0);
+}
+static void guard_reset(MasterLimiter *m,int factor,int hop) {
+    m->factor=factor;m->guardHop=hop;m->guardFrame=0;
+    for(int i=0;i<GUARD_SLOTS;i++)m->part[i].id=-1;
+    if(factor)for(int i=0;i<=2*hop;i++)m->guardWindow[i]=.5f-.5f*cosf((float)(3.141592653589793*i/hop));
 }
 static void limiter_init(MasterLimiter *m) {
     const double pi=3.141592653589793;
@@ -37,19 +64,36 @@ static void limiter_init(MasterLimiter *m) {
     k=tan(pi*38.13547087602444/CR_RATE);q=.5003270373238773;a=1+k/q+k*k;
     double high[]={1,-2,1,2*(k*k-1)/a,(1-k/q+k*k)/a};
     memcpy(m->k[0],shelf,sizeof(shelf));memcpy(m->k[1],high,sizeof(high));
+    for(int p=1;p<16;p++){
+        double sum=0;
+        for(int k=0;k<2*GUARD_R;k++){
+            double x=k-GUARD_R+1-p/16.,w=.42+.5*cos(pi*x/GUARD_R)+.08*cos(2*pi*x/GUARD_R);
+            double v=fabs(x)>=GUARD_R?0:w*sin(pi*x)/(pi*x);
+            m->guardFIR[p][k]=(float)v;sum+=v;
+        }
+        for(int k=0;k<2*GUARD_R;k++)m->guardFIR[p][k]/=(float)sum;
+    }
     m->gain=1;
-    for(int i=0;i<4;i++) atomic_init(&m->published[i],0);
+    for(int i=0;i<5;i++) atomic_init(&m->published[i],0);
+    atomic_init(&m->grCount,0);
+    for(int i=0;i<GR_HISTORY;i++)atomic_init(&m->grHistory[i],0);
+    guard_reset(m,0,128);
     meter_reset(m);
 }
 static int loudness_readout(double energy) {
     return energy>1e-18 ? (int)lrint(100*(-.691+10*log10(energy))) : -20000;
 }
 static void meter_publish(MasterLimiter *m) {
-    m->window[m->hop]=m->energy/METER_HOP;m->hop=(m->hop+1)%4;
-    if(m->hops<4) m->hops++;
+    m->window[m->hop]=m->energy/METER_HOP;m->hop=(m->hop+1)%30;
+    if(m->hops<30)m->hops++;
     m->energy=0;m->frames=0;
-    if(m->hops==4) {
-        double mean=(m->window[0]+m->window[1]+m->window[2]+m->window[3])*.25;
+    if(m->hops==30){
+        double sum=0;for(int i=0;i<30;i++)sum+=m->window[i];
+        atomic_store(&m->published[4],loudness_readout(sum/30));
+    }
+    if(m->hops>=4) {
+        double mean=0;
+        for(int i=1;i<=4;i++)mean+=m->window[(m->hop+30-i)%30]*.25;
         int moment=loudness_readout(mean);
         atomic_store(&m->published[0],moment);
         if(mean>=pow(10,(-70+.691)/10)) {
@@ -80,16 +124,102 @@ static void meter_channel(MasterLimiter *m,int ch,float x) {
     }
     m->energy+=y*y;
 }
+static void gain_history(MasterLimiter *m,float gain) {
+    m->grMin=fminf(m->grMin,gain);
+    if(++m->grFrames>=CR_RATE/40) {
+        unsigned n=atomic_load_explicit(&m->grCount,memory_order_relaxed);
+        int v=(int)lrintf(-2000*log10f(fmaxf(m->grMin,1e-10f)));
+        atomic_store(&m->grHistory[n%GR_HISTORY],v);
+        atomic_store_explicit(&m->grCount,n+1,memory_order_release);
+        m->grFrames=0;m->grMin=1;
+    }
+}
+static void guard_part(MasterLimiter *m,int64_t id) {
+    int b=m->guardHop,f=m->factor,len=(2*b+2*GUARD_R+1)*f;
+    GuardPart *p=&m->part[id%GUARD_SLOTS];p->id=id;p->gain=1;
+    int64_t start=id*b-b;
+    float x[2][2*GUARD_HOP_MAX+1],peak=0;
+    for(int i=0;i<=2*b;i++){
+        int64_t n=start+i;
+        for(int ch=0;ch<2;ch++){
+            float y=n<0?0:m->guardInput[ch][n%GUARD_RING]*m->guardWindow[i];
+            x[ch][i]=y;peak=fmaxf(peak,fabsf(y));
+        }
+    }
+    if(peak==0){for(int ch=0;ch<2;ch++)memset(p->absValue[ch],0,(size_t)len*sizeof(float));return;}
+    for(int i=0;i<2*b+2*GUARD_R+1;i++){
+        int base=i-GUARD_R;
+        for(int ch=0;ch<2;ch++){
+            p->absValue[ch][i*f]=base>=0 && base<=2*b?fabsf(x[ch][base]):0;
+            int first=base-GUARD_R+1;
+            int lo=first<0?-first:0,hi=2*b-first+1;
+            if(hi>2*GUARD_R)hi=2*GUARD_R;
+            for(int phase=1;phase<f;phase++){
+                const float *h=m->guardFIR[phase*16/f];
+                float y=0;for(int k=lo;k<hi;k++)y+=h[k]*x[ch][first+k];
+                p->absValue[ch][i*f+phase]=fabsf(y);
+            }
+        }
+    }
+}
+static void guard_cap(MasterLimiter *m,int64_t id) {
+    if(id<0)return;
+    int b=m->guardHop,f=m->factor,len=(2*b+2*GUARD_R+1)*f;
+    GuardPart *p=&m->part[id%GUARD_SLOTS];float peak=0;
+    for(int q=0;q<len;q++){
+        float l=0,r=0;
+        for(int shift=-2;shift<=2;shift++){
+            int64_t n=id+shift;int k=q-shift*b*f;
+            if(n<0||k<0||k>=len)continue;
+            GuardPart *a=&m->part[n%GUARD_SLOTS];
+            if(a->id!=n)continue;
+            l+=a->absValue[0][k];r+=a->absValue[1][k];
+        }
+        peak=fmaxf(peak,fmaxf(l,r));
+    }
+    // Reserve 0.4 dB against between-grid and finite-kernel reconstruction error.
+    float required=fminf(1,m->ceiling*.9549926f/fmaxf(peak,1e-20f));
+    float previous=id>0?m->part[(id-1)%GUARD_SLOTS].gain:1;
+    p->gain=fminf(required,1-(1-previous)*powf(m->release,b));
+}
+static void guard_tick(MasterLimiter *m,float l,float r,float outGain,float *outL,float *outR,ScopeTap *scope) {
+    int b=m->guardHop;int64_t n=m->guardFrame++;
+    int pos=(int)(n%GUARD_RING);
+    float dryL=l*outGain,dryR=r*outGain;
+    m->guardDry[0][pos]=dryL;m->guardDry[1][pos]=dryR;
+    m->guardInput[0][pos]=dryL*m->drive;m->guardInput[1][pos]=dryR*m->drive;
+    if((n+1)%b==0){
+        int64_t id=(n+1)/b-1;
+        guard_part(m,id);guard_cap(m,id-2);
+    }
+    int64_t t=n-4*b;
+    float gain=1,beforeL=0,beforeR=0;
+    *outL=*outR=0;
+    if(t>=0){
+        int64_t id=t/b;int i=(int)(t%b),p=(int)(t%GUARD_RING);
+        float w=m->guardWindow[i];
+        // w rises from zero to one over the first half of a partition.
+        gain=(1-w)*m->part[id%GUARD_SLOTS].gain+w*m->part[(id+1)%GUARD_SLOTS].gain;
+        beforeL=m->guardDry[0][p];beforeR=m->guardDry[1][p];
+        if(m->enabled){*outL=m->guardInput[0][p]*gain;*outR=m->guardInput[1][p]*gain;}
+        else {*outL=beforeL;*outR=beforeR;gain=1;}
+    }
+    if(scope){scope_sample(scope,beforeL,beforeR);scope_sample(scope+1,*outL,*outR);}
+    m->minGain=fminf(m->minGain,gain);gain_history(m,gain);
+}
 static void limiter_render(MasterLimiter *m,float outGain,float *left,float *right,int frames,ScopeTap *scope) {
     for(int i=0;i<frames;i++) {
-        if(scope) scope_sample(scope,left[i],right[i]);
-        float l=left[i]*m->drive,r=right[i]*m->drive;
-        float peak=fmaxf(fabsf(l),fabsf(r));
-        float required=peak>m->ceiling ? m->ceiling/peak : 1;
-        m->gain=fminf(required,1-(1-m->gain)*m->release);
-        m->minGain=fminf(m->minGain,m->gain);
-        if(scope) scope_sample(scope+1,l*m->gain,r*m->gain);
-        left[i]=l*m->gain*outGain;right[i]=r*m->gain*outGain;
+        if(m->factor)guard_tick(m,left[i],right[i],outGain,&left[i],&right[i],scope);
+        else {
+            if(scope)scope_sample(scope,left[i],right[i]);
+            float l=left[i]*m->drive*outGain,r=right[i]*m->drive*outGain;
+            float peak=fmaxf(fabsf(l),fabsf(r));
+            float required=peak>m->ceiling?m->ceiling/peak:1;
+            m->gain=fminf(required,1-(1-m->gain)*m->release);
+            m->minGain=fminf(m->minGain,m->gain);gain_history(m,m->gain);
+            left[i]=l*m->gain;right[i]=r*m->gain;
+            if(scope)scope_sample(scope+1,left[i],right[i]);
+        }
         meter_channel(m,0,left[i]);meter_channel(m,1,right[i]);
         m->cursor=(m->cursor+TP_TAPS-1)%TP_TAPS;
         if(++m->frames==METER_HOP) meter_publish(m);

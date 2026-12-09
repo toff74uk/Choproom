@@ -424,10 +424,23 @@ bool cr_spectrum_read(CREngine *e,int target,int stage,CRSpectrumBin *bins,int c
 bool cr_limiter(CREngine *e,bool on,float drive,float ceiling,float release) {
     return send(e,(Command){.kind=LIMITER,.bank=on,.a=drive,.b=ceiling,.points={release}});
 }
+bool cr_limiter_tp(CREngine *e,bool on,float drive,float ceiling,float release,int factor,int hop) {
+    if((factor!=4 && factor!=8 && factor!=16)||(hop!=128 && hop!=192 && hop!=256))return false;
+    return send(e,(Command){.kind=LIMITER,.bank=on,.a=drive,.b=ceiling,.points={release,(float)factor,(float)hop}});
+}
+int cr_gr_read(const CREngine *e,float *reduction,int capacity) {
+    if(!e||!reduction||capacity<=0)return 0;
+    const MasterLimiter *m=&e->limiter;
+    unsigned end=atomic_load_explicit(&m->grCount,memory_order_acquire),count=end;
+    if(count>GR_HISTORY)count=GR_HISTORY;
+    if(count>(unsigned)capacity)count=(unsigned)capacity;
+    for(unsigned i=0;i<count;i++)reduction[i]=atomic_load(&m->grHistory[(end-count+i)%GR_HISTORY])/100.f;
+    return (int)count;
+}
 bool cr_reset_meter(CREngine *e) {return send(e,(Command){.kind=RESET_METER});}
 CRLevels cr_levels(const CREngine *e) {
     const atomic_int *p=e->limiter.published;
-    return (CRLevels){atomic_load(p)/100.f,atomic_load(p+1)/100.f,atomic_load(p+2)/100.f,atomic_load(p+3)/100.f};
+    return (CRLevels){atomic_load(p)/100.f,atomic_load(p+1)/100.f,atomic_load(p+2)/100.f,atomic_load(p+3)/100.f,atomic_load(p+4)/100.f};
 }
 void cr_monitor_peaks(CREngine *e, bool enabled) {
     atomic_store_explicit(&e->monitorPeaks, enabled, memory_order_relaxed);
@@ -451,7 +464,7 @@ static void collect_peak(CREngine *e, int target, const float *left, const float
     p->left=fmaxf(p->left,l*gainL); p->right=fmaxf(p->right,r*gainR);
 }
 void cr_scale_output(CREngine *e,float *left,float *right,int frames) {
-    if(e->limiter.enabled) {
+    if(e->limiter.enabled || e->limiter.factor) {
         limiter_render(&e->limiter,e->outputLevel,left,right,frames,atomic_load(&e->scope.active)==64 ? e->scope.taps+8 : NULL);
     } else {
         ScopeTap *scope=atomic_load(&e->scope.active)==64 ? e->scope.taps+8 : NULL;
@@ -808,7 +821,9 @@ static void consume(CREngine *e) {
             case RESET_METER: meter_reset(&e->limiter);break;
             case LIMITER: {
                 MasterLimiter *m=&e->limiter;
-                if(m->enabled != (bool)c.bank) {meter_reset(m);m->gain=1;}
+                int factor=(int)c.points[1],hop=factor?(int)c.points[2]:128;
+                if(m->factor!=factor||m->guardHop!=hop){guard_reset(m,factor,hop);meter_reset(m);m->gain=1;}
+                else if(m->enabled!=(bool)c.bank){meter_reset(m);m->gain=1;}
                 m->enabled=c.bank;m->drive=powf(10,clampf(c.a,-12,24)/20);
                 m->ceiling=powf(10,clampf(c.b,-12,0)/20);
                 m->release=expf(-1000/(CR_RATE*clampf(c.points[0],10,1000)));
@@ -1213,7 +1228,7 @@ static void render_blocks(CREngine *e,float *left,float *right,int frames,bool m
 }
 void cr_render_sources(CREngine *e,float *left,float *right,int frames) { render_blocks(e,left,right,frames,false); }
 void cr_process_master(CREngine *e,float *left,float *right,int frames) {
-    process_rack(&e->master,e->bpm,e->playing?e->blockStart*e->bpm/(60.*CR_RATE):-1,left,right,frames,!e->limiter.enabled,atomic_load(&e->scope.active)==64 ? e->scope.taps : NULL);
+    process_rack(&e->master,e->bpm,e->playing?e->blockStart*e->bpm/(60.*CR_RATE):-1,left,right,frames,!e->limiter.enabled && !e->limiter.factor,atomic_load(&e->scope.active)==64 ? e->scope.taps : NULL);
 }
 void cr_render(CREngine *e,float *left,float *right,int frames) {
     render_blocks(e,left,right,frames,true);

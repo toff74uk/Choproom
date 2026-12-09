@@ -348,7 +348,51 @@ static void synth_tests(void) {
     assert(energy(left,7000,8192)<1e-5);
     cr_destroy(e);puts("Native analogue, additive, FM and wavetable morph voices, polyphonic MIDI and release passed.");
 }
+static void true_peak_guard_tests(void) {
+    enum {L=4096,DELAY=512};
+    static float source[L],a[L+DELAY],b[L+DELAY],ref[L+DELAY];
+    const double pi=3.141592653589793;
+    for(int i=0;i<L;i++)source[i]=(float)(.98*sin(pi*.5*i+pi*.25));
+    for(int mode=0;mode<3;mode++){
+        CREngine *e=cr_create();assert(e);
+        assert(cr_limiter_tp(e,true,0,-1,80,4<<mode,128));
+        for(int at=0;at<L+DELAY;){
+            int n=L+DELAY-at<239?L+DELAY-at:239;
+            cr_begin_block(e,a+at,b+at,n);
+            for(int j=0;j<n;j++)a[at+j]=b[at+j]=at+j<L?source[at+j]:0;
+            cr_scale_output(e,a+at,b+at,n);at+=n;
+        }
+        assert(energy(a,0,DELAY)==0 && energy(a,DELAY,L+DELAY)>1);
+        for(int i=DELAY;i<L+DELAY;i++)assert(a[i]==b[i]);
+        // Independent 128-tap Blackman-sinc estimate at 16x, including end context.
+        double peak=0;
+        for(int i=0;i<L;i++)for(int p=0;p<16;p++){
+            double sum=0,norm=0;
+            if(!p){peak=fmax(peak,fabs(a[DELAY+i]));continue;}
+            for(int k=-63;k<=64;k++){
+                double x=k-p/16.,w=.42+.5*cos(pi*x/64)+.08*cos(2*pi*x/64);
+                double h=w*sin(pi*x)/(pi*x);norm+=h;
+                int n=i+k;if(n>=0 && n<L)sum+=a[DELAY+n]*h;
+            }
+            peak=fmax(peak,fabs(sum/norm));
+        }
+        assert(20*log10(peak)<=-1.0);
+        if(mode==0)memcpy(ref,a,sizeof(a));
+        cr_destroy(e);
+    }
+    CREngine *e=cr_create();assert(e);assert(cr_limiter_tp(e,true,0,-1,80,4,128));
+    for(int at=0;at<L+DELAY;){
+        int n=L+DELAY-at<CR_BLOCK?L+DELAY-at:CR_BLOCK;
+        cr_begin_block(e,a+at,b+at,n);
+        for(int j=0;j<n;j++)a[at+j]=b[at+j]=at+j<L?source[at+j]:0;
+        cr_scale_output(e,a+at,b+at,n);at+=n;
+    }
+    assert(memcmp(ref,a,sizeof(a))==0);
+    cr_destroy(e);
+    puts("4x/8x/16x reconstruction guard, independent 16x peak estimate, latency and block invariance passed.");
+}
 int main(void) {
+    true_peak_guard_tests();
     synth_tests();
     creative_effect_tests();
     arrangement_tests();

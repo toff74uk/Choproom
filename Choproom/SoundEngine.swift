@@ -122,13 +122,29 @@ final class SoundEngine {
         cr_transport(offline, true)
         let file = try SampleIO.output(url)
         let length = Int((Double(sampleRate) * 60 * Double(scenes.reduce(0){$0+project.beats($1)}) / project.tempo).rounded())
-        var written = 0
-        while written < length {
-            let n = min(1024, length - written)
-            buffer.frameLength = AVAudioFrameCount(n)
-            let status = renderer.process(offline,left:buffer.floatChannelData![0],right:buffer.floatChannelData![1],frames:n)
-            guard status == noErr else { throw StudioError("A plug-in could not render this pattern (audio error " + String(status) + ").") }
-            try file.write(from: buffer); written += n
+        let delay=project.limiter?.latencyFrames ?? 0,total=length+delay
+        var rendered=0,written=0,seed:UInt32=0x9f8312ab
+        func noise()->Float {seed ^= seed<<13;seed ^= seed>>17;seed ^= seed<<5;return Float(seed)/Float(UInt32.max)}
+        while rendered<total {
+            if rendered==length {cr_transport(offline,false)}
+            let n=min(1024,rendered<length ? length-rendered:total-rendered)
+            buffer.frameLength=AVAudioFrameCount(n)
+            let status=renderer.process(offline,left:buffer.floatChannelData![0],right:buffer.floatChannelData![1],frames:n)
+            guard status==noErr else {throw StudioError("A plug-in could not render this song (audio error "+String(status)+").")}
+            let skip=min(n,max(0,delay-rendered)),count=min(n-skip,length-written)
+            if count>0 {
+                let dither=fullSong && project.limiter?.reference == .cd
+                for ch in 0..<2 {
+                    let samples=buffer.floatChannelData![ch]
+                    for i in 0..<count {
+                        let x=samples[i+skip]
+                        samples[i]=dither ? x+(noise()-noise())/32768:x
+                    }
+                }
+                buffer.frameLength=AVAudioFrameCount(count)
+                try file.write(from:buffer);written+=count
+            }
+            rendered+=n
         }
     }
 }

@@ -622,7 +622,15 @@ struct MasterLimit:Codable {
     var reference=DeliveryReference.stream
     var drive=0.0,ceiling = -1.0,release=100.0
     var bypassed:Bool?
+    var truePeak:Bool?=true
+    var factor:Int?=4
+    var guardHop:Int?=128
+    var oversampling:Int {let x=factor ?? 4;return [4,8,16].contains(x) ? x:4}
+    var lookaheadHop:Int {let x=guardHop ?? 128;return [128,192,256].contains(x) ? x:128}
+    var latencyFrames:Int {truePeak == true ? 4*lookaheadHop:0}
     func sync(_ core:OpaquePointer,enabled:Bool) {
-        cr_limiter(core,enabled && bypassed != true,Float(drive),Float(ceiling),Float(release))
+        if enabled && truePeak == true {
+            cr_limiter_tp(core,bypassed != true,Float(drive),Float(ceiling),Float(release),Int32(oversampling),Int32(lookaheadHop))
+        } else {cr_limiter(core,enabled && bypassed != true,Float(drive),Float(ceiling),Float(release))}
     }
 }

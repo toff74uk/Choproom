@@ -1734,19 +1734,44 @@ private struct LimiterPanel: View {
                 } label: {Image(systemName:"ellipsis").frame(width:32,height:32)}
                     .accessibilityLabel("Master limiter options")
             }
-            if compact {
-                MasteringSpectrum(studio: studio, target: 64, stage: 7, rack: studio.session.rack, node: .constant(.one))
-                    .frame(height: displayHeight)
-            } else {
-                EffectWaveforms(studio: studio, target: 64, stage: 7, height: displayHeight)
-            }
+            EffectWaveforms(studio:studio,target:64,stage:7,height:displayHeight)
+                .overlay(alignment:.bottom){
+                    TimelineView(.animation(minimumInterval:1.0/40)){_ in
+                        Canvas {ctx,size in
+                            var data=Array(repeating:Float(0),count:240)
+                            let n=Int(cr_gr_read(studio.sound.core,&data,240))
+                            guard n>1 else{return}
+                            var p=Path()
+                            for i in 0..<n {
+                                let point=CGPoint(x:size.width*CGFloat(240-n+i)/239,
+                                                  y:size.height*CGFloat(min(24,max(0,data[i])))/24)
+                                if i==0{p.move(to:point)}else{p.addLine(to:point)}
+                            }
+                            ctx.stroke(p,with:.color(Color.white.opacity(0.9)),lineWidth:1.2)
+                        }
+                    }.frame(height:max(35,displayHeight*0.34)).background(Paint.ground.opacity(0.8))
+                        .accessibilityLabel("Gain reduction history").allowsHitTesting(false)
+                }
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 4) {
                         ParameterKnob(label: "Input", readout: String(format: "%+.1f dB", settings.drive), value: bind(\.drive), range: -12...24)
-                        ParameterKnob(label: "Ceiling", readout: String(format: "%.1f dBFS", settings.ceiling), value: bind(\.ceiling), range: -12...0)
+                        ParameterKnob(label: "Ceiling", readout: String(format:settings.truePeak == true ? "%.1f dBTP":"%.1f dBFS",settings.ceiling), value: bind(\.ceiling), range: -12...0)
                         ParameterKnob(label: "Release", readout: String(format: "%.0f ms", settings.release), value: bind(\.release), range: 10...1000, logarithmic: true)
                     }
+                    HStack(spacing:5) {
+                        Toggle("True peak",isOn:Binding(get:{settings.truePeak == true},set:{v in var n=settings;n.truePeak=v;studio.setLimiter(n)}))
+                            .toggleStyle(.button).disabled(studio.playing)
+                        if settings.truePeak == true {
+                            Picker("Oversampling",selection:Binding(get:{settings.oversampling},set:{v in var n=settings;n.factor=v;studio.setLimiter(n)})){
+                                ForEach([4,8,16],id:\.self){Text("\($0)×").tag($0)}
+                            }.labelsHidden().disabled(studio.playing)
+                            Picker("Lookahead",selection:Binding(get:{settings.lookaheadHop},set:{v in var n=settings;n.guardHop=v;studio.setLimiter(n)})){
+                                ForEach([128,192,256],id:\.self){Text(String(format:"%.1f ms",Double($0)*1000/44100)).tag($0)}
+                            }.labelsHidden().disabled(studio.playing)
+                            Text(String(format:"Delay %.1f ms",Double(settings.latencyFrames)*1000/44100)).font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }.font(.caption2)
                     HStack {
                         Picker("Reference", selection: Binding(get: { settings.reference }, set: { ref in
                             var next = settings; next.reference = ref; next.ceiling = ref.ceiling; studio.setLimiter(next)
@@ -1758,7 +1783,9 @@ private struct LimiterPanel: View {
                         HStack(spacing: 8) {
                             Text("GR " + reading(m.reduction, "dB"))
                             Text("Peak " + reading(m.truePeak, "dBTP"))
-                            if !compact { Text("Integrated " + reading(m.integrated, "LUFS")) }
+                            Text("M "+reading(m.momentary,"LUFS"))
+                            Text("S "+reading(m.shortTerm,"LUFS"))
+                            Text("I "+reading(m.integrated,"LUFS"))
                         }.font(.system(size: 10, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
                     }
                     Button("Reset measurements") { _ = cr_reset_meter(studio.sound.core) }.font(.caption2)
