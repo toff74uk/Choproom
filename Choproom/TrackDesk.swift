@@ -22,6 +22,7 @@ struct TrackDesk:View {
     @State private var editOrigin=SongPage.arrange
     @State private var rackPad=0
     @State private var rackMixer=false
+    @State private var rackSampleEditing=false
     @State private var rackFX:RackPadChoice?
     @State private var importPad=0
     @State private var selectedTrack:UUID?
@@ -182,7 +183,7 @@ struct TrackDesk:View {
         }
     }
     private func select(_ id:UUID,clip:UUID?=nil){
-        if selectedTrack != id{selectedClip=nil;rackPad=0;rackMixer=false}
+        if selectedTrack != id{selectedClip=nil;rackPad=0;rackMixer=false;rackSampleEditing=false}
         selectedTrack=id;studio.selectSongTrack(id)
         if let clip{selectedClip=clip;if let at=song.clip(clip)?.position{cursor=at}}
     }
@@ -509,8 +510,9 @@ struct TrackDesk:View {
     private func rackDesk(_ tr:SongTrack)->some View {
         VStack(spacing:4) {
             HStack(spacing:4) {
-                Button("Pads"){rackMixer=false}.buttonStyle(FXButtonStyle(active: !rackMixer))
-                Button("Rack Mix"){rackMixer=true}.buttonStyle(FXButtonStyle(active:rackMixer))
+                Button("Pads"){rackMixer=false;rackSampleEditing=false}.buttonStyle(FXButtonStyle(active: !rackMixer && !rackSampleEditing))
+                Button("Sample"){rackSampleEditing=true;rackMixer=false}.buttonStyle(FXButtonStyle(active:rackSampleEditing))
+                Button("Rack Mix"){rackMixer=true;rackSampleEditing=false}.buttonStyle(FXButtonStyle(active:rackMixer))
                 Button("Rack FX"){if let id=tr.rackBus{busFX=BusChoice(id:id)}}.buttonStyle(FXButtonStyle())
                 Button("Sequence") {
                     if let c=song.clips(for:tr.id).first {select(tr.id,clip:c.id);editor = .notes}
@@ -529,6 +531,10 @@ struct TrackDesk:View {
                         }.frame(height:geo.size.height)
                     }
                 }
+            } else if rackSampleEditing {
+                SongSampleDesk(studio:studio,track:tr,clip:nil,importFile:{
+                    importTrack=tr.id;importPad=rackPad;importer=true
+                },library:{importTrack=tr.id;importPad=rackPad;library=true},rackKey:rackPad).id(rackPad)
             } else if let slot=tr.renderStrip(rackPad) {
                 HStack(spacing:6) {
                     GeometryReader{geo in
@@ -798,6 +804,8 @@ struct SongNoteDesk:View {
     @State private var undoStack:[[SongNote]]=[]
     @State private var redoStack:[[SongNote]]=[]
     @State private var knobEditing=false
+    @State private var preciseParameter:String?
+    @State private var preciseText=""
     private var current:SongClip{studio.song.clip(clip.id) ?? clip}
     private var selected:[SongNote]{current.notes.filter{selectedNotes.contains($0.id)}}
     private var selection:SongNote?{selected.count == 1 ? selected.first:nil}
@@ -828,7 +836,11 @@ struct SongNoteDesk:View {
             keyboard
         }.onChange(of:current.notes.map(\.id)){_,ids in
             selectedNotes.formIntersection(ids)
-        }
+        }.alert("Set "+(preciseParameter ?? "value"),isPresented:Binding(get:{preciseParameter != nil},set:{if !$0{preciseParameter=nil}})) {
+            TextField("Value",text:$preciseText).keyboardType(.numbersAndPunctuation)
+            Button("Apply"){applyPrecise();preciseParameter=nil}
+            Button("Cancel",role:.cancel){preciseParameter=nil}
+        }message:{Text(relative ? "Relative: enter a change to apply to each selected hit.":"Absolute: enter the exact value for every selected hit.")}
     }
     private var toolbar:some View {
         HStack(spacing:5){
@@ -889,6 +901,12 @@ struct SongNoteDesk:View {
                             n.microShiftMS=min(60,max(-60,n.shiftMS+Double.random(in:-8...8)))
                             n.velocity=min(1,max(0.01,n.velocity+Double.random(in:-0.06...0.06)))
                         }}
+                        Menu("Enter exact value") {
+                            ForEach(["Velocity","Chance","Shift","Length","Ratchets"],id:\.self){parameter in
+                                Button(parameter){preciseText="";preciseParameter=parameter}
+                            }
+                        }
+                        Button("Reset timing, chance and ratchets"){editSelected{n in n.microShiftMS=0;n.probability=100;n.ratchets=1}}
                         Button("Copy"){clipboard=selected}
                         Button("Duplicate"){clipboard=selected;paste(at:(selected.map{$0.tick+$0.length}.max() ?? anchorTick))}
                         Button("Delete selected",role:.destructive){let ids=selectedNotes;changeNotes{$0.removeAll{ids.contains($0.id)}};selectedNotes=[]}
@@ -953,7 +971,7 @@ struct SongNoteDesk:View {
                 let value=min(range.upperBound,max(range.lowerBound,relative ? note[keyPath:key]+delta:target))
                 if label=="Shift"{note.microShiftMS=value.rounded()}else{note.velocity=value}
             }
-        }),compact:true,onEditingChanged:editKnob).frame(width:88)
+        }),compact:true,onEditingChanged:editKnob,resetValue:(label=="Shift" ? (0-range.lowerBound)/span : (100.0/127-range.lowerBound)/span)).frame(width:88)
     }
     private func groupDial(_ label:String,key:KeyPath<SongNote,Int>,range:ClosedRange<Double>,format:@escaping(Double)->String)->some View {
         let span=range.upperBound-range.lowerBound
@@ -966,7 +984,22 @@ struct SongNoteDesk:View {
                 else if label=="Ratchets"{note.ratchets=value}
                 else {note.length=min(current.length-note.tick,value);if isSample{note.gateSample=true}}
             }
-        }),compact:true,onEditingChanged:editKnob).frame(width:88)
+        }),compact:true,onEditingChanged:editKnob,resetValue:label=="Chance" ? 1:0).frame(width:88)
+    }
+    private func applyPrecise() {
+        guard let parameter=preciseParameter,let value=Double(preciseText.replacingOccurrences(of:",",with:".")),value.isFinite else{return}
+        editSelected{n in
+            switch parameter {
+            case "Velocity":n.velocity=min(1,max(0.01,relative ? n.velocity+value/127:value/127))
+            case "Chance":n.probability=Int(min(100,max(0,relative ? Double(n.chancePercent)+value:value)).rounded())
+            case "Shift":n.microShiftMS=min(60,max(-60,relative ? n.shiftMS+value:value))
+            case "Length":
+                n.length=Int(min(Double(current.length-n.tick),max(1,relative ? Double(n.length)+value:value)).rounded())
+                if isSample{n.gateSample=true}
+            case "Ratchets":n.ratchets=Int(min(8,max(1,relative ? Double(n.repeatCount)+value:value)).rounded())
+            default:break
+            }
+        }
     }
     private func moveSelected(_ offset:Int) {
         guard selected.allSatisfy({$0.tick+offset>=0 && $0.tick+$0.length+offset<=current.length}) else{return}
@@ -1156,11 +1189,13 @@ private struct SongSampleDesk:View{
     @ObservedObject var studio:Studio
     let track:SongTrack,clip:SongClip?
     let importFile:()->Void,library:()->Void
+    var rackKey:Int?=nil
+    private var slot:Int{track.renderStrip(rackKey ?? 0) ?? track.strip}
     @State private var span=1.0
     @State private var origin=0.0
     @State private var addMarker=false
     @State private var repeatPreview=false
-    private var pad:Pad{studio.session.pads[track.strip]}
+    private var pad:Pad{studio.session.pads[slot]}
     private var clipRegion:SongSampleRegion?{track.kind == .audio && clip?.track==track.id ? clip?.notes.first?.region:nil}
     private var source:Sample?{studio.session.samples.first{$0.id==(clipRegion?.asset ?? pad.sample)}}
     private var part:Int{min(max(0,studio.slice),max(0,(source?.count ?? 1)-1))}
@@ -1174,10 +1209,10 @@ private struct SongSampleDesk:View{
             let b=pad.region(in:source) ?? ChopRegion(start:0,end:source.frames)
             var r=SongSampleRegion(asset:source.id,start:b.start,end:b.end,pitch:pad.semitones,reverse:pad.reverse,stretch:pad.playbackMode == .stretch)
             change(&r)
-            studio.mixPad(track.strip,\.chopRegion,ChopRegion(start:r.start,end:r.end))
-            studio.mixPad(track.strip,\.semitones,r.pitch)
-            studio.mixPad(track.strip,\.reverse,r.reverse)
-            studio.mixPad(track.strip,\.sampleMode,r.stretch ? .stretch:.repitch)
+            studio.mixPad(slot,\.chopRegion,ChopRegion(start:r.start,end:r.end))
+            studio.mixPad(slot,\.semitones,r.pitch)
+            studio.mixPad(slot,\.reverse,r.reverse)
+            studio.mixPad(slot,\.sampleMode,r.stretch ? .stretch:.repitch)
         }
     }
     var body:some View{
@@ -1221,8 +1256,8 @@ private struct SongSampleDesk:View{
                         Toggle("Reverse",isOn:Binding(get:{r.reverse},set:{v in updateRegion{$0.reverse=v}})).toggleStyle(.button)
                         Toggle("Stretch",isOn:Binding(get:{r.stretch},set:{v in updateRegion{$0.stretch=v}})).toggleStyle(.button)
                         Spacer(minLength:0)
-                        Button("Preview",systemImage:"speaker.wave.2"){if let c=clip,track.kind == .audio{studio.playTrackSong(launch:[c.id])}else{_=studio.auditionSongNote(track:track.id,key:0)}}
-                        Button("Stop",systemImage:"stop.fill"){studio.stopChopPreview();studio.stopTrackSong();cr_release(studio.sound.core,Int32(track.strip))}
+                        Button("Preview",systemImage:"speaker.wave.2"){if let c=clip,track.kind == .audio{studio.playTrackSong(launch:[c.id])}else{_=studio.auditionSongNote(track:track.id,key:rackKey ?? 0)}}
+                        Button("Stop",systemImage:"stop.fill"){studio.stopChopPreview();studio.stopTrackSong();cr_release(studio.sound.core,Int32(slot))}
                     }.font(.caption).buttonStyle(.bordered).disabled(studio.playing)
                     if track.kind == .audio,let c=clip,c.track==track.id,let n=c.notes.first {
                         audioEventControls(c,n)

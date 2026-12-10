@@ -149,6 +149,65 @@ import CoreMIDI
         let reopened=try JSONDecoder().decode(Session.self,from:Data(contentsOf:root.appendingPathComponent("session.json"))).validated()
         XCTAssertEqual(reopened.trackSong?.clips.first?.notes.count,2)
     }
+    func testDrumRackTimingAndIndependentRouting() throws {
+        var p=Session()
+        p.tempo=120
+        let asset=Sample(id:UUID(),name:"Kit",file:"kit.wav",frames:44100,peaks:[0.3],attacks:[],cuts:[0,44100])
+        p.samples=[asset]
+        let group=MixerGroup(name:"Drums",members:Set(0..<16))
+        p.groups=[group]
+        var tr=SongTrack(name:"Drums",kind:.drumRack,strip:0)
+        tr.rackStrips=Array(0..<16);tr.rackBus=group.id;tr.rackSwing=54
+        for n in [0,1] {
+            p.pads[n]=Pad(sample:asset.id,level:0.65,choke:1)
+        }
+        var rack=Rack();rack.drive=0.5;p.pads[1].fx=rack
+        var kick=SongNote(tick:0,length:1,key:0,velocity:0.9)
+        kick.probability=100
+        var snare=SongNote(tick:5,length:1,key:1,velocity:0.6)
+        snare.microShiftMS=12;snare.probability=80;snare.ratchets=2
+        let c=SongClip(track:tr.id,name:"Beat",position:0,length:16,notes:[kick,snare])
+        var song=TrackSong();song.tracks=[tr];song.clips=[c];p.trackSong=song
+        XCTAssertTrue(song.valid(in:p))
+        let restored=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(p)).validated()
+        let plan=try XCTUnwrap(restored.trackSong).schedule(project:restored)
+        let ons=plan.events.filter{!$0.release}
+        XCTAssertEqual(ons.count,3);XCTAssertEqual(ons[0].strip,0)
+        XCTAssertEqual(ons[1].strip,1);XCTAssertEqual(ons[2].strip,1)
+        let straight=Int64((5.0*44100*60/(120*4)).rounded())
+        let swing=Int64((44100.0*60/(120*4)*0.08).rounded())
+        XCTAssertEqual(ons[1].frame,straight+swing+529)
+        XCTAssertEqual(ons[1].chancePlusOne,81);XCTAssertEqual(ons[1].velocity,0.6,accuracy:0.001)
+        XCTAssertEqual(restored.pads[1].fx?.drive,0.5)
+        XCTAssertEqual(SoundEngine.native(restored.pads[1],in:restored,number:1).busPlusOne,1)
+        XCTAssertEqual(SoundEngine.native(restored.pads[0],in:restored,number:0).choke,
+                       SoundEngine.native(restored.pads[1],in:restored,number:1).choke)
+        var duplicate=SongTrack(name:"Collision",kind:.oneShot,strip:1)
+        duplicate.name="Collision"
+        song.tracks.append(duplicate)
+        XCTAssertFalse(song.valid(in:p))
+    }
+
+    func testDrumRackAllocationAndDeletion() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root,trackFirst:true);await studio.open()
+        defer{studio.suspend()}
+        let rackID=try XCTUnwrap(studio.addSongTrack(.drumRack))
+        let tr=try XCTUnwrap(studio.song.track(rackID))
+        XCTAssertEqual(tr.renderStrips.count,16)
+        XCTAssertEqual(tr.renderStrip(0),tr.strip)
+        XCTAssertEqual(studio.session.groups?.first?.members,Set(tr.renderStrips))
+        let other=try XCTUnwrap(studio.addSongTrack(.instrument))
+        XCTAssertFalse(tr.renderStrips.contains(try XCTUnwrap(studio.song.track(other)).strip))
+        let clip=try XCTUnwrap(studio.createSongClip(track:rackID,length:16))
+        XCTAssertNotNil(studio.toggleSongNote(clip:clip,key:15,tick:4))
+        XCTAssertTrue(studio.song.valid(in:studio.session))
+        studio.deleteSongTrack(rackID)
+        XCTAssertTrue(studio.song.valid(in:studio.session))
+        XCTAssertTrue((studio.session.groups ?? []).isEmpty)
+    }
+
     func testNoteDeskAndEventInspectorLandscape() async throws {
         let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer{try? FileManager.default.removeItem(at:root)}

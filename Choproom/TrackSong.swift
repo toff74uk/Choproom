@@ -244,7 +244,7 @@ struct TrackSong:Codable {
                 let micro=Int64((n.shiftMS*Double(sampleRate)/1000).rounded())+swingFrames
                 let first=max(frame(start),min(frame(start+c.length)-1,frame(start+n.tick)+micro))
                 let end=max(first+1,min(frame(start+c.length),frame(start+n.tick+n.length)+micro))
-                let repeats=t.kind == .audio ? 1 : n.repeatCount
+                let repeats=t.kind == .audio ? 1 : min(n.repeatCount,Int(end-first))
                 for r in 0..<repeats {
                     let on=first+Int64(r)*(end-first)/Int64(repeats)
                     let boundary=first+Int64(r+1)*(end-first)/Int64(repeats)

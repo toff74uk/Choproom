@@ -202,6 +202,7 @@ struct DeskDial: View {
     @Binding var value: Double
     var compact = false
     var onEditingChanged: (Bool) -> Void = { _ in }
+    var resetValue:Double?=nil
     @State private var origin: Double?
     private var face: some View {
         ZStack {
@@ -229,6 +230,9 @@ struct DeskDial: View {
             if origin == nil { origin = value; onEditingChanged(true) }
             value = min(1, max(0, (origin ?? value) - g.translation.height / 100))
         }.onEnded { _ in origin = nil; onEditingChanged(false) })
+        .simultaneousGesture(TapGesture(count:2).onEnded {
+            if let resetValue {value=min(1,max(0,resetValue))}
+        },including:resetValue == nil ? .none:.all)
         .onDisappear { if origin != nil { origin = nil; onEditingChanged(false) } }
         .accessibilityElement().accessibilityLabel(label).accessibilityValue(valueText)
         .accessibilityAdjustableAction { d in value = min(1, max(0, value + (d == .increment ? 0.025 : -0.025))) }

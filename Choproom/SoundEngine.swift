@@ -79,6 +79,9 @@ final class SoundEngine {
         }
         p.clip = Int32(i); p.start = Int32(region.start); p.end = Int32(region.end)
         p.semitones = Int32(pad.semitones); p.choke = Int32(pad.choke)
+        if pad.choke>0,let number,let rack=project.trackSong?.tracks.first(where:{$0.kind == .drumRack && $0.renderStrips.contains(number)}) {
+            p.choke=Int32(256+rack.strip*8+min(8,pad.choke))
+        }
         p.level = Float(pad.level); p.pan = Float(pad.pan)
         p.reverse = pad.reverse; p.gate = pad.gate; p.loop = pad.chopLoop == true
         return p
