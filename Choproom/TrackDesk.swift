@@ -508,18 +508,26 @@ struct TrackDesk:View {
         }
     }
     private func rackDesk(_ tr:SongTrack)->some View {
-        VStack(spacing:4) {
+        let preview=clip.flatMap{$0.track==tr.id ? $0:nil} ?? song.clips(for:tr.id).first
+        return VStack(spacing:4) {
             HStack(spacing:4) {
                 Button("Pads"){rackMixer=false;rackSampleEditing=false}.buttonStyle(FXButtonStyle(active: !rackMixer && !rackSampleEditing))
                 Button("Sample"){rackSampleEditing=true;rackMixer=false}.buttonStyle(FXButtonStyle(active:rackSampleEditing))
                 Button("Rack Mix"){rackMixer=true;rackSampleEditing=false}.buttonStyle(FXButtonStyle(active:rackMixer))
+                if studio.session.hasMixerSolo {
+                    Button("Clear solos"){studio.clearMixerSolos()}.buttonStyle(FXButtonStyle(active:true))
+                }
                 Button("Rack FX"){if let id=tr.rackBus{busFX=BusChoice(id:id)}}.buttonStyle(FXButtonStyle())
                 Button("Sequence") {
-                    if let c=song.clips(for:tr.id).first {select(tr.id,clip:c.id);editor = .notes}
+                    if let c=preview {select(tr.id,clip:c.id);editor = .notes}
                     else {makeClip(tr.id,library:editOrigin == .clips)}
                 }.buttonStyle(FXButtonStyle())
+                Button(studio.playing ? "Stop":"Play rack",systemImage:studio.playing ? "stop.fill":"play.fill") {
+                    if studio.playing{studio.stopTrackSong()}
+                    else if let c=preview{studio.previewRack(track:tr.id,clip:c.id)}
+                }.buttonStyle(FXButtonStyle(active:studio.playing)).disabled(!studio.playing && preview==nil)
                 Spacer(minLength:0)
-                Text("16 pads · one mixer channel").font(.caption2).foregroundStyle(.secondary)
+                Text(preview?.name ?? "No pattern").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             if rackMixer {
                 GeometryReader{geo in
@@ -544,17 +552,15 @@ struct TrackDesk:View {
                                     ForEach(0..<4,id:\.self){col in
                                         let k=row*4+col
                                         if let n=tr.renderStrip(k) {
-                                            Button {
-                                                rackPad=k;_ = studio.auditionSongNote(track:tr.id,key:k)
-                                            } label: {
-                                                VStack(alignment:.leading,spacing:3){
-                                                    Text(String(format:"%02d",k+1)).font(.system(size:9,design:.monospaced)).foregroundStyle(.secondary)
-                                                    Text(studio.padTitle(n)).font(.system(size:12,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.7)
-                                                    Spacer(minLength:0)
-                                                }.padding(5).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
-                                                    .background(rackPad==k ? Paint.clip(n).opacity(0.5):Paint.raised)
-                                                    .overlay{Rectangle().strokeBorder(rackPad==k ? .white:Paint.line)}
-                                            }.buttonStyle(.plain).accessibilityLabel("Pad "+String(k+1)+", "+studio.padTitle(n))
+                                            RackHitPad(number:k+1,title:studio.padTitle(n),
+                                                       filled:studio.session.pads[n].sample != nil,
+                                                       muted:studio.rackPadIssue(track:tr.id,key:k) != nil && studio.session.pads[n].sample != nil,
+                                                       selected:rackPad==k) {
+                                                rackPad=k
+                                                if studio.session.pads[n].sample != nil {
+                                                    _=studio.auditionSongNote(track:tr.id,key:k,velocity:1)
+                                                }
+                                            }
                                         }
                                     }
                                 }.frame(height:max(22,(geo.size.height-9)/4))
@@ -565,6 +571,13 @@ struct TrackDesk:View {
                         let p=studio.session.pads[slot]
                         VStack(alignment:.leading,spacing:4) {
                             Text("PAD "+String(rackPad+1)+" · "+studio.padTitle(slot)).font(.caption.bold()).lineLimit(1)
+                            HStack(spacing:4) {
+                                Button("Play pad",systemImage:"speaker.wave.2") {
+                                    _=studio.auditionSongNote(track:tr.id,key:rackPad,velocity:1)
+                                }.buttonStyle(FXButtonStyle()).disabled(p.sample==nil)
+                                Text(studio.rackPadIssue(track:tr.id,key:rackPad) ?? "Sample loaded · routed to rack")
+                                    .font(.system(size:10)).foregroundStyle(.secondary).lineLimit(2)
+                            }
                             HStack(spacing:4) {
                                 Button("Import"){importTrack=tr.id;importPad=rackPad;importer=true}
                                 Button("Library"){importTrack=tr.id;importPad=rackPad;library=true}
@@ -593,6 +606,11 @@ struct TrackDesk:View {
             VStack(spacing: 3) {
                 HStack(spacing: 5) {
                     DeskCaption("Mixer")
+                    if studio.session.hasMixerSolo {
+                        Button("Clear solos",systemImage:"speaker.wave.2"){studio.clearMixerSolos()}
+                            .buttonStyle(FXButtonStyle(active:true))
+                            .accessibilityLabel("Clear all solos including drum pads")
+                    }
                     Spacer()
                     Button("Create bus", systemImage: "plus") {
                         busName="Bus";busMembers=[];busBuilder=true
@@ -730,6 +748,30 @@ private struct ClipThumbnail:View {
         }
     }
 }
+private struct RackHitPad:View {
+    let number:Int,title:String,filled:Bool,muted:Bool,selected:Bool
+    let hit:()->Void
+    @State private var held=false
+    var body:some View {
+        ZStack(alignment:.topLeading) {
+            Rectangle().fill(held ? Paint.clip(number-1) : selected ? Paint.clip(number-1).opacity(0.5) : filled ? Paint.raised : Paint.panel)
+            VStack(alignment:.leading,spacing:3) {
+                HStack {
+                    Text(String(format:"%02d",number)).font(.system(size:9,design:.monospaced))
+                    Spacer(minLength:0)
+                    Image(systemName:muted ? "speaker.slash.fill":filled ? "waveform":"plus").font(.system(size:10))
+                }.foregroundStyle(.secondary)
+                Text(filled ? title:"Empty").font(.system(size:12,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength:0)
+            }.padding(5).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+                .opacity(muted ? 0.5:1).allowsHitTesting(false)
+            Rectangle().strokeBorder(held || selected ? Color.white:Paint.line,lineWidth:held ? 2:1).allowsHitTesting(false)
+            PadTouch(label:"Pad "+String(number)+", "+(filled ? title:"empty")+(muted ? ", muted":""),press:{
+                held=true;hit()
+            },release:{held=false})
+        }.frame(maxWidth:.infinity,maxHeight:.infinity).clipped()
+    }
+}
 private struct SongPerformanceKey:View {
     @ObservedObject var studio:Studio
     let track:SongTrack,key:Int,label:String
@@ -863,7 +905,9 @@ struct SongNoteDesk:View {
                 Button("Oct +"){octave=min(8,octave+1)}
             }
             Button(studio.playing ? "Stop":"Loop",systemImage:studio.playing ? "stop.fill":"play.fill"){
-                if studio.playing{studio.stopTrackSong()}else{studio.playTrackSong(launch:[clip.id])}
+                if studio.playing{studio.stopTrackSong()}
+                else if track.kind == .drumRack {studio.previewRack(track:track.id,clip:clip.id)}
+                else {studio.playTrackSong(launch:[clip.id])}
             }
             Button(studio.trackRecording==clip.id ? "Keep take":"Record",systemImage:"record.circle"){
                 if studio.trackRecording==clip.id{studio.stopTrackSong()}

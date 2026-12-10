@@ -19,6 +19,33 @@ static void effect_signal(CRMix mix,const float *signal,int frames,float *l,floa
     }
     cr_destroy(e);
 }
+static void rack_preview_output_test(void) {
+    CREngine *e=cr_create();assert(e);
+    static float wave[8192],l[1024],r[1024];
+    for(int i=0;i<8192;i++)wave[i]=.4f;
+    assert(cr_load(e,0,wave,4096));
+    CRMix clean={.cutoff=18000};
+    assert(cr_group(e,0,true,true,.5f,clean,true));
+    assert(cr_pad(e,16,(CRPad){.clip=0,.end=4096,.level=.5f,.busPlusOne=1}));
+    assert(cr_pad(e,31,(CRPad){.clip=0,.end=4096,.level=.75f,.busPlusOne=1}));
+    CRTrackEvent hit={.strip=16,.clip=0,.start=0,.end=4096,.note=0,.token=-2,.velocity=.8f,.durationRatio=1};
+    assert(cr_track_hit(e,hit));cr_render(e,l,r,1024);
+    assert(fabsf(l[64]-.08f)<.0001f && fabsf(r[64]-.08f)<.0001f);
+    for(int i=0;i<5;i++)cr_render(e,l,r,1024);
+    hit.strip=31;hit.note=15;hit.token=-3;
+    assert(cr_track_hit(e,hit));cr_render(e,l,r,1024);
+    assert(fabsf(l[64]-.12f)<.0001f);
+    for(int i=0;i<5;i++)cr_render(e,l,r,1024);
+    hit.frame=0;hit.token=1;hit.chancePlusOne=101;
+    CRTrackEvent release=hit;release.frame=4096;release.release=true;release.clip=-1;
+    CRTrackEvent events[]={hit,release};
+    assert(cr_timeline_set(e,events,2,8192,true));
+    assert(cr_timeline_play(e));cr_render(e,l,r,1024);
+    assert(fabsf(l[64]-.12f)<.0001f);
+    assert(cr_group(e,0,true,false,.5f,clean,false));cr_render(e,l,r,1024);
+    assert(energy(l,0,1024)==0);
+    cr_destroy(e);
+}
 static void effect_order_tests(void) {
     static float signal[N],a[N],b[N],c[N],d[N];
     CRMix mix={.cutoff=18000,.compression=1,.drive=.8f,
@@ -552,6 +579,7 @@ int main(void) {
     resonant_filter_tests();
     advanced_effect_tests();
     effect_order_tests();
+    rack_preview_output_test();
     CREngine *e=cr_create(); assert(e);
     for(int i=0;i<N;i++) { src[i*2]=.52f; src[i*2+1]=.24f; }
     assert(cr_load(e,0,src,N)); assert(!cr_load(e,0,src,N));

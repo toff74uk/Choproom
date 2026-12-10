@@ -57,11 +57,11 @@ final class SoundEngine {
     static func native(_ pad: Pad, in project: Session, number:Int?=nil) -> CRPad {
         var p = CRPad()
         p.clip = -1
-        p.solo = pad.solo == true; p.isolated = pad.hasInstrumentStrip
+        p.solo = number.map{project.mixerSoloed($0)} ?? (pad.solo == true); p.isolated = pad.hasInstrumentStrip
         p.level = Float(pad.level); p.semitones = Int32(pad.semitones); p.muted = pad.mute
         p.pan=Float(pad.pan)
         if let number, let group=project.group(number) {
-            p.muted = p.muted || group.mute; p.solo = p.solo || group.solo
+            p.muted = p.muted || group.mute
             p.busPlusOne=Int32((project.groups?.firstIndex(where:{$0.id==group.id}) ?? -1)+1)
         }
         if let synth=pad.synth {
@@ -87,8 +87,7 @@ final class SoundEngine {
         return p
     }
     @discardableResult static func syncGroup(_ target:OpaquePointer,slot:Int,group:MixerGroup,project:Session,reset:Bool) -> Bool {
-        let soloed=project.pads.contains {$0.solo==true} || (project.groups ?? []).contains {$0.solo && !$0.members.isEmpty}
-        let audible = !group.mute && (!soloed || group.solo || group.members.contains {project.pads[$0].solo==true})
+        let audible = !group.mute && (!project.hasMixerSolo || group.members.contains {project.mixerSoloed($0)})
         return cr_group(target,Int32(slot),true,audible,Float(group.volume),(group.fx ?? Rack()).native,reset)
     }
     static func configure(_ target: OpaquePointer, project: Session, pattern: Int) {

@@ -775,14 +775,27 @@ import SwiftUI
         for n in updated.pads.indices {syncPad(n)}
         changed()
     }
+    // Refresh both sides of the routing graph on every solo topology change.
+    func refreshMixerAudibility() {
+        for (i,g) in (session.groups ?? []).enumerated() {
+            SoundEngine.syncGroup(sound.core,slot:i,group:g,project:session,reset:false)
+        }
+        for n in session.pads.indices {syncPad(n)}
+    }
+    func clearMixerSolos() {
+        for n in session.pads.indices {session.pads[n].solo=false}
+        if var groups=session.groups {
+            for i in groups.indices {groups[i].solo=false}
+            session.groups=groups
+        }
+        refreshMixerAudibility();changed()
+    }
     func mixPad<T>(_ n: Int, _ key: WritableKeyPath<Pad,T>, _ value: T) {
         let old=session.pads[n]
         session.pads[n][keyPath:key] = value
         capture(n,old,session.pads[n],Rack(),Rack())
         syncPad(n)
-        if old.solo != session.pads[n].solo {
-            for (slot,g) in (session.groups ?? []).enumerated() {SoundEngine.syncGroup(sound.core,slot:slot,group:g,project:session,reset:false)}
-        }
+        if old.solo != session.pads[n].solo {refreshMixerAudibility()}
         changed()
     }
     func setPadRack(_ n: Int, _ rack: Rack) {
@@ -1108,7 +1121,7 @@ import SwiftUI
         }
         session.pads[slot]=kind == .instrument ? Pad(synth:SynthSettings(),synthNote:60,level:0.45,gate:true):Pad(level:0.65)
         draft.tracks.append(tr);session.trackSong=draft
-        syncPad(slot);cr_pad_fx(sound.core,Int32(slot),Rack().native)
+        refreshMixerAudibility();cr_pad_fx(sound.core,Int32(slot),Rack().native)
         pad=slot;changed();return tr.id
     }
     func selectSongTrack(_ id:UUID) {
@@ -1138,6 +1151,7 @@ import SwiftUI
             for group in session.groups ?? [] where !group.members.isDisjoint(with:tr.renderStrips) {
                 var g=group;g.members.subtract(tr.renderStrips);setGroup(g)
             }
+            refreshMixerAudibility()
         }} catch{message=error.localizedDescription}
         changed()
     }
@@ -1286,6 +1300,28 @@ import SwiftUI
             draft.clips[i].notes.removeAll{$0.id==note}
         }
     }
+    func rackPadIssue(track id:UUID,key:Int)->String? {
+        guard let tr=song.track(id),tr.kind == .drumRack,let slot=tr.renderStrip(key) else{return "Invalid rack pad"}
+        let p=session.pads[slot]
+        guard p.sample != nil else{return "Empty pad · Import a sample"}
+        guard let group=session.group(slot),group.id==tr.rackBus else{return "Rack bus missing"}
+        if p.mute{return "Pad muted"}
+        if group.mute{return "Rack muted"}
+        if !session.audible(slot){return "Muted by solo on another channel"}
+        if p.level<=0{return "Pad fader at zero"}
+        if group.volume<=0{return "Rack fader at zero"}
+        if (session.outputLevel ?? 1)<=0{return "Master fader at zero"}
+        return nil
+    }
+    func previewRack(track id:UUID,clip clipID:UUID) {
+        guard let tr=song.track(id),tr.kind == .drumRack,let c=song.clip(clipID),c.track==id else{return}
+        if playing {stopTrackSong();return}
+        guard !c.notes.isEmpty else{message="Add hits to the rack sequence first.";return}
+        guard c.notes.contains(where:{$0.chancePercent>0 && rackPadIssue(track:id,key:$0.key)==nil}) else{
+            message="No audible hits. Check loaded samples, probability, mute/solo and faders.";return
+        }
+        playTrackSong(launch:[clipID])
+    }
     @discardableResult func auditionSongNote(track id:UUID,key:Int,velocity:Double=0.8)->Int?{
         guard let tr=song.track(id),let slot=tr.renderStrip(key),
               tr.kind != .drumRack || session.pads[slot].sample != nil,
@@ -1294,7 +1330,7 @@ import SwiftUI
         let token=previewSerial
         do {
             let event=try song.nativeEvent(note:note,track:tr,project:session,token:token)
-            guard cr_track_hit(sound.core,event) else{return nil}
+            guard cr_track_hit(sound.core,event) else{message="Audio command queue full. Try the pad again.";return nil}
             if let recording=trackRecording,let clip=song.clip(recording),clip.track==id {
                 let frame=max(0,cr_timeline_frame(sound.core))
                 let tick=Int((Double(frame)*session.tempo*4/(60*Double(sampleRate))).rounded())%clip.length

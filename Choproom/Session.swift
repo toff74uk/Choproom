@@ -450,10 +450,20 @@ struct Session: Codable {
         pads.allSatisfy {solo ? $0.solo==true : $0.mute} &&
             (groups ?? []).allSatisfy {solo ? $0.solo : $0.mute}
     }
+    // Unallocated strips in a track-first project must not participate in solo.
+    // A stale flag on an invisible or deleted strip must never silence the song.
+    var mixerStrips:Set<Int> {
+        if let song=trackSong {return Set(song.tracks.flatMap(\.renderStrips))}
+        return Set(pads.indices)
+    }
+    func mixerSoloed(_ n:Int)->Bool {
+        guard pads.indices.contains(n),mixerStrips.contains(n) else{return false}
+        return pads[n].solo == true || group(n)?.solo == true
+    }
+    var hasMixerSolo:Bool {mixerStrips.contains{mixerSoloed($0)}}
     func audible(_ n: Int) -> Bool {
         let g=group(n)
-        let anySolo=pads.contains { $0.solo == true } || groups?.contains { $0.solo && !$0.members.isEmpty } == true
-        return !pads[n].mute && g?.mute != true && (!anySolo || pads[n].solo == true || g?.solo == true)
+        return !pads[n].mute && g?.mute != true && (!hasMixerSolo || mixerSoloed(n))
     }
 
     func validated() throws -> Self {

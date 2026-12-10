@@ -174,8 +174,9 @@ import CoreMIDI
         let ons=plan.events.filter{!$0.release}
         XCTAssertEqual(ons.count,3);XCTAssertEqual(ons[0].strip,0)
         XCTAssertEqual(ons[1].strip,1);XCTAssertEqual(ons[2].strip,1)
-        let straight=Int64((5.0*44100*60/(120*4)).rounded())
-        let swing=Int64((44100.0*60/(120*4)*0.08).rounded())
+        let framesPerStep:Double = Double(sampleRate)*0.125
+        let straight=Int64((framesPerStep*5.0).rounded())
+        let swing=Int64((framesPerStep*0.08).rounded())
         XCTAssertEqual(ons[1].frame,straight+swing+529)
         XCTAssertEqual(ons[1].chancePlusOne,81);XCTAssertEqual(ons[1].velocity,0.6,accuracy:0.001)
         XCTAssertEqual(restored.pads[1].fx?.drive,0.5)
@@ -186,6 +187,62 @@ import CoreMIDI
         duplicate.name="Collision"
         song.tracks.append(duplicate)
         XCTAssertFalse(song.valid(in:p))
+    }
+
+    func testRackAuditionAndPatternReachMasterWithoutSolo() throws {
+        var p=Session()
+        p.tempo=120;p.outputLevel=1
+        let asset=Sample(id:UUID(),name:"Audition",file:"test.wav",frames:4096,peaks:[0.4],attacks:[],cuts:[0,4096])
+        p.samples=[asset]
+        let strips=Array(16..<32)
+        var group=MixerGroup(name:"Rack",members:Set(strips));group.volume=0.5
+        p.groups=[group]
+        var tr=SongTrack(name:"Rack",kind:.drumRack,strip:16)
+        tr.rackStrips=strips;tr.rackBus=group.id
+        p.pads[16]=Pad(sample:asset.id,level:0.5)
+        p.pads[31]=Pad(sample:asset.id,level:0.75)
+        // Simulate an old hidden, unallocated strip with a stale solo flag.
+        p.pads[63].solo=true
+        let n=SongNote(tick:0,length:1,key:15,velocity:0.8)
+        let clip=SongClip(track:tr.id,name:"Pattern",position:0,length:16,notes:[n])
+        var song=TrackSong();song.tracks=[tr];song.clips=[clip];p.trackSong=song
+        XCTAssertTrue(song.valid(in:p))
+        XCTAssertFalse(p.hasMixerSolo);XCTAssertTrue(p.audible(31))
+        XCTAssertFalse(SoundEngine.native(p.pads[63],in:p,number:63).solo)
+        let core=try XCTUnwrap(cr_create())
+        defer{cr_destroy(core)}
+        let source=Array(repeating:Float(0.4),count:8192)
+        XCTAssertTrue(source.withUnsafeBufferPointer{cr_load(core,0,$0.baseAddress,4096)})
+        SoundEngine.configure(core,project:p,pattern:0)
+        var left=Array(repeating:Float(0),count:1024),right=left
+        func render() {
+            left.withUnsafeMutableBufferPointer { l in
+                right.withUnsafeMutableBufferPointer { r in
+                    cr_render(core,l.baseAddress,r.baseAddress,1024)
+                }
+            }
+        }
+        let first=SongNote(tick:0,length:1,key:0,velocity:0.8)
+        let hit=try song.nativeEvent(note:first,track:tr,project:p,token:-2)
+        XCTAssertEqual(hit.strip,16)
+        XCTAssertTrue(cr_track_hit(core,hit));render()
+        XCTAssertEqual(left[64],0.08,accuracy:0.0001)
+        XCTAssertEqual(right[64],0.08,accuracy:0.0001)
+        for _ in 0..<5{render()}
+        let last=try song.nativeEvent(note:n,track:tr,project:p,token:-3)
+        XCTAssertEqual(last.strip,31)
+        XCTAssertTrue(cr_track_hit(core,last));render()
+        XCTAssertEqual(left[64],0.12,accuracy:0.0001)
+        for _ in 0..<5{render()}
+        let plan=try song.schedule(project:p,launch:[clip.id])
+        XCTAssertTrue(plan.loop)
+        XCTAssertTrue(plan.events.withUnsafeBufferPointer{cr_timeline_set(core,$0.baseAddress,Int32($0.count),plan.frames,plan.loop)})
+        XCTAssertTrue(cr_timeline_play(core));render()
+        XCTAssertEqual(left[64],0.12,accuracy:0.0001)
+        group.mute=true;p.groups=[group]
+        XCTAssertTrue(SoundEngine.syncGroup(core,slot:0,group:group,project:p,reset:false))
+        render()
+        XCTAssertEqual(left.map{abs($0)}.max() ?? 1,0,accuracy:0.0001)
     }
 
     func testDrumRackAllocationAndDeletion() async throws {
@@ -203,6 +260,17 @@ import CoreMIDI
         let clip=try XCTUnwrap(studio.createSongClip(track:rackID,length:16))
         XCTAssertNotNil(studio.toggleSongNote(clip:clip,key:15,tick:4))
         XCTAssertTrue(studio.song.valid(in:studio.session))
+        let otherTrack=try XCTUnwrap(studio.song.track(other))
+        studio.mixPad(otherTrack.strip,\.solo,true)
+        XCTAssertTrue(studio.session.hasMixerSolo)
+        XCTAssertFalse(studio.session.audible(tr.strip))
+        studio.clearMixerSolos()
+        XCTAssertFalse(studio.session.hasMixerSolo)
+        XCTAssertTrue(studio.session.audible(tr.strip))
+        studio.mixPad(otherTrack.strip,\.solo,true)
+        studio.deleteSongTrack(other)
+        XCTAssertFalse(studio.session.hasMixerSolo)
+        XCTAssertTrue(studio.session.audible(tr.strip))
         studio.deleteSongTrack(rackID)
         XCTAssertTrue(studio.song.valid(in:studio.session))
         XCTAssertTrue((studio.session.groups ?? []).isEmpty)
