@@ -8,9 +8,48 @@ enum ChopPlay: String, Codable, CaseIterable {
     case oneShot = "One shot", noteOn = "Note on", loop = "Loop"
 }
 
+// Musical duration is independent of the source selection and pitch.
+enum ChopFit:Int,Codable,CaseIterable {
+    case natural=0,note = -1,clip = -2
+    case sixteenth=1,eighth=2,beat=4,twoBeats=8,bar=16,twoBars=32,fourBars=64,eightBars=128
+    var title:String {
+        switch self{
+        case .natural:return "Original"
+        case .note:return "Fit note"
+        case .clip:return "Fit clip"
+        case .sixteenth:return "1/16"
+        case .eighth:return "1/8"
+        case .beat:return "1 beat"
+        case .twoBeats:return "2 beats"
+        case .bar:return "1 bar"
+        case .twoBars:return "2 bars"
+        case .fourBars:return "4 bars"
+        case .eightBars:return "8 bars"
+        }
+    }
+    var fitted:Bool {self != .natural}
+    func ticks(note:Int,remaining:Int)->Int {
+        switch self{
+        case .natural,.note:return min(max(1,note),max(1,remaining))
+        case .clip:return max(1,remaining)
+        default:return min(rawValue,max(1,remaining))
+        }
+    }
+    func previewTicks(note:Int?,clip:Int?)->Int? {
+        switch self{
+        case .natural:return nil
+        case .note:return note
+        case .clip:return clip
+        default:return rawValue
+        }
+    }
+}
 struct ChopVoice: Codable, Equatable {
     var play = ChopPlay.oneShot
     var reverse = false
+    var pitch:Int?
+    var stretch:Bool?
+    var fit:ChopFit?
 }
 
 struct ChopRegion: Codable, Equatable {
@@ -104,7 +143,16 @@ struct ChopMap: Equatable {
 
 extension Sample {
     func region(_ part: Int) -> ChopRegion { ChopRegion(start: cuts[part], end: cuts[part+1]) }
-    func voice(_ part: Int) -> ChopVoice { chopOptions?.voices[part] ?? ChopVoice() }
+    func voice(_ part: Int) -> ChopVoice {
+        guard let voices=chopOptions?.voices,voices.indices.contains(part) else{return ChopVoice()}
+        return voices[part]
+    }
+    func songRegion(_ part:Int)->SongSampleRegion? {
+        guard (0..<count).contains(part) else{return nil}
+        let r=region(part),v=voice(part)
+        return SongSampleRegion(asset:id,start:r.start,end:r.end,pitch:v.pitch ?? chopOptions?.pitch ?? 0,
+                                reverse:v.reverse,stretch:v.stretch ?? (chopOptions?.playbackMode == .stretch),fit:v.fit)
+    }
 }
 
 extension Pad {

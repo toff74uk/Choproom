@@ -484,18 +484,22 @@ import SwiftUI
     func stopChopPreview() { cr_stop_audition(sound.core) }
 
     func previewChop(_ source: Sample, part: Int, whole: Bool = false, repeatPreview: Bool = false) {
-        guard (0..<source.count).contains(part),
-              let slot = session.samples.firstIndex(where: { $0.id == source.id }), startAudio() else { return }
-        let region = whole ? ChopRegion(start: 0, end: source.frames) : source.region(part)
-        var voice = CRPad()
-        voice.clip = Int32(slot); voice.start = Int32(region.start); voice.end = Int32(region.end)
-        voice.level = 0.85
-        voice.semitones=Int32(source.chopOptions?.pitch ?? 0)
-        voice.stretch=source.chopOptions?.playbackMode == .stretch
-        voice.durationRatio=1
-        voice.reverse = !whole && source.voice(part).reverse
-        voice.loop = repeatPreview || (!whole && source.voice(part).play == .loop)
-        cr_audition(sound.core, voice)
+        guard (0..<source.count).contains(part) else{return}
+        let r=whole ? SongSampleRegion(asset:source.id,start:0,end:source.frames):source.songRegion(part)
+        if let r {previewSongRegion(r,repeatPreview:repeatPreview || (!whole && source.voice(part).play == .loop))}
+    }
+    // Raw audition is independent of the running song/clip transport.
+    func previewSongRegion(_ region:SongSampleRegion,noteTicks:Int?=nil,clipTicks:Int?=nil,repeatPreview:Bool=false) {
+        guard region.valid(in:session),let index=session.samples.firstIndex(where:{$0.id==region.asset}),startAudio() else{return}
+        var voice=CRPad()
+        voice.clip=Int32(index);voice.start=Int32(region.start);voice.end=Int32(region.end)
+        voice.level=0.65;voice.semitones=Int32(region.pitch);voice.reverse=region.reverse
+        voice.stretch=region.stretch;voice.durationRatio=1;voice.loop=repeatPreview
+        if let ticks=region.timing.previewTicks(note:noteTicks,clip:clipTicks){
+            voice.stretch=true;voice.fitFrames=region.fittedFrames(ticks:ticks,tempo:session.tempo)
+        }
+        stopChopPreview()
+        if !cr_audition(sound.core,voice){message="Audio command queue full. Try Preview again."}
     }
 
     func beginChopGesture() { gestureRecorded = false }
@@ -1097,6 +1101,9 @@ import SwiftUI
     private var recordOrigin=0
     private var recordedNotes:[SongNote]=[]
     private var previewSerial = -1
+    private var playingClipIDs:[UUID]=[]
+    private var liveChopWork:Task<Void,Never>?
+    var canEditClipChops:Bool {!playing || (jamPlayback && trackRecording==nil)}
     var song:TrackSong {session.trackSong ?? TrackSong()}
     func changeSong(_ change:(inout TrackSong)throws->Void) {
         guard session.trackSong != nil,!trackPlayback else{return}
@@ -1105,6 +1112,24 @@ import SwiftUI
             guard draft.valid(in:session) else{throw StudioError("This edit would create invalid clip data.")}
             session.trackSong=draft;changed()
         } catch{message=error.localizedDescription}
+    }
+    // A narrowly scoped live edit, not permission to mutate the running arrangement.
+    func editClipChop(_ id:UUID,key:Int,region:SongSampleRegion,addAtStart:Bool=false) {
+        guard canEditClipChops,region.valid(in:session) else{return}
+        do{
+            var draft=song
+            try draft.setChop(clip:id,key:key,region:region,addAtStart:addAtStart)
+            guard draft.valid(in:session) else{throw StudioError("Invalid chop selection.")}
+            session.trackSong=draft;changed()
+            if playing && playingClipIDs.contains(id) {
+                liveChopWork?.cancel()
+                liveChopWork=Task {
+                    do{try await Task.sleep(for:.milliseconds(140))}catch{return}
+                    guard !Task.isCancelled,self.jamPlayback,self.trackRecording==nil else{return}
+                    self.launchJam(self.playingClipIDs)
+                }
+            }
+        }catch{message=error.localizedDescription}
     }
     @discardableResult func addSongTrack(_ kind:SongTrackKind,name:String?=nil)->UUID? {
         guard session.trackSong != nil,!trackPlayback else{return nil}
@@ -1230,6 +1255,7 @@ import SwiftUI
                 guard n.tick<length else{return nil}
                 var v=n;v.length=min(n.length,length-n.tick)
                 if draft.track(c.track)?.kind == .audio {v.length=length-v.tick}
+                TrackSong.applyTiming(&v,clipLength:length)
                 return v
             }
             if let start=c.position,!draft.canPlace(c,at:start){throw StudioError("The clip would overlap another clip.")}
@@ -1279,19 +1305,23 @@ import SwiftUI
             changed();flush()
         }catch{message=error.localizedDescription}
     }
-    func makeSongNote(track:SongTrack,key:Int,tick:Int,length:Int,velocity:Double)->SongNote?{
+    func makeSongNote(track:SongTrack,key:Int,tick:Int,length:Int,velocity:Double,clip:SongClip?=nil)->SongNote?{
         guard (0...127).contains(key),length>0,tick>=0 else{return nil}
         guard let slot=track.renderStrip(key) else{return nil}
         let p=session.pads[slot]
         var note=SongNote(tick:tick,length:length,key:key,velocity:min(1,max(0.01,velocity)))
         if track.kind == .drumRack {return note}
+        if track.kind == .chops,let clip,clip.track==track.id,let region=clip.region(for:key) {
+            note.region=region;TrackSong.applyTiming(&note,clipLength:clip.length);return note
+        }
         if track.kind != .instrument {
             guard let asset=p.sample,let source=session.samples.first(where:{$0.id==asset}) else{return nil}
             var region=ChopRegion(start:0,end:source.frames),pitch=p.semitones,reverse=p.reverse,stretch=p.playbackMode == .stretch
             if track.kind == .chops {
-                guard (0..<source.count).contains(key) else{return nil}
-                region=source.region(key);pitch=source.chopOptions?.pitch ?? p.semitones
-                reverse=source.voice(key).reverse;stretch=source.chopOptions?.playbackMode == .stretch
+                guard let r=source.songRegion(key) else{return nil}
+                note.region=r
+                if let clip{TrackSong.applyTiming(&note,clipLength:clip.length)}
+                return note
             }else if let r=p.region(in:source){region=r}
             note.region=SongSampleRegion(asset:asset,start:region.start,end:region.end,pitch:pitch,reverse:reverse,stretch:stretch)
         }
@@ -1305,9 +1335,10 @@ import SwiftUI
             if let n=draft.clips[i].notes.firstIndex(where:{$0.tick==tick && $0.key==key}){
                 draft.clips[i].notes.remove(at:n);return
             }
-            guard var n=makeSongNote(track:tr,key:key,tick:tick,length:max(1,min(length,c.length-tick)),velocity:velocity) else{throw StudioError("Choose a sample or chop first.")}
+            guard var n=makeSongNote(track:tr,key:key,tick:tick,length:max(1,min(length,c.length-tick)),velocity:velocity,clip:c) else{throw StudioError("Choose a sample or chop first.")}
             n.probability=min(100,max(0,probability))
             if tr.kind == .oneShot || tr.kind == .chops || tr.kind == .drumRack {n.gateSample=gateSample}
+            TrackSong.applyTiming(&n,clipLength:c.length)
             draft.clips[i].notes.append(n);inserted=n.id
         }
         guard let inserted,song.clip(id)?.notes.contains(where:{$0.id==inserted}) == true else{return nil}
@@ -1346,10 +1377,10 @@ import SwiftUI
         }
         playTrackSong(launch:[clipID])
     }
-    @discardableResult func auditionSongNote(track id:UUID,key:Int,velocity:Double=0.8)->Int?{
+    @discardableResult func auditionSongNote(track id:UUID,key:Int,velocity:Double=0.8,clipID:UUID?=nil)->Int?{
         guard let tr=song.track(id),let slot=tr.renderStrip(key),
               tr.kind != .drumRack || session.pads[slot].sample != nil,
-              let note=makeSongNote(track:tr,key:key,tick:0,length:1,velocity:velocity),startAudio() else{return nil}
+              let note=makeSongNote(track:tr,key:key,tick:0,length:1,velocity:velocity,clip:(clipID ?? trackRecording).flatMap{song.clip($0)}),startAudio() else{return nil}
         previewSerial=previewSerial <= -1000000 ? -1:previewSerial-1
         let token=previewSerial
         do {
@@ -1359,6 +1390,7 @@ import SwiftUI
                 let frame=max(0,cr_timeline_frame(sound.core))
                 let tick=Int((Double(frame)*session.tempo*4/(60*Double(sampleRate))).rounded())%clip.length
                 var captured=note;captured.tick=tick;captured.length=min(tr.kind == .instrument ? 2:1,clip.length-tick)
+                TrackSong.applyTiming(&captured,clipLength:clip.length)
                 if recordedNotes.count<8192 {recordedNotes.append(captured)}
             }
             return token
@@ -1383,14 +1415,16 @@ import SwiftUI
             guard cr_timeline_play_seeded(sound.core,UInt32.random(in:1...UInt32.max)) else{throw StudioError("The timeline could not start.")}
             trackSeen=false;recordedNotes=[];trackRecording=clip
             jamPlayback=launch != nil && clip == nil
+            playingClipIDs=launch ?? []
             try sound.start();trackPlayback=true;playing=true
         }catch{
-            trackPlayback=false;playing=false;jamPlayback=false;trackRecording=nil;cr_timeline_stop(sound.core)
+            trackPlayback=false;playing=false;jamPlayback=false;playingClipIDs=[];trackRecording=nil;cr_timeline_stop(sound.core)
             message=error.localizedDescription
         }
     }
     func launchJam(_ ids:[UUID]) {
         guard ready,!busy,trackRecording==nil else{return}
+        liveChopWork?.cancel();liveChopWork=nil
         if ids.isEmpty {if jamPlayback{stopTrackSong()};return}
         if !playing {playTrackSong(launch:ids);return}
         guard jamPlayback else {stopTrackSong();playTrackSong(launch:ids);return}
@@ -1399,6 +1433,7 @@ import SwiftUI
             guard plan.events.withUnsafeBufferPointer({cr_timeline_queue(sound.core,$0.baseAddress,Int32($0.count),plan.frames)}) else{
                 throw StudioError("Could not queue the next scene.")
             }
+            playingClipIDs=ids
         } catch {message=error.localizedDescription}
     }
     func refreshTrackPosition(){
@@ -1411,6 +1446,7 @@ import SwiftUI
     }
     func stopTrackSong(){
         guard trackPlayback else{return}
+        liveChopWork?.cancel();liveChopWork=nil;playingClipIDs=[]
         cr_timeline_stop(sound.core);trackPlayback=false;playing=false;jamPlayback=false;trackSeen=false
         if let id=trackRecording {
             let captured=recordedNotes

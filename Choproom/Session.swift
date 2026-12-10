@@ -636,7 +636,8 @@ struct Session: Codable {
                   s.frames > 0 && s.frames <= maxSampleSeconds * sampleRate && s.file == URL(fileURLWithPath: s.file).lastPathComponent &&
                   (2...17).contains(s.cuts.count) && s.cuts[0] >= 0 && s.cuts[s.count] <= s.frames &&
                   (s.chopOptions.map { (0...100).contains($0.sensitivity) && (1...16).contains($0.equalCount) &&
-                      [1,2,4].contains($0.gridBeats) && $0.voices.count == s.count && (-24...24).contains($0.pitch ?? 0) } ?? true) &&
+                      [1,2,4].contains($0.gridBeats) && $0.voices.count == s.count && (-24...24).contains($0.pitch ?? 0) &&
+                      $0.voices.allSatisfy{(-24...24).contains($0.pitch ?? 0)} } ?? true) &&
                   zip(s.cuts, s.cuts.dropFirst()).allSatisfy { $0.0 < $0.1 }
               }), pads.allSatisfy({ p in
                   if let synth=p.synth {return synth.valid && (0...127).contains(p.synthNote ?? -1) && p.instrumentNote==nil && p.sample==nil}

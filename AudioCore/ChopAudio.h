@@ -27,7 +27,7 @@ typedef struct {
     float level, pan;
     bool reverse, gate, loop, muted, solo, isolated, stretch, polySample;
     float durationRatio;
-    int32_t fitBeats, busPlusOne;
+    int32_t fitBeats, busPlusOne, fitFrames; // explicit musical duration for clip events
     CRSynth synth;
 } CRPad;
 typedef struct {
@@ -164,6 +164,7 @@ typedef struct {
     int64_t frame;
     int32_t strip,token,note,clip,start,end,semitones;
     float velocity,durationRatio;
+    int32_t fitFrames; // zero retains legacy stretch ratio
     bool release,reverse,stretch;
     // 0 = legacy/default 100%, 1 = 0%, 101 = 100%.
     uint8_t chancePlusOne;

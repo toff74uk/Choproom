@@ -37,6 +37,15 @@ struct SongSampleRegion:Codable,Equatable {
     var pitch=0
     var reverse=false
     var stretch=false
+    var fit:ChopFit?
+    var timing:ChopFit {fit ?? .natural}
+    func valid(in project:Session)->Bool {
+        guard let sample=project.samples.first(where:{$0.id==asset}) else{return false}
+        return ChopRegion(start:start,end:end).valid(frames:sample.frames) && (-24...24).contains(pitch)
+    }
+    func fittedFrames(ticks:Int,tempo:Double)->Int32 {
+        Int32(max(1,min(Double(Int32.max), (Double(ticks)*Double(sampleRate)*60/(4*tempo)).rounded())))
+    }
 }
 struct SongNote:Codable,Identifiable {
     var id=UUID()
@@ -62,6 +71,11 @@ struct SongClip:Codable,Identifiable {
     var length:Int
     var notes:[SongNote]=[]
     var jamSlot:Int? // nil retains the original packed Jam layout for old sessions
+    // Clip-local source settings. Other clips retain their pinned audio regions.
+    var chopOverrides:[Int:SongSampleRegion]?
+    func region(for key:Int)->SongSampleRegion? {
+        chopOverrides?[key] ?? notes.first(where:{$0.key==key})?.region
+    }
     var end:Int?{position.map{$0+length}}
 }
 struct TrackSchedule {
@@ -131,6 +145,10 @@ struct TrackSong:Codable {
             totalNotes+=c.notes.count
             if totalNotes>Self.maxEvents{return false}
             if tr.kind == .audio && c.notes.count>1{return false}
+            if let overrides=c.chopOverrides {
+                guard tr.kind == .chops,overrides.count<=128,
+                    overrides.allSatisfy({(0..<128).contains($0.key) && $0.value.valid(in:project)}) else{return false}
+            }
             for n in c.notes {
                 guard (0..<c.length).contains(n.tick),(1...c.length-n.tick).contains(n.length),
                       (0...127).contains(n.key),(0.01...1).contains(n.velocity),
@@ -199,12 +217,34 @@ struct TrackSong:Codable {
         }
         clips[i]=a;clips.append(b);return b.id
     }
+    static func applyTiming(_ n:inout SongNote,clipLength:Int) {
+        guard let r=n.region,r.timing.fitted else{return}
+        n.length=r.timing.ticks(note:n.length,remaining:clipLength-n.tick)
+        n.gateSample=true
+    }
+    mutating func setChop(clip id:UUID,key:Int,region:SongSampleRegion,addAtStart:Bool=false)throws {
+        guard let i=clips.firstIndex(where:{$0.id==id}),track(clips[i].track)?.kind == .chops,
+              (0..<128).contains(key) else{throw StudioError("Select a chop clip first.")}
+        var c=clips[i],overrides=c.chopOverrides ?? [:]
+        overrides[key]=region;c.chopOverrides=overrides
+        for j in c.notes.indices where c.notes[j].key==key {
+            c.notes[j].region=region
+            Self.applyTiming(&c.notes[j],clipLength:c.length)
+        }
+        if addAtStart && !c.notes.contains(where:{$0.key==key && $0.tick==0}) {
+            var note=SongNote(tick:0,length:1,key:key,velocity:0.8,region:region)
+            Self.applyTiming(&note,clipLength:c.length)
+            c.notes.append(note)
+        }
+        clips[i]=c
+    }
     mutating func editNote(clip clipID:UUID,note noteID:UUID,length:Int?=nil,velocity:Double?=nil,probability:Int?=nil,gateSample:Bool?=nil)throws {
         guard let i=clips.firstIndex(where:{$0.id==clipID}),
               let j=clips[i].notes.firstIndex(where:{$0.id==noteID}) else {throw StudioError("Select a note or hit first.")}
         var note=clips[i].notes[j]
         if let length {
             note.length=min(max(1,length),clips[i].length-note.tick)
+            if note.region?.timing.fitted==true {note.region?.fit = .note}
             if let kind=track(clips[i].track)?.kind,kind == .oneShot || kind == .chops || kind == .drumRack {note.gateSample=true}
         }
         if let velocity {
@@ -231,7 +271,9 @@ struct TrackSong:Codable {
             guard let index=project.samples.firstIndex(where:{$0.id==r.asset}) else{throw StudioError("An audio source is missing.")}
             v.clip=Int32(index);v.start=Int32(r.start);v.end=Int32(r.end);v.semitones=Int32(r.pitch)
             v.reverse=r.reverse;v.stretch=r.stretch
-            if track.kind == .audio && r.stretch {
+            if r.timing.fitted {
+                v.stretch=true;v.fitFrames=r.fittedFrames(ticks:note.length,tempo:project.tempo)
+            }else if track.kind == .audio && r.stretch {
                 let target=Double(note.length)*60*Double(sampleRate)/(4*project.tempo)
                 v.durationRatio=Float(max(0.25,min(4,target/Double(r.end-r.start))))
             }
@@ -260,7 +302,9 @@ struct TrackSong:Codable {
         var token=1
         for (c,start) in placements {
             guard let t=track(c.track) else{continue}
-            for n in c.notes {
+            for original in c.notes {
+                var n=original
+                Self.applyTiming(&n,clipLength:c.length)
                 if t.kind == .drumRack,let strip=t.renderStrip(n.key),project.pads[strip].sample==nil {continue}
                 let swing=t.kind == .drumRack ? (t.padSwing?[n.key] ?? t.rackSwing ?? 50) : 50
                 let swingFrames=n.tick%2 == 1 ? Int64((samplesPerTick*(swing-50)/50).rounded()) : 0
@@ -271,10 +315,11 @@ struct TrackSong:Codable {
                 for r in 0..<repeats {
                     let on=first+Int64(r)*(end-first)/Int64(repeats)
                     let boundary=first+Int64(r+1)*(end-first)/Int64(repeats)
-                    let v=try nativeEvent(note:n,track:t,project:project,token:token,frame:on)
+                    var v=try nativeEvent(note:n,track:t,project:project,token:token,frame:on)
+                    if n.region?.timing.fitted==true {v.fitFrames=Int32(min(Int64(Int32.max),max(1,boundary-on)))}
                     events.append(v)
                     var off=v;off.release=true;off.clip = -1
-                    let fullTail=(t.kind == .oneShot || t.kind == .chops || t.kind == .drumRack) && n.gateSample != true
+                    let fullTail=(t.kind == .oneShot || t.kind == .chops || t.kind == .drumRack) && n.gateSample != true && n.region?.timing.fitted != true
                     off.frame=fullTail ? frame(start+c.length) : max(on+1,boundary)
                     events.append(off);token+=1
                     guard events.count<=131072 else{throw StudioError("This arrangement exceeds the real-time event budget.")}

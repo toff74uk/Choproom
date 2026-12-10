@@ -583,7 +583,7 @@ static bool timeline_valid(const CREngine *e,const CRTrackEvent *events,int coun
         if(v.frame<0||v.frame>length||(!v.release&&v.frame==length)||v.strip<0||v.strip>=CR_PADS||
             v.note<0||v.note>127||v.clip< -1||v.clip>=CR_CLIPS||
             (v.clip>=0&&(v.start<0||v.end<=v.start))||v.semitones< -24||v.semitones>24||
-            !isfinite(v.velocity)||!isfinite(v.durationRatio)||v.chancePlusOne>101||(i&&events[i-1].frame>v.frame))return false;
+            !isfinite(v.velocity)||!isfinite(v.durationRatio)||v.fitFrames<0||v.chancePlusOne>101||(i&&events[i-1].frame>v.frame))return false;
     }
     return true;
 }
@@ -908,7 +908,7 @@ static Voice *trigger(CREngine *e,int number,CRPad p,float velocity) {
     if (p.stretch) {
         Voice *v=&e->voices[slot];
         int length=p.end-p.start;
-        double duration=p.fitBeats>0 ? clampf(p.fitBeats,1,32)*60.*CR_RATE/e->bpm :
+        double duration=p.fitFrames>0 ? p.fitFrames : p.fitBeats>0 ? clampf(p.fitBeats,1,32)*60.*CR_RATE/e->bpm :
             length*clampf(p.durationRatio>0?p.durationRatio:1,.25f,4);
         v->outputFrames=(int)fmax(1,round(duration));
         v->pitch=fabs(v->rate);
@@ -937,7 +937,7 @@ static void track_event(CREngine *e,CRTrackEvent v) {
     }
     if(p.synth.enabled)p.synth.note=v.note;
     else if(v.clip>=0){p.clip=v.clip;p.start=v.start;p.end=v.end;p.semitones=v.semitones;p.reverse=v.reverse;
-        p.stretch=v.stretch;p.durationRatio=v.durationRatio>0?v.durationRatio:1;p.fitBeats=0;p.loop=false;p.polySample=true;}
+        p.stretch=v.stretch;p.durationRatio=v.durationRatio>0?v.durationRatio:1;p.fitBeats=0;p.fitFrames=v.fitFrames;p.loop=false;p.polySample=true;}
     Voice *voice=trigger(e,n,p,v.velocity);
     if(voice)voice->token=v.token;
 }
