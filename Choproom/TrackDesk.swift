@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import AVFoundation
 
 struct TrackProjectEntry:Codable,Identifiable {
     let id:String
@@ -131,22 +132,20 @@ struct TrackDesk:View {
             .toolbar { Button("Done") { busFX = nil } }
         }
     }
-    private func handleImport(_ result: Result<URL, Error>) {
-        switch result {
-        case .success(let url):
-            guard let id = importTrack else { return }
-            let key=importPad
-            Task {
-                await studio.importSongSample(url,to:id,padKey:key)
-                select(id)
-                if let last = song.clips(for:id).last { selectedClip = last.id }
-            }
-        case .failure(let error):
-            if (error as NSError).code != NSUserCancelledError { studio.message = error.localizedDescription }
-        }
-    }
     private var importWorkspace: some View {
-        sheetWorkspace.fileImporter(isPresented:$importer,allowedContentTypes:[.audio],onCompletion:handleImport)
+        sheetWorkspace.sheet(isPresented:$importer) {
+            SampleImportBrowser { staged in
+                let target=importTrack,key=importPad
+                importer=false
+                guard let target else{try? FileManager.default.removeItem(at:staged.deletingLastPathComponent());return}
+                Task {
+                    defer{try? FileManager.default.removeItem(at:staged.deletingLastPathComponent())}
+                    await studio.importSongSample(staged,to:target,padKey:key)
+                    select(target)
+                    if song.track(target)?.kind == .audio,let last=song.clips(for:target).last{selectedClip=last.id}
+                }
+            }
+        }
     }
     private var alertWorkspace: some View {
         importWorkspace
@@ -215,7 +214,11 @@ struct TrackDesk:View {
     }
     private func open(_ c:SongClip){
         select(c.track,clip:c.id)
-        editor=song.track(c.track)?.kind == .audio ? .source:.notes;page = .edit
+        let kind=song.track(c.track)?.kind
+        editor=kind == .audio ? .source:.notes;page = .edit
+    }
+    private func openChops(_ c:SongClip) {
+        select(c.track,clip:c.id);editor = .source;page = .edit
     }
     private func makeClip(_ id:UUID,length:Int=16,at:Int?=nil,library:Bool=false,jamSlot:Int?=nil){
         if let result=studio.createSongClip(track:id,length:length,position:at,library:library,jamSlot:jamSlot){
@@ -467,6 +470,9 @@ struct TrackDesk:View {
                 }
                 HStack(spacing:5) {
                     Button("Edit selected",systemImage:"pencil"){if let c=clip{open(c)}}.buttonStyle(FXButtonStyle()).disabled(clip==nil)
+                    if let c=clip,song.track(c.track)?.kind == .chops {
+                        Button("Edit chops",systemImage:"scissors"){openChops(c)}.buttonStyle(FXButtonStyle())
+                    }
                     clipDeleteButton(clip)
                     if let c=clip,c.position != nil {
                         Text("Already in Arrange · bar "+String((c.position ?? 0)/16+1)).font(.caption2).foregroundStyle(.secondary)
@@ -501,6 +507,7 @@ struct TrackDesk:View {
             .accessibilityLabel(c.name+(c.position != nil ? ", in arrangement":", unplaced loop"))
             .contextMenu {
                 Button("Edit clip"){open(c)}
+                if tr.kind == .chops {Button("Edit chops",systemImage:"scissors"){openChops(c)}}
                 if c.position != nil {
                     Button("Show in Arrange"){select(tr.id,clip:c.id);page = .arrange}
                 } else {
@@ -725,13 +732,23 @@ struct TrackDesk:View {
             List{
                 if studio.session.samples.isEmpty{Text("Import a sample from Files first.").foregroundStyle(.secondary)}
                 ForEach(studio.session.samples){s in
-                    Button{
-                        if let id=importTrack{studio.assignSongSample(s.id,to:id,padKey:importPad);if song.track(id)?.kind == .audio{selectedClip=studio.createSongClip(track:id)}}
-                        library=false
-                    }label:{VStack(alignment:.leading){Text(s.name);Text(String(format:"%.2f s",Double(s.frames)/Double(sampleRate))).font(.caption2).foregroundStyle(.secondary)}}
+                    HStack(spacing:8){
+                        Button{studio.previewChop(s,part:0,whole:true)}label:{Image(systemName:"play.circle").font(.title2)}
+                            .buttonStyle(.borderless).accessibilityLabel("Preview "+s.name)
+                        VStack(alignment:.leading){Text(s.name);Text(String(format:"%.2f s",Double(s.frames)/Double(sampleRate))).font(.caption2).foregroundStyle(.secondary)}
+                            .frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+                            .onLongPressGesture(minimumDuration:0.35){studio.previewChop(s,part:0,whole:true)}
+                        Button("Load"){
+                            if let id=importTrack{studio.assignSongSample(s.id,to:id,padKey:importPad);if song.track(id)?.kind == .audio{selectedClip=studio.createSongClip(track:id)}}
+                            library=false
+                        }.buttonStyle(FXButtonStyle()).disabled(studio.playing)
+                    }
                 }
-            }.navigationTitle("Sample library").toolbar{Button("Done"){library=false}}
-        }
+            }.navigationTitle("Sample library").toolbar{
+                Button("Stop preview"){studio.stopChopPreview()}
+                Button("Done"){library=false}
+            }
+        }.onDisappear{studio.stopChopPreview()}
     }
     private var busPicker:some View {
         NavigationStack{
@@ -837,12 +854,13 @@ private struct RackHitPad:View {
 private struct SongPerformanceKey:View {
     @ObservedObject var studio:Studio
     let track:SongTrack,key:Int,label:String
+    var clipID:UUID?=nil
     @State private var token:Int?
     var body:some View {
         Text(label).font(.caption2.bold()).lineLimit(1).frame(maxWidth:.infinity,maxHeight:.infinity)
             .background(token == nil ? Paint.panel:Paint.raised)
             .overlay(Rectangle().strokeBorder(token==nil ? Paint.line:.white,lineWidth:1))
-            .overlay{PadTouch(label:label,press:{token=studio.auditionSongNote(track:track.id,key:key)},release:{
+            .overlay{PadTouch(label:label,press:{token=studio.auditionSongNote(track:track.id,key:key,clipID:clipID)},release:{
                 if let token{studio.releaseSongNote(track:track.id,key:key,token:token)};token=nil
             })}
             .onDisappear{if let token{studio.releaseSongNote(track:track.id,key:key,token:token)}}
@@ -920,7 +938,7 @@ struct SongNoteDesk:View {
         if track.kind == .chops{
             let source=studio.session.samples.first{$0.id==studio.session.pads[track.strip].sample}
             // Retain access to pinned events even if the source has subsequently been re-chopped.
-            let count=max(source?.count ?? 1,(current.notes.map(\.key).max() ?? 0)+1)
+            let count=max(source?.count ?? 1,(current.notes.map(\.key).max() ?? 0)+1,(current.chopOverrides?.keys.max() ?? 0)+1)
             return Array(0..<min(128,count)).reversed()
         }
         return [0]
@@ -1277,7 +1295,7 @@ struct SongNoteDesk:View {
         ScrollView(.horizontal,showsIndicators:false){
             HStack(spacing:3){
                 ForEach(Array(keys.reversed()),id:\.self){key in
-                    SongPerformanceKey(studio:studio,track:track,key:key,label:name(key)).frame(width:44,height:38)
+                    SongPerformanceKey(studio:studio,track:track,key:key,label:name(key),clipID:clip.id).frame(width:44,height:38)
                 }
             }
         }.frame(height:40)
@@ -1308,6 +1326,166 @@ private struct SongNoteEndHandle:View {
     }
 }
 
+// Folder access is granted by the system picker; files are only copied to a
+// temporary staging directory once the user explicitly chooses Load.
+private struct SampleImportBrowser:View {
+    let onLoad:(URL)->Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var root:URL?
+    @State private var directory:URL?
+    @State private var entries:[URL]=[]
+    @State private var folderPicker=true
+    @State private var picking=false
+    @State private var selected:URL?
+    @State private var scopedFile:URL?
+    @State private var rootAccess=false
+    @State private var fileAccess=false
+    @State private var player:AVAudioPlayer?
+    @State private var failure:String?
+    @State private var loading=false
+    @State private var search=""
+    private func isFolder(_ url:URL)->Bool {(try? url.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true}
+    private func isAudio(_ url:URL)->Bool {
+        if let type=UTType(filenameExtension:url.pathExtension),type.conforms(to:.audio){return true}
+        return ["wav","wave","aif","aiff","aifc","m4a","mp3","caf","flac","aac","alac","mp4"].contains(url.pathExtension.lowercased())
+    }
+    private func browse(_ url:URL) {
+        do {
+            let list=try FileManager.default.contentsOfDirectory(at:url,includingPropertiesForKeys:[.isDirectoryKey],options:[.skipsHiddenFiles])
+            entries=list.filter{isFolder($0) || isAudio($0)}.sorted{
+                let a=isFolder($0),b=isFolder($1)
+                return a != b ? a:$0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending
+            }
+            directory=url;search=""
+        }catch{failure=error.localizedDescription}
+    }
+    private func releaseFile() {
+        if fileAccess{scopedFile?.stopAccessingSecurityScopedResource()}
+        scopedFile=nil;fileAccess=false
+    }
+    private func stop() {player?.stop();player=nil}
+    private func resetAccess() {
+        stop();releaseFile()
+        if rootAccess{root?.stopAccessingSecurityScopedResource()}
+        root=nil;rootAccess=false;directory=nil;entries=[]
+    }
+    private func audition(_ url:URL) {
+        guard !loading else{return}
+        stop();selected=url
+        do{
+            let audio=AVAudioSession.sharedInstance()
+            if audio.category != .playAndRecord{try audio.setCategory(.playback,mode:.default)}
+            try audio.setActive(true)
+            let p=try AVAudioPlayer(contentsOf:url)
+            p.volume=0.7;p.prepareToPlay()
+            guard p.play() else{throw StudioError("This file could not be previewed.")}
+            player=p
+        }catch{failure=error.localizedDescription}
+    }
+    private func picked(_ result:Result<URL,Error>) {
+        switch result{
+        case .success(let url):
+            stop();selected=nil
+            if folderPicker{
+                resetAccess();root=url;rootAccess=url.startAccessingSecurityScopedResource()
+                browse(url)
+            }else{
+                releaseFile();scopedFile=url;fileAccess=url.startAccessingSecurityScopedResource()
+                audition(url)
+            }
+        case .failure(let error):
+            if (error as NSError).code != NSUserCancelledError{failure=error.localizedDescription}
+        }
+    }
+    private func load() {
+        guard let selected,!loading else{return}
+        loading=true;stop()
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent("LightSample-"+UUID().uuidString,isDirectory:true)
+        Task {
+            do{
+                let staged=try await Task.detached(priority:.userInitiated){
+                    try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+                    let target=dir.appendingPathComponent(selected.lastPathComponent)
+                    try FileManager.default.copyItem(at:selected,to:target)
+                    return target
+                }.value
+                loading=false;onLoad(staged)
+            }catch{
+                try? FileManager.default.removeItem(at:dir)
+                loading=false;failure=error.localizedDescription
+            }
+        }
+    }
+    var body:some View {
+        VStack(spacing:5){
+            HStack(spacing:7){
+                Text("Sample browser").font(.headline)
+                Spacer()
+                Button("Folder",systemImage:"folder"){folderPicker=true;picking=true}.buttonStyle(FXButtonStyle())
+                Button("File",systemImage:"doc"){folderPicker=false;picking=true}.buttonStyle(FXButtonStyle())
+                Button("Cancel"){dismiss()}.buttonStyle(FXButtonStyle()).disabled(loading)
+            }
+            HStack(spacing:5){
+                if let directory,let root,directory != root {
+                    Button("Up",systemImage:"chevron.up"){browse(directory.deletingLastPathComponent())}.buttonStyle(FXButtonStyle())
+                }
+                Text(directory?.lastPathComponent ?? "Choose a sample folder in Files").font(.caption.bold()).lineLimit(1)
+                Spacer(minLength:0)
+                TextField("Filter samples",text:$search).textFieldStyle(.roundedBorder).frame(maxWidth:180)
+            }
+            if directory==nil {
+                VStack(spacing:8){
+                    Image(systemName:"waveform").font(.title)
+                    Text("Choose a folder or individual audio file").font(.caption)
+                    Text("Long-press a sample to audition. Nothing is added until you tap Load.").font(.caption2).foregroundStyle(.secondary)
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            }else{
+                ScrollView{
+                    LazyVStack(spacing:2){
+                        ForEach(entries.filter{search.isEmpty || $0.lastPathComponent.localizedCaseInsensitiveContains(search)},id:\.self){url in
+                            HStack(spacing:7){
+                                Image(systemName:isFolder(url) ? "folder":"waveform")
+                                Text(url.lastPathComponent).font(.caption).lineLimit(1)
+                                    .frame(maxWidth:.infinity,alignment:.leading)
+                                if !isFolder(url) {
+                                    Button{audition(url)}label:{Image(systemName:"play.circle.fill").font(.title2)}
+                                        .buttonStyle(.plain).accessibilityLabel("Preview "+url.lastPathComponent)
+                                }else{Image(systemName:"chevron.right")}
+                            }.padding(.horizontal,8).frame(minHeight:40)
+                                .background(selected==url ? Paint.raised:Paint.panel)
+                                .contentShape(Rectangle())
+                                .onTapGesture{if isFolder(url){browse(url)}else{selected=url}}
+                                .onLongPressGesture(minimumDuration:0.35){if !isFolder(url){audition(url)}}
+                                .accessibilityLabel(url.lastPathComponent)
+                        }
+                    }
+                }.frame(maxHeight:.infinity)
+            }
+            HStack(spacing:6){
+                VStack(alignment:.leading,spacing:2){
+                    Text(selected?.lastPathComponent ?? "No sample selected").font(.caption.bold()).lineLimit(1)
+                    TimelineView(.periodic(from:.now,by:0.2)){_ in
+                        if let player{
+                            Text(String(format:"%.1f / %.1f s",player.currentTime,player.duration))
+                                .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Spacer(minLength:0)
+                Button("Preview",systemImage:"play.fill"){if let selected{audition(selected)}}.buttonStyle(FXButtonStyle()).disabled(selected==nil || loading)
+                Button("Stop",systemImage:"stop.fill"){stop()}.buttonStyle(FXButtonStyle()).disabled(player==nil)
+                Button(loading ? "Preparing…":"Load sample",systemImage:"arrow.down.circle.fill",action:load)
+                    .buttonStyle(FXButtonStyle(active:selected != nil)).disabled(selected==nil || loading)
+            }.padding(5).background(Paint.panel)
+        }.padding(8).background(Paint.ground).preferredColorScheme(.dark)
+            .fileImporter(isPresented:$picking,allowedContentTypes:folderPicker ? [.folder]:[.audio],onCompletion:picked)
+            .interactiveDismissDisabled(loading)
+            .alert("Sample preview",isPresented:Binding(get:{failure != nil},set:{if !$0{failure=nil}})){
+                Button("OK"){failure=nil}
+            }message:{Text(failure ?? "")}
+            .onDisappear{resetAccess()}
+    }
+}
 private struct SongSampleDesk:View{
     @ObservedObject var studio:Studio
     let track:SongTrack,clip:SongClip?
@@ -1318,10 +1496,74 @@ private struct SongSampleDesk:View{
     @State private var origin=0.0
     @State private var addMarker=false
     @State private var repeatPreview=false
+    @State private var clipScope=true
+    @State private var chopKey=0
+    @State private var livePreview=false
+    @State private var auditionWork:Task<Void,Never>?
     private var pad:Pad{studio.session.pads[slot]}
-    private var clipRegion:SongSampleRegion?{track.kind == .audio && clip?.track==track.id ? clip?.notes.first?.region:nil}
-    private var source:Sample?{studio.session.samples.first{$0.id==(clipRegion?.asset ?? pad.sample)}}
-    private var part:Int{min(max(0,studio.slice),max(0,(source?.count ?? 1)-1))}
+    private var currentClip:SongClip? {
+        guard let id=clip?.id,let c=studio.song.clip(id),c.track==track.id else{return nil}
+        return c
+    }
+    private var clipRegion:SongSampleRegion?{track.kind == .audio ? currentClip?.notes.first?.region:nil}
+    private var baseSource:Sample?{studio.session.samples.first{$0.id==pad.sample}}
+    private var editingClip:Bool {track.kind == .chops && clipScope && currentClip != nil}
+    private var selectedChop:SongSampleRegion? {
+        if editingClip,let r=currentClip?.region(for:chopKey){return r}
+        return baseSource?.songRegion(editingClip ? chopKey:min(max(0,studio.slice),max(0,(baseSource?.count ?? 1)-1)))
+    }
+    private var source:Sample?{studio.session.samples.first{$0.id==(track.kind == .chops ? selectedChop?.asset ?? pad.sample:clipRegion?.asset ?? pad.sample)}}
+    private var part:Int{editingClip ? chopKey:min(max(0,studio.slice),max(0,(source?.count ?? 1)-1))}
+    private var chopKeys:[Int] {
+        var keys=Set(0..<(baseSource?.count ?? 0))
+        if editingClip,let c=currentClip {
+            keys.formUnion(c.notes.map(\.key));keys.formUnion(c.chopOverrides?.keys.map{$0} ?? [])
+        }
+        return keys.sorted()
+    }
+    private var canEdit:Bool {editingClip ? studio.canEditClipChops:!studio.playing}
+    private var clipNote:SongNote? {editingClip ? currentClip?.notes.first(where:{$0.key==chopKey}):nil}
+    private var remainingTicks:Int? {editingClip ? currentClip.map{max(1,$0.length-(clipNote?.tick ?? 0))}:nil}
+    private func selectChop(_ key:Int,audition:Bool=false) {
+        studio.stopChopPreview()
+        if editingClip{chopKey=key}
+        else{studio.slice=key;chopKey=key}
+        if audition{previewSelected()}
+    }
+    private func previewSelected() {
+        guard let r=selectedChop else{return}
+        studio.previewSongRegion(r,noteTicks:clipNote?.length,clipTicks:remainingTicks,repeatPreview:repeatPreview)
+    }
+    private func editSelectedChop(_ change:(inout SongSampleRegion)->Void) {
+        guard canEdit,var region=selectedChop,let s=source else{return}
+        change(&region)
+        region.start=min(max(0,region.start),s.frames-1)
+        region.end=min(s.frames,max(region.start+1,region.end))
+        if editingClip,let c=currentClip {
+            studio.editClipChop(c.id,key:chopKey,region:region)
+        }else{
+            let key=part
+            studio.editChops{map in
+                guard map.options.voices.indices.contains(key) else{return}
+                map.move(key,to:region.start,frames:s.frames)
+                map.move(key+1,to:region.end,frames:s.frames)
+                map.options.voices[key].pitch=region.pitch
+                map.options.voices[key].reverse=region.reverse
+                map.options.voices[key].stretch=region.stretch
+                map.options.voices[key].fit=region.fit
+            }
+        }
+        if livePreview{
+            auditionWork?.cancel()
+            auditionWork=Task {
+                do{try await Task.sleep(for:.milliseconds(120))}catch{return}
+                guard !Task.isCancelled else{return}
+                // Use the edited region rather than an outdated view snapshot.
+                let updated=editingClip ? studio.song.clip(currentClip?.id ?? UUID())?.region(for:chopKey):studio.sample?.songRegion(part)
+                if let updated{studio.previewSongRegion(updated,noteTicks:clipNote?.length,clipTicks:remainingTicks,repeatPreview:repeatPreview)}
+            }
+        }
+    }
     private func updateRegion(_ change:(inout SongSampleRegion)->Void){
         if let c=clip,track.kind == .audio,clipRegion != nil{
             studio.changeSong{draft in
@@ -1348,14 +1590,61 @@ private struct SongSampleDesk:View{
             }.font(.caption).buttonStyle(.bordered).disabled(studio.playing)
             if let s=source{
                 if track.kind == .chops{
-                    ChopWave(studio:studio,source:s,span:$span,origin:$origin,touched:{frame in
-                        if addMarker{studio.editChops{$0.insert(at:frame)}}
-                        else{studio.slice=min(s.count-1,max(0,s.cuts.lastIndex{$0<=frame} ?? 0));studio.previewChop(s,part:part)}
-                    }).disabled(studio.playing && studio.trackRecording==nil)
-                    chopControls(s)
-                    HStack(spacing:3){
-                        ForEach(0..<s.count,id:\.self){key in SongPerformanceKey(studio:studio,track:track,key:key,label:String(key+1)).frame(minWidth:32).frame(height:38)}
+                    HStack(spacing:5){
+                        if currentClip != nil {
+                            Button("Clip"){clipScope=true;studio.stopChopPreview();chopKey=currentClip?.notes.first?.key ?? 0}
+                                .buttonStyle(FXButtonStyle(active:editingClip))
+                            Button("Source"){
+                                clipScope=false;studio.stopChopPreview()
+                                if let id=pad.sample{studio.selectSample(id)}
+                            }.buttonStyle(FXButtonStyle(active:!editingClip)).disabled(studio.playing)
+                        }
+                        Text(editingClip ? "Editing \(currentClip?.name ?? "clip") · this clip only":"Editing source · future clips")
+                            .font(.system(size:10,weight:.medium)).lineLimit(1).foregroundStyle(.secondary)
+                        Spacer(minLength:0)
+                        if editingClip,studio.playing {
+                            TimelineView(.periodic(from:.now,by:0.25)){_ in
+                                Text(cr_timeline_pending(studio.sound.core) ? "Queued for next bar":"Live clip edits")
+                                    .font(.caption2).foregroundStyle(Paint.wave)
+                            }
+                        }
+                        if editingClip,let c=currentClip,let r=selectedChop {
+                            Button("Add at start",systemImage:"plus"){studio.editClipChop(c.id,key:chopKey,region:r,addAtStart:true)}
+                                .buttonStyle(FXButtonStyle()).disabled(!canEdit || c.notes.contains{$0.key==chopKey && $0.tick==0})
+                        }
                     }
+                    ChopWave(studio:studio,source:s,span:$span,origin:$origin,touched:{frame in
+                        if editingClip {previewSelected()}
+                        else if addMarker && canEdit{studio.editChops{$0.insert(at:frame)}}
+                        else{
+                            let key=min(s.count-1,max(0,s.cuts.lastIndex{$0<=frame} ?? 0))
+                            studio.slice=key;chopKey=key
+                            studio.previewChop(s,part:key,repeatPreview:repeatPreview)
+                        }
+                    },regionOverride:editingClip ? selectedChop.map{ChopRegion(start:$0.start,end:$0.end)}:nil,
+                    moveOverride:editingClip ? {side,frame in
+                        editSelectedChop{r in
+                            if side==0{r.start=min(r.end-1,max(0,frame))}
+                            else{r.end=max(r.start+1,min(s.frames,frame))}
+                        }
+                    }:nil).disabled(!canEdit && !editingClip)
+                    chopControls(s)
+                    ScrollView(.horizontal,showsIndicators:false){
+                        HStack(spacing:3){
+                            ForEach(chopKeys,id:\.self){key in
+                                Button{selectChop(key,audition:true)}label:{
+                                    VStack(spacing:1){
+                                        Text(String(format:"%02d",key+1)).font(.caption.bold())
+                                        Text((editingClip ? currentClip?.region(for:key):baseSource?.songRegion(key))?.timing.title ?? "Chop")
+                                            .font(.system(size:8)).lineLimit(1)
+                                    }.frame(width:48,height:34)
+                                        .background(part==key ? Paint.raised:Paint.panel)
+                                        .overlay{Rectangle().strokeBorder(part==key ? Paint.wave:Paint.line)}
+                                }.buttonStyle(.plain).accessibilityLabel("Preview chop \(key+1)")
+                            }
+                        }
+                    }.frame(height:34)
+
                 }else{
                     let r=clipRegion ?? SongSampleRegion(asset:s.id,start:pad.region(in:s)?.start ?? 0,end:pad.region(in:s)?.end ?? s.frames,pitch:pad.semitones,reverse:pad.reverse,stretch:pad.playbackMode == .stretch)
                     Canvas{ctx,size in
@@ -1379,8 +1668,8 @@ private struct SongSampleDesk:View{
                         Toggle("Reverse",isOn:Binding(get:{r.reverse},set:{v in updateRegion{$0.reverse=v}})).toggleStyle(.button)
                         Toggle("Stretch",isOn:Binding(get:{r.stretch},set:{v in updateRegion{$0.stretch=v}})).toggleStyle(.button)
                         Spacer(minLength:0)
-                        Button("Preview",systemImage:"speaker.wave.2"){if let c=clip,track.kind == .audio{studio.playTrackSong(launch:[c.id])}else{_=studio.auditionSongNote(track:track.id,key:rackKey ?? 0)}}
-                        Button("Stop",systemImage:"stop.fill"){studio.stopChopPreview();studio.stopTrackSong();cr_release(studio.sound.core,Int32(slot))}
+                        Button("Preview",systemImage:"speaker.wave.2"){studio.previewSongRegion(r,noteTicks:currentClip?.notes.first?.length,clipTicks:currentClip?.length)}
+                        Button("Stop",systemImage:"stop.fill"){studio.stopChopPreview()}
                     }.font(.caption).buttonStyle(.bordered).disabled(studio.playing)
                     if track.kind == .audio,let c=clip,c.track==track.id,let n=c.notes.first {
                         audioEventControls(c,n)
@@ -1393,8 +1682,12 @@ private struct SongSampleDesk:View{
                     Button("Choose audio file",systemImage:"folder",action:importFile).buttonStyle(.bordered)
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             }
-        }.onAppear{if let s=source{studio.selectSample(s.id)}}.onChange(of:source?.id){_,id in if let id{studio.selectSample(id);span=1;origin=0}}
-        .onDisappear{studio.stopChopPreview()}
+        }.onAppear{
+            if let s=source{studio.selectSample(s.id)}
+            if let first=currentClip?.notes.first{chopKey=first.key}
+        }.onChange(of:source?.id){_,id in if let id{studio.selectSample(id);span=1;origin=0}}
+        .onChange(of:currentClip?.id){_,_ in chopKey=currentClip?.notes.first?.key ?? 0}
+        .onDisappear{auditionWork?.cancel();studio.stopChopPreview()}
     }
     private func audioEventControls(_ c:SongClip,_ n:SongNote)->some View {
         ScrollView(.horizontal,showsIndicators:false) {
@@ -1406,26 +1699,60 @@ private struct SongSampleDesk:View{
         }.frame(height:42).background(Paint.panel).disabled(studio.playing)
     }
     private func chopControls(_ s:Sample)->some View{
-        let options=s.chopOptions ?? ChopOptions()
-        return ScrollView(.horizontal,showsIndicators:false){
-            HStack(spacing:5){
-                Toggle("Add marker",isOn:$addMarker).toggleStyle(.button)
-                Menu("Auto chop"){
-                    Button("Transients"){studio.editChops{try $0.regenerate(.transient,sample:s,tempo:studio.session.tempo)}}
-                    ForEach([4,8,16],id:\.self){n in Button("\(n) equal"){studio.editChops{$0.options.equalCount=n;try $0.regenerate(.equal,sample:s,tempo:studio.session.tempo)}}}
+        VStack(spacing:3){
+            HStack(spacing:4){
+                Button("Preview",systemImage:"play.fill"){previewSelected()}.buttonStyle(FXButtonStyle())
+                    .disabled(selectedChop==nil)
+                Button("Stop",systemImage:"stop.fill"){studio.stopChopPreview()}.buttonStyle(FXButtonStyle())
+                Button(repeatPreview ? "Loop ON":"Loop"){repeatPreview.toggle();if repeatPreview{previewSelected()}else{studio.stopChopPreview()}}
+                    .buttonStyle(FXButtonStyle(active:repeatPreview))
+                Button(livePreview ? "Auto audition ON":"Auto audition"){livePreview.toggle()}.buttonStyle(FXButtonStyle(active:livePreview))
+                Button("Zoom",systemImage:"plus.magnifyingglass"){
+                    if let r=selectedChop{
+                        span=max(0.001,min(1,Double(r.end-r.start)/Double(s.frames)*1.2))
+                        origin=max(0,min(1-span,Double(r.start)/Double(s.frames)-span*0.08))
+                    }
+                }.buttonStyle(FXButtonStyle())
+                Button("Fit"){span=1;origin=0}.buttonStyle(FXButtonStyle())
+                if !editingClip {
+                    Menu{
+                        Button("Add marker"){addMarker.toggle()}
+                        Button("Transients"){studio.editChops{try $0.regenerate(.transient,sample:s,tempo:studio.session.tempo)}}
+                        ForEach([4,8,16],id:\.self){n in Button("\(n) equal"){studio.editChops{$0.options.equalCount=n;try $0.regenerate(.equal,sample:s,tempo:studio.session.tempo)}}}
+                        Button("Merge"){studio.editChops{$0.remove(boundary:part+1)}}.disabled(part+1>=s.count)
+                        Button("Undo"){studio.recallChops(redo:false)}.disabled(studio.undoChops.isEmpty)
+                    }label:{Label(addMarker ? "Add marker ON":"Chop tools",systemImage:"scissors")}
+                        .disabled(!canEdit)
                 }
-                Button("Undo",systemImage:"arrow.uturn.backward"){studio.recallChops(redo:false)}.disabled(studio.undoChops.isEmpty)
-                Button("Zoom",systemImage:"plus.magnifyingglass"){span=max(0.001,span/2);origin=min(origin,1-span)}
-                Button("Fit"){span=1;origin=0}
-                Button("Preview",systemImage:"play.fill"){studio.previewChop(s,part:part,whole:true,repeatPreview:repeatPreview)}
-                Button("Stop",systemImage:"stop.fill"){studio.stopChopPreview()}
-                ParameterKnob(label:"Pitch",readout:String(format:"%+d st",options.pitch ?? 0),value:Binding(get:{Double(options.pitch ?? 0)},set:{v in studio.editChops{$0.options.pitch=Int(v.rounded())}}),range:-24...24)
-                Toggle("Stretch",isOn:Binding(get:{options.playbackMode == .stretch},set:{v in studio.editChops{$0.options.playbackMode=v ? .stretch:.repitch}})).toggleStyle(.button)
-                Button("Reverse"){studio.editChops{$0.options.voices[part].reverse.toggle()}}
-                Button("Merge"){studio.editChops{$0.remove(boundary:part+1)}}.disabled(part+1>=s.count)
-            }.font(.caption).buttonStyle(.bordered).disabled(studio.playing)
-        }.frame(height:60)
+                Spacer(minLength:0)
+            }.font(.caption2)
+            if let r=selectedChop {
+                HStack(spacing:5){
+                    DeskDial(label:"Start",valueText:String(format:"%.3f s",Double(r.start)/Double(sampleRate)),value:Binding(get:{Double(r.start)/Double(max(1,s.frames-1))},set:{v in editSelectedChop{$0.start=min($0.end-1,Int(v*Double(s.frames-1)))}}),compact:true).frame(minWidth:80,maxWidth:115)
+                    DeskDial(label:"End",valueText:String(format:"%.3f s",Double(r.end)/Double(sampleRate)),value:Binding(get:{Double(r.end)/Double(s.frames)},set:{v in editSelectedChop{$0.end=max($0.start+1,Int(v*Double(s.frames)))}}),compact:true).frame(minWidth:80,maxWidth:115)
+                    DeskDial(label:"Pitch",valueText:String(format:"%+d st",r.pitch),value:Binding(get:{Double(r.pitch+24)/48},set:{v in editSelectedChop{$0.pitch=Int((v*48).rounded())-24}}),compact:true).frame(minWidth:65,maxWidth:85)
+                    FXMenu(title:"Chop length",value:r.timing.title,width:86,showTitle:false,
+                           options:ChopFit.allCases.map{fit in
+                               FXMenuOption(title:fit.title,selected:r.timing==fit){editSelectedChop{$0.fit=fit;if fit.fitted{$0.stretch=true}}}
+                           })
+                    Button(r.stretch || r.timing.fitted ? "Stretch":"Repitch"){
+                        editSelectedChop{$0.stretch = !($0.stretch || $0.timing.fitted);if !$0.stretch{$0.fit = .natural}}
+                    }.buttonStyle(FXButtonStyle(active:r.stretch || r.timing.fitted))
+                    Button(r.reverse ? "Reverse ON":"Reverse"){editSelectedChop{$0.reverse.toggle()}}
+                        .buttonStyle(FXButtonStyle(active:r.reverse))
+                    Spacer(minLength:0)
+                    VStack(alignment:.trailing,spacing:2){
+                        Text(String(format:"%.3f s",Double(r.end-r.start)/Double(sampleRate))).font(.caption2.monospacedDigit())
+                        if let ticks=r.timing.previewTicks(note:clipNote?.length,clip:remainingTicks){
+                            let seconds=Double(ticks)*60/(studio.session.tempo*4)
+                            Text(String(format:"→ %.2f s",seconds)).font(.caption2.monospacedDigit()).foregroundStyle(Paint.wave)
+                        }
+                    }
+                }.disabled(!canEdit)
+            }
+        }.font(.caption2).padding(3).background(Paint.panel)
     }
+
 }
 // Shared native synth desk, used by the track-first and legacy bank workspaces.
 // A fixed, landscape-friendly synth desk. Every section occupies one control

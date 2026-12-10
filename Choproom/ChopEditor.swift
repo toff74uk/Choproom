@@ -385,6 +385,8 @@ struct ChopWave: View {
     @Binding var span: Double
     @Binding var origin: Double
     let touched: (Int) -> Void
+    var regionOverride:ChopRegion?=nil
+    var moveOverride:((Int,Int)->Void)?=nil
     private var s: Sample { source }
     @State private var pinchSpan: Double?
     @State private var anchor = 0.0
@@ -419,13 +421,14 @@ struct ChopWave: View {
                 let start=Int(origin*Double(s.frames)), end=min(s.frames,max(start+1,Int((origin+span)*Double(s.frames))))
                 let slot=studio.session.samples.firstIndex { $0.id == s.id } ?? -1
                 let core=studio.sound.core, part=min(max(0, studio.slice), s.count-1)
+                let selected=regionOverride ?? s.region(part)
                 ZStack(alignment:.topLeading) {
                     Canvas { ctx,size in
                         let count=max(2,Int(size.width))
                         var lo=Array(repeating:Float(0),count:count), hi=lo
                         guard cr_waveform(core,Int32(slot),Int32(start),Int32(end),Int32(count),&lo,&hi) else { return }
-                        let x1=w*Double(s.cuts[part]-start)/Double(end-start)
-                        let x2=w*Double(s.cuts[part+1]-start)/Double(end-start)
+                        let x1=w*Double(selected.start-start)/Double(end-start)
+                        let x2=w*Double(selected.end-start)/Double(end-start)
                         ctx.fill(Path(CGRect(x:x1,y:0,width:x2-x1,height:h)),with:.color(Paint.accent.opacity(0.16)))
                         var wave=Path(), selectedWave=Path()
                         for i in 0..<count {
@@ -443,7 +446,7 @@ struct ChopWave: View {
                         for (index, cut) in s.cuts.enumerated() where cut>=start && cut<=end {
                             let x=w*Double(cut-start)/Double(end-start)
                             var line=Path();line.move(to:.init(x:x,y:0));line.addLine(to:.init(x:x,y:h))
-                            let tint: Color = index == part ? Paint.accent : .secondary
+                            let tint: Color = regionOverride == nil && index == part ? Paint.accent : .secondary
                             ctx.stroke(line, with:.color(tint), lineWidth:1)
                             if index < s.count {
                                 ctx.draw(Text(String(index+1)).font(.caption2.bold()).foregroundStyle(tint), at: CGPoint(x:x+3,y:2), anchor:.topLeading)
@@ -464,7 +467,7 @@ struct ChopWave: View {
                         if pinchSpan==nil { pinchSpan=span; anchor=origin+f*span }
                         zoom((pinchSpan ?? span)/g.magnification,around:f,anchor:anchor)
                     }.onEnded { _ in pinchSpan=nil; panStart=nil })
-                    TimelineView(.animation(minimumInterval:1.0/60)) { _ in
+                    TimelineView(.animation(minimumInterval:1.0/24)) { _ in
                         let f = Int(cr_audition_frame(core))
                         if f >= start && f < end {
                             Rectangle().fill(Color.white).frame(width: 1, height: h)
@@ -472,7 +475,7 @@ struct ChopWave: View {
                         }
                     }.allowsHitTesting(false)
                     ForEach(0..<2,id:\.self) { side in
-                        let boundary=part+side, frame=s.cuts[boundary]
+                        let boundary=part+side, frame=side==0 ? selected.start:selected.end
                         if frame>=start && frame<=end {
                             let px=w*Double(frame-start)/Double(end-start)
                             Text(side==0 ? "START" : "END").font(.caption2.bold()).padding(4)
@@ -480,9 +483,10 @@ struct ChopWave: View {
                                 .frame(width:52,height:44).contentShape(Rectangle())
                                 .position(x:min(w-26,max(26,px)),y:side==0 ? 22 : h-22)
                                 .gesture(DragGesture(minimumDistance:0).onChanged { g in
-                                    if dragFrame==nil {dragFrame=frame; studio.beginChopGesture()}
-                                    studio.move(boundary,to:(dragFrame ?? frame)+Int(g.translation.width/w*Double(end-start)))
-                                }.onEnded { _ in dragFrame=nil; studio.endChopGesture() })
+                                    if dragFrame==nil {dragFrame=frame;if moveOverride==nil{studio.beginChopGesture()}}
+                                    let next=(dragFrame ?? frame)+Int(g.translation.width/w*Double(end-start))
+                                    if let moveOverride{moveOverride(side,next)}else{studio.move(boundary,to:next)}
+                                }.onEnded { _ in dragFrame=nil;if moveOverride==nil{studio.endChopGesture()} })
                         }
                     }
                 }.background(Paint.panel).clipped()
