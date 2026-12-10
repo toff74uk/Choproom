@@ -604,35 +604,32 @@ struct FXMenu: View {
     var icon: String = "chevron.down"
     var showTitle = true
     let options: [FXMenuOption]
-    @State private var open = false
-
     var body: some View {
-        Button { open = true } label: {
-            VStack(spacing: 3) {
-                HStack(spacing: 3) {
+        Menu {
+            ForEach(options.indices,id:\.self) {i in
+                let option=options[i]
+                Button(role:option.destructive ? .destructive:nil,action:option.action) {
+                    if option.selected {Label(option.title,systemImage:"checkmark")}
+                    else {Text(option.title)}
+                }
+            }
+        } label: {
+            VStack(spacing:2) {
+                HStack(spacing:4) {
                     if !value.isEmpty {
-                        Text(value).font(.system(size: 11, weight: .semibold))
-                            .lineLimit(1).minimumScaleFactor(0.72)
+                        Text(value).font(.system(size:11,weight:.semibold))
+                            .lineLimit(1).minimumScaleFactor(0.8)
                     }
-                    Image(systemName: icon).font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                    Image(systemName:icon).font(.system(size:10,weight:.semibold))
                 }
-                if showTitle {
-                    Text(title.uppercased()).font(.system(size: 8, weight: .medium))
-                        .foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)
-                }
-            }.padding(.horizontal, 4)
-                .frame(width: width, height: showTitle ? 42 : 32)
-                .background(Paint.raised, in: RoundedRectangle(cornerRadius: 3))
+                if showTitle {Text(title).font(.system(size:9)).foregroundStyle(.secondary).lineLimit(1)}
+            }.padding(.horizontal,5).frame(width:width,height:showTitle ? 40:32)
+                .background(Paint.raised,in:RoundedRectangle(cornerRadius:3))
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.menuStyle(.borderlessButton)
+            .buttonStyle(.plain)
             .accessibilityLabel(title).accessibilityValue(value)
             .disabled(options.isEmpty)
-            .sheet(isPresented:$open) {
-                FXChoiceSheet(title:title,options:options,close:{open=false})
-                    .presentationDetents([.large])
-                    .presentationDragIndicator(.visible)
-            }
     }
 }
 
@@ -1888,7 +1885,7 @@ private func gainReadout(_ gain: Double) -> String {
 struct MasterOutputMeter:View {
     let studio:Studio
     var body:some View {
-        TimelineView(.periodic(from:.now,by:0.05)) { _ in
+        TimelineView(.periodic(from:.now,by:0.08)) { _ in
             let peak=cr_channel_peak(studio.sound.core,64)
             VStack(spacing:2) {
                 HStack {
@@ -1946,7 +1943,7 @@ struct StereoPeakMeter: View {
     let studio: Studio
     let target: Int
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.05)) { _ in
+        TimelineView(.periodic(from: .now, by: 0.08)) { _ in
             let peak = cr_channel_peak(studio.sound.core, Int32(target))
             Canvas { ctx, size in
                 let width = (size.width - 1)/2
@@ -2043,7 +2040,7 @@ private struct LimiterPanel: View {
             }
             EffectWaveforms(studio:studio,target:64,stage:7,height:displayHeight)
                 .overlay(alignment:.bottom){
-                    TimelineView(.animation(minimumInterval:1.0/40)){_ in
+                    TimelineView(.animation(minimumInterval:1.0/20)){_ in
                         Canvas {ctx,size in
                             var data=Array(repeating:Float(0),count:240)
                             let n=Int(cr_gr_read(studio.sound.core,&data,240))
@@ -2106,7 +2103,7 @@ private struct EffectWaveforms: View {
     var height: CGFloat = 130
     var compact = false
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0/60)) { _ in
+        TimelineView(.animation(minimumInterval: 1.0/20)) { _ in
             var bins = Array(repeating: CRWaveBin(), count: 384)
             let count = Int(cr_scope_read(studio.sound.core, Int32(target), Int32(stage), &bins, 384))
             let scale = (0..<count).reduce(Float(1)) { m, i in

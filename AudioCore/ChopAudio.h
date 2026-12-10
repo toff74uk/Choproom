@@ -161,6 +161,10 @@ typedef struct {
 } CRTrackEvent;
 bool cr_timeline_set(CREngine *e,const CRTrackEvent *events,int count,int64_t length,bool loop);
 bool cr_timeline_play(CREngine *e);
+// Producer submits a copy; the render thread adopts it at a bar or loop boundary.
+bool cr_timeline_queue(CREngine *e,const CRTrackEvent *events,int count,int64_t length);
+bool cr_timeline_pending(const CREngine *e);
+void cr_timeline_stop(CREngine *e);
 // Explicit seed for live playback. The default entry point is deterministic for bounces/tests.
 bool cr_timeline_play_seeded(CREngine *e,uint32_t seed);
 int64_t cr_timeline_frame(const CREngine *e);

@@ -1084,7 +1084,14 @@ import SwiftUI
 
     // MARK: Independent track projects
     @Published private(set) var trackPlayback=false
-    @Published private(set) var trackPlayhead=0.0
+    // Read the engine clock only from lightweight TimelineViews. Do not publish
+    // the playhead through Studio and rebuild every control at 30 Hz.
+    var trackPlayhead:Double {
+        guard trackPlayback else{return 0}
+        let frame=cr_timeline_frame(sound.core)
+        return frame<0 ? 0:Double(frame)*session.tempo*4/(60*Double(sampleRate))
+    }
+    @Published private(set) var jamPlayback=false
     @Published private(set) var trackRecording:UUID?
     private var trackSeen=false
     private var recordOrigin=0
@@ -1374,25 +1381,37 @@ import SwiftUI
             guard ok else{throw StudioError("The audio timeline could not be prepared.")}
             cr_clock(sound.core,session.tempo,0,0)
             guard cr_timeline_play_seeded(sound.core,UInt32.random(in:1...UInt32.max)) else{throw StudioError("The timeline could not start.")}
-            trackPlayhead=0;trackSeen=false;recordedNotes=[];trackRecording=clip
+            trackSeen=false;recordedNotes=[];trackRecording=clip
+            jamPlayback=launch != nil && clip == nil
             try sound.start();trackPlayback=true;playing=true
         }catch{
-            trackPlayback=false;playing=false;trackRecording=nil;cr_transport(sound.core,false)
+            trackPlayback=false;playing=false;jamPlayback=false;trackRecording=nil;cr_timeline_stop(sound.core)
             message=error.localizedDescription
         }
+    }
+    func launchJam(_ ids:[UUID]) {
+        guard ready,!busy,trackRecording==nil else{return}
+        if ids.isEmpty {if jamPlayback{stopTrackSong()};return}
+        if !playing {playTrackSong(launch:ids);return}
+        guard jamPlayback else {stopTrackSong();playTrackSong(launch:ids);return}
+        do {
+            let plan=try song.schedule(project:session,launch:ids)
+            guard plan.events.withUnsafeBufferPointer({cr_timeline_queue(sound.core,$0.baseAddress,Int32($0.count),plan.frames)}) else{
+                throw StudioError("Could not queue the next scene.")
+            }
+        } catch {message=error.localizedDescription}
     }
     func refreshTrackPosition(){
         guard trackPlayback else{return}
         let frame=cr_timeline_frame(sound.core)
         if frame>=0{
             trackSeen=true
-            let ticks=Double(frame)*session.tempo*4/(60*Double(sampleRate))
-            if abs(ticks-trackPlayhead)>0.06{trackPlayhead=ticks}
+            // The view reads the clock independently; only playback-end changes Studio.
         }else if trackSeen{stopTrackSong()}
     }
     func stopTrackSong(){
         guard trackPlayback else{return}
-        cr_transport(sound.core,false);trackPlayback=false;playing=false;trackSeen=false
+        cr_timeline_stop(sound.core);trackPlayback=false;playing=false;jamPlayback=false;trackSeen=false
         if let id=trackRecording {
             let captured=recordedNotes
             changeSong{draft in
@@ -1402,7 +1421,7 @@ import SwiftUI
                 }
             }
         }
-        recordedNotes=[];trackRecording=nil;trackPlayhead=0
+        recordedNotes=[];trackRecording=nil
     }
     func exportTrackSong() async {
         guard !busy,ready,!recording else{return}

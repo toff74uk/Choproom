@@ -175,6 +175,12 @@ typedef struct {
 } Submix;
 #include "EffectScope.inc"
 #include "MasterLimiter.inc"
+typedef struct TimelineSwap {
+    CRTrackEvent *events;
+    int count;
+    int64_t length;
+    struct TimelineSwap *next;
+} TimelineSwap;
 struct CREngine {
     MasterLimiter limiter;
     float sine[2049];
@@ -217,6 +223,8 @@ struct CREngine {
     float bus[CR_PADS][2][CR_BLOCK];
     uint64_t active, wet, solos;
     CRTrackEvent *timeline;
+    _Atomic(TimelineSwap *) pendingTimeline, retiredTimeline;
+    atomic_bool timelineStop;
     int timelineCount,timelineIndex;
     int64_t timelineLength,timelineFrame;
     bool timelineLoop,timelinePlaying;
@@ -295,6 +303,7 @@ CREngine *cr_create(void) {
     CREngine *e = calloc(1, sizeof(*e));
     if (!e) return NULL;
     atomic_init(&e->head, 0); atomic_init(&e->tail, 0);
+    atomic_init(&e->pendingTimeline,NULL);atomic_init(&e->retiredTimeline,NULL);atomic_init(&e->timelineStop,false);
     atomic_init(&e->auditionFrame, -1); atomic_init(&e->visibleStep, -1);atomic_init(&e->visibleTimeline,-1); atomic_init(&e->nearest, 0);atomic_init(&e->visibleSection,-1);
     for (int i = 0; i < CR_PADS; i++) e->pads[i].clip = -1;
     for (int b=0;b<CR_PATTERNS;b++) e->patternBeats[b]=4;
@@ -308,11 +317,21 @@ CREngine *cr_create(void) {
     apply_mix(&e->master, (CRMix){.cutoff = 18000});
     return e;
 }
+static void free_timeline_swaps(TimelineSwap *p) {
+    while(p){TimelineSwap *next=p->next;free(p->events);free(p);p=next;}
+}
+static void reap_timeline_swaps(CREngine *e) {
+    free_timeline_swaps(atomic_exchange(&e->retiredTimeline,NULL));
+}
+static void cancel_timeline_swap(CREngine *e) {
+    free_timeline_swaps(atomic_exchange(&e->pendingTimeline,NULL));
+    reap_timeline_swaps(e);
+}
 void cr_destroy(CREngine *e) {
     if (!e) return;
     for (int i = 0; i < CR_CLIPS; i++) if (e->clips[i].owned) { free(e->clips[i].data); free(e->clips[i].extrema); }
     for(int i=0;i<64;i++) free(e->allocatedGroups[i]);
-    free(e->timeline);free(e);
+    cancel_timeline_swap(e);free(e->timeline);free(e);
 }
 bool cr_load(CREngine *e, int slot, const float *samples, int frames) {
     if (!samples || slot < 0 || slot >= CR_CLIPS || e->clips[slot].data || frames <= 0 || frames > CR_RATE * 600) return false;
@@ -535,7 +554,7 @@ bool cr_arrange(CREngine *e,const int32_t *scenes,int count) {
 }
 int cr_song_position(const CREngine *e){return atomic_load(&e->visibleSection);}
 bool cr_transport(CREngine *e,bool on) { return send(e,(Command){.kind=TRANSPORT,.a=on}); }
-bool cr_timeline_set(CREngine *e,const CRTrackEvent *events,int count,int64_t length,bool loop) {
+static bool timeline_valid(const CREngine *e,const CRTrackEvent *events,int count,int64_t length) {
     if(!e||count<0||count>131072||length<=0||length>(int64_t)CR_RATE*3600*4||(!events&&count))return false;
     for(int i=0;i<count;i++){
         CRTrackEvent v=events[i];
@@ -544,6 +563,29 @@ bool cr_timeline_set(CREngine *e,const CRTrackEvent *events,int count,int64_t le
             (v.clip>=0&&(v.start<0||v.end<=v.start))||v.semitones< -24||v.semitones>24||
             !isfinite(v.velocity)||!isfinite(v.durationRatio)||v.chancePlusOne>101||(i&&events[i-1].frame>v.frame))return false;
     }
+    return true;
+}
+bool cr_timeline_queue(CREngine *e,const CRTrackEvent *events,int count,int64_t length) {
+    if(!timeline_valid(e,events,count,length))return false;
+    TimelineSwap *p=calloc(1,sizeof(*p));if(!p)return false;
+    p->events=count?malloc((size_t)count*sizeof(*p->events)):NULL;
+    if(count&&!p->events){free(p);return false;}
+    if(count)memcpy(p->events,events,(size_t)count*sizeof(*events));
+    p->count=count;p->length=length;
+    // Replace only an unconsumed request; the consumer owns a request after exchange.
+    free_timeline_swaps(atomic_exchange(&e->pendingTimeline,p));reap_timeline_swaps(e);
+    return true;
+}
+bool cr_timeline_pending(const CREngine *e){return e && atomic_load(&e->pendingTimeline)!=NULL;}
+void cr_timeline_stop(CREngine *e) {
+    if(!e)return;
+    cancel_timeline_swap(e);
+    atomic_store(&e->timelineStop,true);
+}
+bool cr_timeline_set(CREngine *e,const CRTrackEvent *events,int count,int64_t length,bool loop) {
+    if(!timeline_valid(e,events,count,length))return false;
+    // This initial setup API is used only while the audio graph is suspended.
+    cancel_timeline_swap(e);atomic_store(&e->timelineStop,false);
     CRTrackEvent *copy=count?malloc((size_t)count*sizeof(*copy)):NULL;
     if(count&&!copy)return false;
     if(count)memcpy(copy,events,(size_t)count*sizeof(*copy));
@@ -862,6 +904,21 @@ static bool timeline_chance(CREngine *e,uint8_t chance) {
 }
 static void timeline_tick(CREngine *e) {
     if(!e->timelinePlaying)return;
+    if(e->timelineLoop && atomic_load(&e->pendingTimeline)) {
+        int64_t bar=(int64_t)llround(CR_RATE*240./e->bpm);
+        if(e->timelineFrame>=e->timelineLength || (e->timelineFrame>0 && e->timelineFrame%bar==0)) {
+            TimelineSwap *p=atomic_exchange(&e->pendingTimeline,NULL);
+            if(p) {
+                timeline_notes_off(e);
+                CRTrackEvent *old=e->timeline;
+                e->timeline=p->events;e->timelineCount=p->count;e->timelineLength=p->length;
+                e->timelineFrame=0;e->timelineIndex=0;p->events=old;
+                // No malloc/free in the render callback. Producer reclaims replaced plans.
+                TimelineSwap *retired=atomic_load(&e->retiredTimeline);
+                do {p->next=retired;} while(!atomic_compare_exchange_weak(&e->retiredTimeline,&retired,p));
+            }
+        }
+    }
     if(e->timelineFrame>=e->timelineLength) {
         timeline_notes_off(e);
         if(!e->timelineLoop){e->timelinePlaying=false;atomic_store(&e->visibleTimeline,-1);return;}
@@ -1139,6 +1196,7 @@ static void consume(CREngine *e) {
         }
     }
     atomic_store_explicit(&e->tail,tail,memory_order_release);
+    if(atomic_exchange(&e->timelineStop,false))stop_song(e);
 }
 static float room(RackDSP *e,int ch,float input) {
     static const int lengths[4]={1116,1188,1277,1356};

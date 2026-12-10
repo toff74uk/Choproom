@@ -89,7 +89,7 @@ struct TrackDesk:View {
             while !Task.isCancelled {
                 studio.refreshTrackPosition()
                 if studio.ready && selectedTrack==nil,let first=song.tracks.first {select(first.id)}
-                try? await Task.sleep(for:.milliseconds(33))
+                try? await Task.sleep(for:.milliseconds(100))
             }
         }
         .onChange(of:page){old,p in
@@ -238,7 +238,11 @@ struct TrackDesk:View {
             Spacer(minLength:4)
             Button{
                 studio.stopTrackSong()
-            }label:{Image(systemName:"stop.fill")}.buttonStyle(ConsoleKey()).accessibilityLabel("Stop song")
+            }label:{
+                Image(systemName:"stop.fill").font(.system(size:18,weight:.semibold))
+                    .foregroundStyle(studio.playing ? Color.red:Color.secondary)
+                    .frame(width:48,height:38).background(Paint.raised,in:RoundedRectangle(cornerRadius:4))
+            }.buttonStyle(.plain).accessibilityLabel("Stop song")
             Button{
                 if !studio.playing {
                     if page == .clips {if !launchIDs.isEmpty {studio.playTrackSong(launch:launchIDs)}}
@@ -250,8 +254,11 @@ struct TrackDesk:View {
                 .disabled(page == .clips && launchIDs.isEmpty)
             Text(page == .clips ? "JAM" : page == .edit && clip != nil ? "CLIP" : "SONG")
                 .font(.system(size:9,weight:.semibold)).foregroundStyle(.secondary)
-            Text(String(format:"%03d.%d.%d",Int(studio.trackPlayhead)/16+1,Int(studio.trackPlayhead)/4%4+1,Int(studio.trackPlayhead)%4+1))
-                .font(.system(size:12,weight:.medium,design:.monospaced)).frame(minWidth:72)
+            TimelineView(.periodic(from:.now,by:0.08)){_ in
+                let tick=Int(studio.trackPlayhead)
+                Text(String(format:"%03d.%d.%d",tick/16+1,tick/4%4+1,tick%4+1))
+                    .font(.system(size:12,weight:.medium,design:.monospaced)).frame(minWidth:72)
+            }
             Menu{
                 Stepper("Tempo "+String(Int(studio.session.tempo)),value:Binding(get:{studio.session.tempo},set:{studio.clock(tempo:$0)}),in:40...240,step:1)
                 ForEach([90,100,110,120,124,128,140],id:\.self){b in Button("\(b) BPM"){studio.clock(tempo:Double(b))}}
@@ -326,8 +333,10 @@ struct TrackDesk:View {
                                                 .offset(x:Double(c.position ?? 0)*barWidth/16)
                                         }
                                         if studio.playing && page == .arrange {
-                                            Rectangle().fill(Color.white).frame(width:1,height:rowHeight)
-                                                .offset(x:studio.trackPlayhead*barWidth/16).allowsHitTesting(false)
+                                            TimelineView(.periodic(from:.now,by:0.05)){_ in
+                                                Rectangle().fill(Color.white).frame(width:1,height:rowHeight)
+                                                    .offset(x:studio.trackPlayhead*barWidth/16)
+                                            }.frame(width:1,height:rowHeight).allowsHitTesting(false)
                                         }else if selectedTrack==tr.id{
                                             Rectangle().fill(Color.white.opacity(0.5)).frame(width:1,height:rowHeight)
                                                 .offset(x:Double(cursor)*barWidth/16).allowsHitTesting(false)
@@ -429,16 +438,16 @@ struct TrackDesk:View {
                         ForEach(0..<rows,id:\.self) {row in
                             HStack(spacing:4) {
                                 Button {
-                                    guard !studio.playing else{return}
+                                    guard studio.trackRecording==nil else{return}
                                     launcher=[:]
                                     for tr in song.tracks {
                                         if let c=slots[tr.id]?[row] {launcher[tr.id]=c.id}
                                     }
-                                    if !launchIDs.isEmpty {studio.playTrackSong(launch:launchIDs)}
+                                    if !launchIDs.isEmpty {studio.launchJam(launchIDs)}
                                 } label: {
                                     Label(String(row+1),systemImage:"play.fill").font(.caption2.bold())
                                         .frame(width:60,height:49).background(Paint.raised)
-                                }.buttonStyle(.plain).disabled(studio.playing || !song.tracks.contains{slots[$0.id]?[row] != nil})
+                                }.buttonStyle(.plain).disabled(studio.trackRecording != nil || !song.tracks.contains{slots[$0.id]?[row] != nil})
                                 ForEach(song.tracks) {tr in
                                     if let c=slots[tr.id]?[row] {jamTile(c,tr)}
                                     else {
@@ -463,7 +472,10 @@ struct TrackDesk:View {
                         Text("Already in Arrange · bar "+String((c.position ?? 0)/16+1)).font(.caption2).foregroundStyle(.secondary)
                     } else {Text("Shared clip library · no duplicate needed").font(.caption2).foregroundStyle(.secondary)}
                     Spacer(minLength:0)
-                    Text(studio.playing ? "Stop to switch loops":"Jam playback loops").font(.caption2).foregroundStyle(.secondary)
+                    TimelineView(.periodic(from:.now,by:0.2)){_ in
+                        Text(cr_timeline_pending(studio.sound.core) ? "Queued · next bar" : studio.playing ? "Tap clips to switch":"Jam playback loops")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -471,8 +483,9 @@ struct TrackDesk:View {
     private func jamTile(_ c:SongClip,_ tr:SongTrack)->some View {
         let active=launcher[tr.id]==c.id
         return Button {
-            guard !studio.playing else{return}
+            guard studio.trackRecording==nil else{return}
             select(tr.id,clip:c.id);launcher[tr.id]=active ? nil:c.id
+            if studio.playing {studio.launchJam(launchIDs)}
         } label: {
             VStack(alignment:.leading,spacing:2) {
                 HStack(spacing:3) {
@@ -1250,10 +1263,13 @@ struct SongNoteDesk:View {
                              at:CGPoint(x:rect.minX+3,y:rect.minY+7),anchor:.leading)
                 }
             }
+        }.overlay(alignment:.topLeading) {
             if studio.playing {
-                let tick=studio.trackPlayhead.truncatingRemainder(dividingBy:Double(current.length))
-                let x=labelWidth+CGFloat(tick)*stepWidth
-                var p=Path();p.move(to:CGPoint(x:x,y:24));p.addLine(to:CGPoint(x:x,y:height));ctx.stroke(p,with:.color(.white),lineWidth:1)
+                TimelineView(.periodic(from:.now,by:0.05)){_ in
+                    let tick=studio.trackPlayhead.truncatingRemainder(dividingBy:Double(current.length))
+                    Rectangle().fill(Color.white).frame(width:1,height:max(0,height-24))
+                        .offset(x:labelWidth+CGFloat(tick)*stepWidth,y:24)
+                }.frame(width:1,height:height).allowsHitTesting(false)
             }
         }
     }

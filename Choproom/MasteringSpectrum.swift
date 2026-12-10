@@ -163,7 +163,7 @@ struct MasteringSpectrum: View {
                             }
                         }
                     }
-                    do { try await Task.sleep(for: .milliseconds(24)) } catch { return }
+                    do { try await Task.sleep(for: .milliseconds(75)) } catch { return }
                 }
             }
     }
