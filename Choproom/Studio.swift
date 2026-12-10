@@ -1183,6 +1183,16 @@ import SwiftUI
         guard draft.valid(in:session) else{message="The clip exceeds the project limits.";return nil}
         session.trackSong=draft;changed();return clip.id
     }
+    // Pin the other Jam cells before removing a clip. A deleted clip must leave
+    // an empty cell rather than moving unrelated loops to different scenes.
+    @discardableResult func deleteSongClip(_ id:UUID)->Bool {
+        guard !playing,!trackPlayback,let target=song.clip(id) else{return false}
+        changeSong{draft in
+            draft.pinJamSlots(for:target.track)
+            draft.clips.removeAll{$0.id==id}
+        }
+        return song.clip(id)==nil
+    }
     func duplicateSongClip(_ id:UUID)->UUID? {
         guard !playing else{return nil}
         do {

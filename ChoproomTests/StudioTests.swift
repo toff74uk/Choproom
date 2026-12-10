@@ -150,6 +150,36 @@ import CoreMIDI
         XCTAssertTrue(studio.song.valid(in:studio.session))
     }
 
+    func testClipDeleteTargetsExactIDAndPreservesJamCells() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root,trackFirst:true);await studio.open()
+        defer{studio.suspend()}
+        let first=try XCTUnwrap(studio.addSongTrack(.instrument))
+        let second=try XCTUnwrap(studio.addSongTrack(.instrument))
+        let a=try XCTUnwrap(studio.createSongClip(track:first,length:16,position:0))
+        let b=try XCTUnwrap(studio.createSongClip(track:first,length:16,position:16))
+        let c=try XCTUnwrap(studio.createSongClip(track:first,length:16,library:true))
+        let other=try XCTUnwrap(studio.createSongClip(track:second,length:16,position:0))
+        XCTAssertEqual(studio.song.jamSlots(for:first)[0]?.id,a)
+        XCTAssertEqual(studio.song.jamSlots(for:first)[1]?.id,b)
+        XCTAssertEqual(studio.song.jamSlots(for:first)[2]?.id,c)
+        XCTAssertTrue(studio.deleteSongClip(b))
+        XCTAssertNil(studio.song.clip(b))
+        XCTAssertNil(studio.song.jamSlots(for:first)[1])
+        XCTAssertEqual(studio.song.jamSlots(for:first)[2]?.id,c)
+        XCTAssertEqual(studio.song.clip(a)?.position,0)
+        XCTAssertEqual(studio.song.clip(other)?.position,0)
+        XCTAssertNotNil(studio.song.track(first))
+        XCTAssertTrue(studio.song.valid(in:studio.session))
+        XCTAssertFalse(studio.deleteSongClip(b))
+        let replacement=try XCTUnwrap(studio.createSongClip(track:first,length:16,library:true,jamSlot:1))
+        XCTAssertEqual(studio.song.jamSlots(for:first)[1]?.id,replacement)
+        let restored=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(studio.session)).validated()
+        XCTAssertEqual(restored.trackSong?.jamSlots(for:first)[2]?.id,c)
+        XCTAssertNil(restored.trackSong?.clip(b))
+    }
+
     func testChoiceSheetLandscape() async throws {
         let options=LightSynthPreset.allCases.map{preset in
             FXMenuOption(title:preset.rawValue,selected:preset == .stab){}

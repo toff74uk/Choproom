@@ -43,6 +43,7 @@ struct TrackDesk:View {
     @State private var trackName=""
     @State private var deleteTrack=false
     @State private var deleteClip=false
+    @State private var deleteClipID:UUID?
     @State private var busBuilder=false
     @State private var busName="Drums"
     @State private var busMembers:Set<Int>=[]
@@ -168,8 +169,20 @@ struct TrackDesk:View {
         .confirmationDialog("Delete this track and its clips?",isPresented:$deleteTrack,titleVisibility:.visible){
             Button("Delete track",role:.destructive){if let id=selectedTrack{studio.deleteSongTrack(id);selectedTrack=nil;selectedClip=nil}}
         }
-        .confirmationDialog("Delete this clip?",isPresented:$deleteClip,titleVisibility:.visible){
-            Button("Delete clip",role:.destructive){if let id=selectedClip{studio.changeSong{$0.clips.removeAll{$0.id==id}};selectedClip=nil}}
+        .confirmationDialog("Delete clip?",isPresented:$deleteClip,titleVisibility:.visible,presenting:deleteClipID.flatMap{song.clip($0)}){target in
+            Button(target.position == nil ? "Delete clip":"Delete from Jam and Arrange",role:.destructive){
+                if studio.deleteSongClip(target.id) {
+                    if selectedClip==target.id {selectedClip=nil}
+                    if copied==target.id {copied=nil}
+                    launcher=launcher.filter{$0.value != target.id}
+                }
+                deleteClipID=nil
+            }
+            Button("Cancel",role:.cancel){deleteClipID=nil}
+        }message:{target in
+            Text(target.position == nil ?
+                 "Delete “"+target.name+"” and its notes? The track and its samples will remain." :
+                 "“"+target.name+"” is shared by Jam and Arrange. Deleting it removes it from both views. The track and its samples will remain.")
         }
         .sheet(isPresented:$splitDialog){
             NavigationStack{
@@ -186,6 +199,19 @@ struct TrackDesk:View {
         if selectedTrack != id{selectedClip=nil;rackPad=0;rackMixer=false;rackSampleEditing=false}
         selectedTrack=id;studio.selectSongTrack(id)
         if let clip{selectedClip=clip;if let at=song.clip(clip)?.position{cursor=at}}
+    }
+    private func requestClipDeletion(_ id:UUID) {
+        guard !studio.playing,song.clip(id) != nil else{return}
+        deleteClipID=id;deleteClip=true
+    }
+    private func clipDeleteButton(_ target:SongClip?)->some View {
+        Button {
+            if let target{requestClipDeletion(target.id)}
+        } label: {
+            Label("Delete clip",systemImage:"trash").foregroundStyle(target != nil ? Color.red:Color.secondary)
+        }.buttonStyle(FXButtonStyle())
+            .disabled(target==nil || studio.playing)
+            .accessibilityLabel("Delete selected clip")
     }
     private func open(_ c:SongClip){
         select(c.track,clip:c.id)
@@ -295,7 +321,8 @@ struct TrackDesk:View {
                                             TimelineClipTile(clip:c,track:tr,project:studio.session,
                                                 tickWidth:barWidth/16,height:rowHeight,selected:selectedClip==c.id,
                                                 locked:studio.playing,select:{select(tr.id,clip:c.id)},open:{open(c)},
-                                                move:{at in studio.changeSong{try $0.move(c.id,to:at)};cursor=at})
+                                                move:{at in studio.changeSong{try $0.move(c.id,to:at)};cursor=at},
+                                                delete:{requestClipDeletion(c.id)})
                                                 .offset(x:Double(c.position ?? 0)*barWidth/16)
                                         }
                                         if studio.playing && page == .arrange {
@@ -341,7 +368,9 @@ struct TrackDesk:View {
             }
     }
     private var clipTools:some View {
-        ScrollView(.horizontal,showsIndicators:false){
+        HStack(spacing:4) {
+            clipDeleteButton(clip)
+            ScrollView(.horizontal,showsIndicators:false){
             HStack(spacing:5){
                 Menu("Clip",systemImage:"plus"){
                     ForEach([1,2,4,8,16],id:\.self){bars in
@@ -361,8 +390,8 @@ struct TrackDesk:View {
                 Menu("Length"){
                     ForEach([1,2,4,8,16,32],id:\.self){b in Button("\(b) bars"){if let id=selectedClip{studio.resizeSongClip(id,length:b*16)}}}
                 }.disabled(clip==nil)
-                Button("Delete",systemImage:"trash"){deleteClip=true}.disabled(clip==nil)
             }.font(.caption).buttonStyle(.bordered).disabled(studio.playing)
+            }.frame(maxWidth:.infinity)
         }.frame(height:34)
     }
     private var clipsPage:some View {
@@ -429,6 +458,7 @@ struct TrackDesk:View {
                 }
                 HStack(spacing:5) {
                     Button("Edit selected",systemImage:"pencil"){if let c=clip{open(c)}}.buttonStyle(FXButtonStyle()).disabled(clip==nil)
+                    clipDeleteButton(clip)
                     if let c=clip,c.position != nil {
                         Text("Already in Arrange · bar "+String((c.position ?? 0)/16+1)).font(.caption2).foregroundStyle(.secondary)
                     } else {Text("Shared clip library · no duplicate needed").font(.caption2).foregroundStyle(.secondary)}
@@ -453,7 +483,7 @@ struct TrackDesk:View {
                 ClipThumbnail(clip:c,track:tr,project:studio.session)
             }.padding(4).frame(width:122,height:49)
                 .background(Paint.clip(tr.strip).opacity(active ? 0.5:0.20))
-                .overlay(Rectangle().strokeBorder(active ? Color.white:Paint.clip(tr.strip),lineWidth:active ? 2:0.7))
+                .overlay(Rectangle().strokeBorder(selectedClip==c.id ? Color.white:active ? Paint.wave:Paint.clip(tr.strip),lineWidth:selectedClip==c.id || active ? 2:0.7))
         }.buttonStyle(.plain)
             .accessibilityLabel(c.name+(c.position != nil ? ", in arrangement":", unplaced loop"))
             .contextMenu {
@@ -463,7 +493,9 @@ struct TrackDesk:View {
                 } else {
                     Button("Place in Arrange"){studio.placeSongClip(c.id);select(tr.id,clip:c.id);page = .arrange}
                 }
-                Button("Duplicate clip"){selectedClip=studio.duplicateSongClip(c.id)}.disabled(studio.playing)
+                Button("Duplicate clip"){if let id=studio.duplicateSongClip(c.id){select(tr.id,clip:id)}}.disabled(studio.playing)
+                Divider()
+                Button("Delete clip",systemImage:"trash",role:.destructive){requestClipDeletion(c.id)}.disabled(studio.playing)
             }
     }
     private var editPage:some View {
@@ -481,6 +513,7 @@ struct TrackDesk:View {
                         Button(e.rawValue){editor=e}.buttonStyle(.plain).padding(7)
                             .background(editor==e ? Paint.raised:Paint.panel)
                     }
+                    if let c=clip,c.track==tr.id {clipDeleteButton(c)}
                 }.font(.caption).frame(height:33)
                 switch editor{
                 case .effects:
@@ -503,7 +536,16 @@ struct TrackDesk:View {
                     }else{
                         VStack{Text("Create or choose a clip on this track").font(.caption)
                             Button(editOrigin == .clips ? "New jam loop":"New arranged clip",systemImage:"plus"){makeClip(tr.id,library:editOrigin == .clips)}.buttonStyle(.bordered)
-                            ForEach(song.clips(for:tr.id)){c in Button(c.name){selectedClip=c.id}}
+                            ForEach(song.clips(for:tr.id)){c in
+                                HStack(spacing:6){
+                                    Button(c.name){select(tr.id,clip:c.id)}
+                                    Button{requestClipDeletion(c.id)}label:{Image(systemName:"trash").foregroundStyle(Color.red)}
+                                        .buttonStyle(FXButtonStyle()).disabled(studio.playing)
+                                        .accessibilityLabel("Delete "+c.name)
+                                }.contextMenu{
+                                    Button("Delete clip",systemImage:"trash",role:.destructive){requestClipDeletion(c.id)}.disabled(studio.playing)
+                                }
+                            }
                         }.frame(maxWidth:.infinity,maxHeight:.infinity)
                     }
                 }
@@ -701,7 +743,7 @@ private struct TimelineClipTile:View {
     let clip:SongClip,track:SongTrack,project:Session
     let tickWidth:Double,height:Double
     let selected:Bool,locked:Bool
-    let select:()->Void,open:()->Void,move:(Int)->Void
+    let select:()->Void,open:()->Void,move:(Int)->Void,delete:()->Void
     @GestureState private var drag=0.0
     var body:some View{
         VStack(alignment:.leading,spacing:2){
@@ -720,6 +762,10 @@ private struct TimelineClipTile:View {
                 move(max(0,min(TrackSong.maxTicks-clip.length,(clip.position ?? 0)+delta)))
             })
             .offset(x:drag).accessibilityLabel(clip.name+", bar "+String((clip.position ?? 0)/16+1))
+            .contextMenu{
+                Button("Edit clip",systemImage:"pencil",action:open)
+                Button("Delete clip",systemImage:"trash",role:.destructive,action:delete).disabled(locked)
+            }
     }
 }
 private struct ClipThumbnail:View {
@@ -919,7 +965,13 @@ struct SongNoteDesk:View {
         }.font(.caption).buttonStyle(.bordered)
     }
     private var inspector:some View {
-        ScrollView(.horizontal,showsIndicators:false){
+        HStack(spacing:4) {
+            Button(action:deleteSelectedNotes) {
+                Label(selected.count>1 ? "Delete "+String(selected.count) : "Delete note",systemImage:"trash")
+                    .foregroundStyle(selected.isEmpty ? Color.secondary:Color.red)
+            }.buttonStyle(FXButtonStyle()).disabled(selected.isEmpty || studio.playing)
+                .accessibilityLabel(selected.count>1 ? "Delete selected notes":"Delete selected note")
+            ScrollView(.horizontal,showsIndicators:false){
             HStack(spacing:5){
                 if !selected.isEmpty {
                     Text("\(selected.count) selected").font(.system(size:10,weight:.semibold)).foregroundStyle(.white)
@@ -956,7 +1008,7 @@ struct SongNoteDesk:View {
                         Button("Reset timing, chance and ratchets"){editSelected{n in n.microShiftMS=0;n.probability=100;n.ratchets=1}}
                         Button("Copy"){clipboard=selected}
                         Button("Duplicate"){clipboard=selected;paste(at:(selected.map{$0.tick+$0.length}.max() ?? anchorTick))}
-                        Button("Delete selected",role:.destructive){let ids=selectedNotes;changeNotes{$0.removeAll{ids.contains($0.id)}};selectedNotes=[]}
+                        Button("Delete selected",role:.destructive,action:deleteSelectedNotes)
                     } label: {Label("Edit",systemImage:"ellipsis.circle")}.buttonStyle(FXButtonStyle())
                     Button("Clear"){selectedNotes=[]}.buttonStyle(FXButtonStyle())
                 }else{
@@ -965,11 +1017,19 @@ struct SongNoteDesk:View {
                         .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Button("Paste",systemImage:"clipboard"){paste(at:anchorTick)}.buttonStyle(FXButtonStyle()).disabled(clipboard.isEmpty)
-                Button{recall(redo:false)}label:{Image(systemName:"arrow.uturn.backward")}.buttonStyle(FXButtonStyle()).disabled(undoStack.isEmpty).accessibilityLabel("Undo note edits")
-                Button{recall(redo:true)}label:{Image(systemName:"arrow.uturn.forward")}.buttonStyle(FXButtonStyle()).disabled(redoStack.isEmpty).accessibilityLabel("Redo note edits")
             }.padding(.horizontal,4)
-        }.frame(height:42).background(Paint.panel).disabled(studio.playing)
+            }.frame(maxWidth:.infinity)
+            Button{recall(redo:false)}label:{Image(systemName:"arrow.uturn.backward")}.buttonStyle(FXButtonStyle()).disabled(undoStack.isEmpty).accessibilityLabel("Undo note edits")
+            Button{recall(redo:true)}label:{Image(systemName:"arrow.uturn.forward")}.buttonStyle(FXButtonStyle()).disabled(redoStack.isEmpty).accessibilityLabel("Redo note edits")
+        }.padding(.horizontal,4).frame(height:42).background(Paint.panel).disabled(studio.playing)
     }
+    private func deleteSelectedNotes() {
+        guard !studio.playing,!selected.isEmpty else{return}
+        let ids=selectedNotes
+        changeNotes{$0.removeAll{ids.contains($0.id)}}
+        selectedNotes=[]
+    }
+
     private func snapshot() {
         undoStack.append(current.notes)
         if undoStack.count>30{undoStack.removeFirst()}
