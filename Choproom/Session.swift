@@ -344,6 +344,17 @@ struct ShapeSettings:Codable,Equatable {
         return s
     }
 }
+struct DelaySettings:Codable,Equatable {
+    var sync=true,pingPong=false
+    var time=350.0,beats=0.5,feedback=0.38,lowCut=120.0,highCut=6500.0,spread=0.0,drive=0.0
+    var valid:Bool {
+        (1...1999).contains(time) && (0.125...2).contains(beats) && (0...0.95).contains(feedback) &&
+        (20...2000).contains(lowCut) && (200...20000).contains(highCut) && (0...40).contains(spread) && (0...1).contains(drive)
+    }
+    var native:CRDelay {
+        CRDelay(enabled:true,sync:sync,pingPong:pingPong,timeMS:Float(time),beats:Float(beats),feedback:Float(feedback),lowCut:Float(lowCut),highCut:Float(highCut),spreadMS:Float(spread),drive:Float(drive))
+    }
+}
 struct Rack: Codable {
     var dualFilter:DualFilterSettings?
     var phaserSettings:PhaserSettings?
@@ -401,6 +412,7 @@ struct Rack: Codable {
     var crush = 0.0
     var compression = 0.0
     var delay = 0.0
+    var echo:DelaySettings?
     var reverb = 0.0
     var highPassHz:Double?, lowPassHz:Double?
     var highPassOn:Bool?, lowPassOn:Bool?
@@ -425,7 +437,7 @@ struct Rack: Codable {
               equalizer: eqSettings?.native ?? CREQOptions(),
               filterHighPass: filterHighPass == true, filterSlope: Int32(filterSlope ?? 0),
               saturation: saturation?.native ?? CRSaturation(),
-              chorus: chorusSettings?.native ?? CRModulation(), flanger: flangerSettings?.native ?? CRModulation(), dual:dualFilter?.native ?? CRDualFilter(), phaser:phaserSettings?.native ?? CRPhaser(), shape:shapeSettings?.native ?? CRShape(), bypassMask:bypassMask, effectOrder:packedEffectOrder)
+              chorus: chorusSettings?.native ?? CRModulation(), flanger: flangerSettings?.native ?? CRModulation(), dual:dualFilter?.native ?? CRDualFilter(), phaser:phaserSettings?.native ?? CRPhaser(), shape:shapeSettings?.native ?? CRShape(), bypassMask:bypassMask, effectOrder:packedEffectOrder, echo:echo?.native ?? CRDelay())
     }
 }
 
@@ -566,7 +578,7 @@ struct Session: Codable {
     func validated() throws -> Self {
         let racks: [Rack] = [rack] + pads.compactMap(\.fx) + (groups ?? []).compactMap(\.fx)
         guard racks.allSatisfy({ ($0.compressor?.valid ?? true) && ($0.crusher?.valid ?? true) && ($0.room?.valid ?? true) && ($0.saturation?.valid ?? true)
-            && ($0.dualFilter?.valid ?? true) && ($0.phaserSettings?.valid ?? true) && ($0.shapeSettings?.valid ?? true)
+            && ($0.echo?.valid ?? true) && ($0.dualFilter?.valid ?? true) && ($0.phaserSettings?.valid ?? true) && ($0.shapeSettings?.valid ?? true)
             && ($0.chorusSettings?.valid(flange:false) ?? true) && ($0.flangerSettings?.valid(flange:true) ?? true)
             && EQSettings.slopes.contains($0.filterSlope ?? 12) && EQSnapshot($0).valid && ($0.eqAlternate?.valid ?? true) })
         else { throw StudioError("An effect contains an invalid parameter value.") }
@@ -752,6 +764,10 @@ enum DeliveryReference:String,Codable,CaseIterable {
     var target:Double {self == .cd ? -9 : -14}
     var ceiling:Double {switch self {case .cd:return -0.3;case .mp3:return -2;case .stream:return -1}}
 }
+enum LimiterStyle:Int,Codable,CaseIterable {
+    case legacy,transparent,punch,dense,safe
+    var title:String {["Classic","Transparent","Punch","Dense","Safe"][rawValue]}
+}
 struct MasterLimit:Codable {
     var reference=DeliveryReference.stream
     var drive=0.0,ceiling = -1.0,release=100.0
@@ -759,12 +775,16 @@ struct MasterLimit:Codable {
     var truePeak:Bool?=true
     var factor:Int?=4
     var guardHop:Int?=128
+    var style:LimiterStyle?,holdMS:Double?,stereoLink:Double?,dcFilter:Bool?
+    var character:LimiterStyle {get{style ?? .legacy}set{style=newValue}}
+    var hold:Double {get{holdMS ?? 0}set{holdMS=newValue}}
+    var link:Double {get{stereoLink ?? 1}set{stereoLink=newValue}}
     var oversampling:Int {let x=factor ?? 4;return [4,8,16].contains(x) ? x:4}
     var lookaheadHop:Int {let x=guardHop ?? 128;return [128,192,256].contains(x) ? x:128}
     var latencyFrames:Int {truePeak == true ? 4*lookaheadHop:0}
     func sync(_ core:OpaquePointer,enabled:Bool) {
-        if enabled && truePeak == true {
-            cr_limiter_tp(core,bypassed != true,Float(drive),Float(ceiling),Float(release),Int32(oversampling),Int32(lookaheadHop))
-        } else {cr_limiter(core,enabled && bypassed != true,Float(drive),Float(ceiling),Float(release))}
+        let factor=enabled && truePeak == true ? Int32(oversampling):0
+        cr_limiter_advanced(core,enabled && bypassed != true,Float(drive),Float(ceiling),Float(release),
+                            factor,Int32(lookaheadHop),Int32(character.rawValue),Float(hold),Float(link),dcFilter == true)
     }
 }

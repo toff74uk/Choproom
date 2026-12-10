@@ -78,6 +78,10 @@ typedef struct {
     bool bypass;
 } CREQOptions;
 typedef struct {
+    bool enabled,sync,pingPong;
+    float timeMS,beats,feedback,lowCut,highCut,spreadMS,drive;
+} CRDelay;
+typedef struct {
     float cutoff, resonance, drive, crush, compression, delay, reverb;
     float eq[4],highPass,lowPass; // zero bypasses an EQ cut filter
     CRCompressor compressor;
@@ -93,6 +97,7 @@ typedef struct {
     CRShape shape;
     uint32_t bypassMask; // stage bits, applied after automation
     uint64_t effectOrder; // eleven 4-bit stage IDs plus one; zero preserves legacy order
+    CRDelay echo;
 } CRMix;
 enum { CR_BYPASS_COMP=1u<<0, CR_BYPASS_SAT=1u<<1, CR_BYPASS_CRUSH=1u<<2,
        CR_BYPASS_FILTER=1u<<3, CR_BYPASS_EQ=1u<<4, CR_BYPASS_DELAY=1u<<5,
@@ -137,6 +142,8 @@ bool cr_spectrum_read(CREngine *e, int target, int stage, CRSpectrumBin *bins, i
 bool cr_limiter(CREngine *e,bool enabled,float driveDB,float ceilingDB,float releaseMS);
 // Reconstruction-aware limiter: factor 4/8/16, partition hop 128/192/256.
 bool cr_limiter_tp(CREngine *e,bool enabled,float driveDB,float ceilingDB,float releaseMS,int factor,int hop);
+bool cr_limiter_advanced(CREngine *e,bool enabled,float driveDB,float ceilingDB,float releaseMS,int factor,int hop,int style,float holdMS,float link,bool dc);
+bool cr_limiter_monitor(CREngine *e,int mode); // normal, gain match, delta; live only
 int cr_gr_read(const CREngine *e,float *reduction,int capacity);
 bool cr_reset_meter(CREngine *e);
 typedef struct { float momentary,integrated,truePeak,reduction,shortTerm; } CRLevels;

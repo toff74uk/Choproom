@@ -13,7 +13,10 @@ typedef struct {
 enum { TP_TAPS=32, LOUDNESS_BINS=1001, METER_HOP=CR_RATE/10 };
 typedef struct {
     bool enabled;
-    float drive, ceiling, release, gain;
+    float drive, ceiling, release, gain,gainR,link;
+    int style,holdSamples,holdLeft[2],monitorMode;
+    bool dc;
+    float dcPrev[2],dcState[2];
     int factor,guardHop;
     int64_t guardFrame;
     float guardFIR[16][2*GUARD_R],guardWindow[2*GUARD_HOP_MAX+1];
@@ -73,7 +76,7 @@ static void limiter_init(MasterLimiter *m) {
         }
         for(int k=0;k<2*GUARD_R;k++)m->guardFIR[p][k]/=(float)sum;
     }
-    m->gain=1;
+    m->gain=m->gainR=m->link=1;
     for(int i=0;i<5;i++) atomic_init(&m->published[i],0);
     atomic_init(&m->grCount,0);
     for(int i=0;i<GR_HISTORY;i++)atomic_init(&m->grHistory[i],0);
@@ -162,6 +165,24 @@ static void guard_part(MasterLimiter *m,int64_t id) {
         }
     }
 }
+// All styles change recovery only. A required ceiling attenuation is never relaxed.
+static float limiter_gain(MasterLimiter *m,float required,float previous,int frames,int ch) {
+    if(required<previous) m->holdLeft[ch]=m->holdSamples;
+    if(m->holdLeft[ch]>0) {
+        m->holdLeft[ch]-=frames;
+        return fminf(required,previous);
+    }
+    float exponent=(float)frames;
+    switch(m->style){
+        case 1:exponent*=.75f+.25f*previous;break; // transparent, slightly slower under heavy GR
+        case 2:exponent*=1.8f;break; // punch
+        case 3:exponent*=1.2f+.8f*previous;break; // dense
+        case 4:exponent*=.45f;break; // cautious
+        default:break;
+    }
+    float recovery=frames==1 && m->style==0?m->release:powf(m->release,exponent);
+    return fminf(required,1-(1-previous)*recovery);
+}
 static void guard_cap(MasterLimiter *m,int64_t id) {
     if(id<0)return;
     int b=m->guardHop,f=m->factor,len=(2*b+2*GUARD_R+1)*f;
@@ -180,9 +201,9 @@ static void guard_cap(MasterLimiter *m,int64_t id) {
     // Reserve 0.4 dB against between-grid and finite-kernel reconstruction error.
     float required=fminf(1,m->ceiling*.9549926f/fmaxf(peak,1e-20f));
     float previous=id>0?m->part[(id-1)%GUARD_SLOTS].gain:1;
-    p->gain=fminf(required,1-(1-previous)*powf(m->release,b));
+    p->gain=limiter_gain(m,required,previous,b,0);
 }
-static void guard_tick(MasterLimiter *m,float l,float r,float outGain,float *outL,float *outR,ScopeTap *scope) {
+static void guard_tick(MasterLimiter *m,float l,float r,float outGain,float *outL,float *outR,ScopeTap *scope,float dry[2]) {
     int b=m->guardHop;int64_t n=m->guardFrame++;
     int pos=(int)(n%GUARD_RING);
     float dryL=l*outGain,dryR=r*outGain;
@@ -193,7 +214,7 @@ static void guard_tick(MasterLimiter *m,float l,float r,float outGain,float *out
         guard_part(m,id);guard_cap(m,id-2);
     }
     int64_t t=n-4*b;
-    float gain=1,beforeL=0,beforeR=0;
+    float gain=1,beforeL=0,beforeR=0;dry[0]=dry[1]=0;
     *outL=*outR=0;
     if(t>=0){
         int64_t id=t/b;int i=(int)(t%b),p=(int)(t%GUARD_RING);
@@ -201,6 +222,7 @@ static void guard_tick(MasterLimiter *m,float l,float r,float outGain,float *out
         // w rises from zero to one over the first half of a partition.
         gain=(1-w)*m->part[id%GUARD_SLOTS].gain+w*m->part[(id+1)%GUARD_SLOTS].gain;
         beforeL=m->guardDry[0][p];beforeR=m->guardDry[1][p];
+        dry[0]=m->guardInput[0][p];dry[1]=m->guardInput[1][p];
         if(m->enabled){*outL=m->guardInput[0][p]*gain;*outR=m->guardInput[1][p]*gain;}
         else {*outL=beforeL;*outR=beforeR;gain=1;}
     }
@@ -209,18 +231,33 @@ static void guard_tick(MasterLimiter *m,float l,float r,float outGain,float *out
 }
 static void limiter_render(MasterLimiter *m,float outGain,float *left,float *right,int frames,ScopeTap *scope) {
     for(int i=0;i<frames;i++) {
-        if(m->factor)guard_tick(m,left[i],right[i],outGain,&left[i],&right[i],scope);
+        float input[2]={left[i],right[i]},dry[2]={0,0};
+        if(m->dc && m->enabled)for(int ch=0;ch<2;ch++){
+            float x=input[ch],y=x-m->dcPrev[ch]+.9993f*m->dcState[ch];
+            m->dcPrev[ch]=x;m->dcState[ch]=y;input[ch]=y;
+        }
+        if(m->factor)guard_tick(m,input[0],input[1],outGain,&left[i],&right[i],scope,dry);
         else {
-            if(scope)scope_sample(scope,left[i],right[i]);
-            float l=left[i]*m->drive*outGain,r=right[i]*m->drive*outGain;
-            float peak=fmaxf(fabsf(l),fabsf(r));
-            float required=peak>m->ceiling?m->ceiling/peak:1;
-            m->gain=fminf(required,1-(1-m->gain)*m->release);
-            m->minGain=fminf(m->minGain,m->gain);gain_history(m,m->gain);
-            left[i]=l*m->gain;right[i]=r*m->gain;
+            if(scope)scope_sample(scope,input[0],input[1]);
+            dry[0]=input[0]*m->drive*outGain;dry[1]=input[1]*m->drive*outGain;
+            float a=fminf(1,m->ceiling/fmaxf(fabsf(dry[0]),1e-20f));
+            float b=fminf(1,m->ceiling/fmaxf(fabsf(dry[1]),1e-20f));
+            float shared=fminf(a,b);
+            a+=m->link*(shared-a);b+=m->link*(shared-b);
+            m->gain=limiter_gain(m,a,m->gain,1,0);m->gainR=limiter_gain(m,b,m->gainR,1,1);
+            float gain=fminf(m->gain,m->gainR);
+            m->minGain=fminf(m->minGain,gain);gain_history(m,gain);
+            left[i]=dry[0]*m->gain;right[i]=dry[1]*m->gainR;
             if(scope)scope_sample(scope+1,left[i],right[i]);
         }
         meter_channel(m,0,left[i]);meter_channel(m,1,right[i]);
+        // Monitoring is not persisted or applied to the offline export.
+        if(m->enabled && m->monitorMode==1) {
+            float compensate=1/fmaxf(1,m->drive);left[i]*=compensate;right[i]*=compensate;
+        } else if(m->enabled && m->monitorMode==2) {
+            left[i]=clampf((dry[0]-left[i])/fmaxf(1,m->drive),-1,1);
+            right[i]=clampf((dry[1]-right[i])/fmaxf(1,m->drive),-1,1);
+        }
         m->cursor=(m->cursor+TP_TAPS-1)%TP_TAPS;
         if(++m->frames==METER_HOP) meter_publish(m);
     }

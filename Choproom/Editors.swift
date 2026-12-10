@@ -748,6 +748,7 @@ struct EffectsView: View {
             if effect == .compression { next.compressor = next.compressor ?? CompressorSettings(); next.compression = 1 }
             if effect == .crush { next.crusher = next.crusher ?? CrusherSettings(); next.crush = 1 }
             if effect == .reverb { next.room = next.room ?? ReverbSettings() }
+            if effect == .delay { next.echo = next.echo ?? DelaySettings() }
             if effect == .drive { next.saturation = next.saturation ?? SaturationSettings(); next.drive = 0.5 }
             if effect == .chorus || effect == .flanger { next[keyPath:effect.key] = 0.5 }
         }
@@ -965,6 +966,13 @@ struct EffectsView: View {
             }.buttonStyle(FXButtonStyle())
         }.padding(4)
     }
+    private var echo:DelaySettings {rack.echo ?? DelaySettings()}
+    private func editEcho(_ change:(inout DelaySettings)->Void) {
+        var next=rack,settings=echo;change(&settings);next.echo=settings;setRack(next)
+    }
+    private func echoBinding(_ key:WritableKeyPath<DelaySettings,Double>)->Binding<Double> {
+        Binding(get:{echo[keyPath:key]},set:{v in editEcho{$0[keyPath:key]=v}})
+    }
     @ViewBuilder private func controls(_ effect: RackEffect) -> some View {
         if effect == .graphic {
             eqInspector
@@ -1030,6 +1038,31 @@ struct EffectsView: View {
             knob("Sample rate", crusherBinding(\.rate), 200...44100, "%.0f Hz", log: true)
             knob("Drive", crusherBinding(\.drive), 0...24, "+%.1f dB")
             knob("Low-pass", crusherBinding(\.cutoff), 200...20000, "%.0f Hz", log: true)
+            wetKnob(effect)
+        } else if effect == .delay {
+            Button(echo.sync ? "SYNC":"FREE"){editEcho{$0.sync.toggle()}}.buttonStyle(FXButtonStyle(active:echo.sync))
+            if echo.sync {
+                fxChoice("Division",selection:echoBinding(\.beats),values:[0.125,0.25,1.0/3,0.375,0.5,2.0/3,0.75,1,1.5,2],width:90){b in
+                    switch b{
+                    case 0.125:return "1/32"
+                    case 0.25:return "1/16"
+                    case 1.0/3:return "1/8 T"
+                    case 0.375:return "1/16 D"
+                    case 0.5:return "1/8"
+                    case 2.0/3:return "1/4 T"
+                    case 0.75:return "1/8 D"
+                    case 1:return "1/4"
+                    case 1.5:return "1/4 D"
+                    default:return "1/2"
+                    }
+                }
+            } else {knob("Time",echoBinding(\.time),1...1999,"%.0f ms",log:true)}
+            Button(echo.pingPong ? "PING PONG":"STEREO"){editEcho{$0.pingPong.toggle()}}.buttonStyle(FXButtonStyle(active:echo.pingPong))
+            knob("Feedback",echoBinding(\.feedback),0...0.95,"%.2f")
+            knob("Low cut",echoBinding(\.lowCut),20...2000,"%.0f Hz",log:true)
+            knob("High cut",echoBinding(\.highCut),200...20000,"%.0f Hz",log:true)
+            if !echo.pingPong{knob("Spread",echoBinding(\.spread),0...40,"%.0f ms")}
+            knob("Colour",echoBinding(\.drive),0...1,"%.2f")
             wetKnob(effect)
         } else if effect == .reverb {
             knob("Decay", roomBinding(\.decay), 0.2...12, "%.2f s", log: true)
@@ -2017,6 +2050,9 @@ private struct LimiterPanel: View {
     let settings: MasterLimit
     var compact = false
     var displayHeight: CGFloat = 130
+    @State private var monitor=0
+    @State private var advanced=true
+    @State private var loudnessMode=2
     private func bind(_ key: WritableKeyPath<MasterLimit, Double>) -> Binding<Double> {
         Binding(get: { settings[keyPath:key] }, set: { value in
             var next = settings; next[keyPath:key] = value; studio.setLimiter(next)
@@ -2028,7 +2064,9 @@ private struct LimiterPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                Text("Master limiter").font(.system(size: 13, weight: .semibold)); Spacer()
+                Text("Master limiter").font(.system(size: 13, weight: .semibold))
+                fxChoice("Style",selection:Binding(get:{settings.character},set:{v in var n=settings;n.character=v;studio.setLimiter(n)}),values:Array(LimiterStyle.allCases),width:86){$0.title}
+                Spacer(minLength:0)
                 Button {
                     var next=settings;next.bypassed=settings.bypassed != true;studio.setLimiter(next)
                 } label: {
@@ -2061,7 +2099,21 @@ private struct LimiterPanel: View {
                     HStack(spacing: 4) {
                         ParameterKnob(label: "Input", readout: String(format: "%+.1f dB", settings.drive), value: bind(\.drive), range: -12...24)
                         ParameterKnob(label: "Ceiling", readout: String(format:settings.truePeak == true ? "%.1f dBTP":"%.1f dBFS",settings.ceiling), value: bind(\.ceiling), range: -12...0)
-                        ParameterKnob(label: "Release", readout: String(format: "%.0f ms", settings.release), value: bind(\.release), range: 10...1000, logarithmic: true)
+                        ParameterKnob(label: "Release", readout: String(format: "%.0f ms", settings.release), value: bind(\.release), range: 10...2000, logarithmic: true)
+                    }
+                    HStack(spacing:4) {
+                        Button("Advanced"){advanced.toggle()}.buttonStyle(FXButtonStyle(active:advanced))
+                        fxChoice("Monitor",selection:Binding(get:{monitor},set:{v in monitor=v;_ = cr_limiter_monitor(studio.sound.core,Int32(v))}),values:[0,1,2],width:96){["Normal","Gain match","Delta"][min(2,max(0,$0))]}
+                        fxChoice("Meter",selection:$loudnessMode,values:[0,1,2],width:86){["Momentary","Short term","Integrated"][$0]}
+                    }
+                    if advanced {
+                        HStack(spacing:4) {
+                            ParameterKnob(label:"Hold",readout:String(format:"%.0f ms",settings.hold),value:bind(\.hold),range:0...200)
+                            ParameterKnob(label:"Stereo link",readout:settings.truePeak == true ? "100% TP":String(format:"%.0f%%",settings.link*100),value:bind(\.link),range:0...1)
+                                .disabled(settings.truePeak == true)
+                            Button(settings.dcFilter == true ? "DC ON":"DC OFF"){var n=settings;n.dcFilter=settings.dcFilter != true;studio.setLimiter(n)}
+                                .buttonStyle(FXButtonStyle(active:settings.dcFilter == true))
+                        }
                     }
                     HStack(spacing:5) {
                         Button(settings.truePeak == true ? "TRUE PEAK ON" : "TRUE PEAK OFF") {
@@ -2091,10 +2143,21 @@ private struct LimiterPanel: View {
                             Text("I "+reading(m.integrated,"LUFS"))
                         }.font(.system(size: 10, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
                     }
+                    TimelineView(.periodic(from:.now,by:0.15)){_ in
+                        let m=cr_levels(studio.sound.core)
+                        let value=loudnessMode==0 ? m.momentary:loudnessMode==1 ? m.shortTerm:m.integrated
+                        HStack{
+                            Text(reading(value,"LUFS")).font(.system(size:19,weight:.semibold,design:.monospaced))
+                            Spacer()
+                            Text(value > -199 ? String(format:"%+.1f vs target",Double(value)-settings.reference.target):"—")
+                                .font(.system(size:10)).foregroundStyle(.secondary)
+                        }
+                    }
                     Button("Reset measurements") { _ = cr_reset_meter(studio.sound.core) }.buttonStyle(FXButtonStyle())
                 }
             }.frame(maxHeight: compact ? .infinity : 175)
         }.frame(maxWidth: .infinity, alignment: .topLeading)
+            .onDisappear{_ = cr_limiter_monitor(studio.sound.core,0)}
     }
 }
 

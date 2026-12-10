@@ -4,7 +4,7 @@
 #include <string.h>
 #include <math.h>
 
-enum { VOICES = 32, QUEUE = 4096, ECHO = 44100, COMB = 2000, DIFF = 600, PREDELAY = 8821 };
+enum { VOICES = 32, QUEUE = 4096, ECHO = 88201, COMB = 2000, DIFF = 600, PREDELAY = 8821 };
 enum { PEAK_STRIDE = 64 };
 typedef struct { float *data; int frames; bool owned; float *extrema; } Clip;
 typedef struct {
@@ -17,7 +17,7 @@ typedef struct {
     float filterEnv,filterEnvRelease,ic3,ic4,svfA2;
     uint32_t noiseState;
 } Voice;
-typedef enum { LIMITER, RESET_METER, GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, DETAILS, PATTERN_LENGTH, OUTPUT_LEVEL, MIX, CLOCK, ARRANGE, TRANSPORT, TIMELINE_PLAY, TRACK_HIT, TRACK_RELEASE, KEYBOARD, HIT, RELEASE, AUDITION, STOP_AUDITION } Kind;
+typedef enum { LIMITER, LIMITER_MONITOR, RESET_METER, GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, DETAILS, PATTERN_LENGTH, OUTPUT_LEVEL, MIX, CLOCK, ARRANGE, TRANSPORT, TIMELINE_PLAY, TRACK_HIT, TRACK_RELEASE, KEYBOARD, HIT, RELEASE, AUDITION, STOP_AUDITION } Kind;
 typedef struct {
     union { float points[128]; CRStepDetail details[128]; };
     uint16_t pages[8];
@@ -163,6 +163,8 @@ typedef struct {
     float shapeGain;
     float echo[2][ECHO], comb[2][4][COMB], diffuser[2][2][DIFF];
     int echoPos, combPos[2][4], diffPos[2][2];
+    float echoLP[2],echoHP[2],echoLC,echoHC,echoDrive;
+    double echoTime[2];
     float attack, release, makeup, crushLevels, crushDrive, crushFilter, crushState[2], held[2], phase;
     float predelay[2][PREDELAY], dampingState[2][4], roomHighPass[2];
     float roomFeedback[2][4], roomDamping, roomLowCut;
@@ -276,6 +278,12 @@ static void apply_mix(RackDSP *e, CRMix fx) {
             e->bandTrim[i]=powf(10,clampf(fx.saturation.bands[i].outputDB,-24,12)/20);
         }
     }
+    if(e->mix.echo.enabled!=fx.echo.enabled) {
+        memset(e->echoLP,0,sizeof(e->echoLP));memset(e->echoHP,0,sizeof(e->echoHP));memset(e->echoTime,0,sizeof(e->echoTime));
+    }
+    e->echoLC=1-expf(-6.2831853f*clampf(fx.echo.lowCut,20,2000)/CR_RATE);
+    e->echoHC=1-expf(-6.2831853f*clampf(fx.echo.highCut,200,20000)/CR_RATE);
+    e->echoDrive=1+3*clampf(fx.echo.drive,0,1);
     e->mix = fx;
     e->satGain=powf(10,clampf(fx.saturation.driveDB,0,36)/20);
     e->satTrim=powf(10,clampf(fx.saturation.outputDB,-24,12)/20);
@@ -482,6 +490,13 @@ bool cr_limiter(CREngine *e,bool on,float drive,float ceiling,float release) {
 bool cr_limiter_tp(CREngine *e,bool on,float drive,float ceiling,float release,int factor,int hop) {
     if((factor!=4 && factor!=8 && factor!=16)||(hop!=128 && hop!=192 && hop!=256))return false;
     return send(e,(Command){.kind=LIMITER,.bank=on,.a=drive,.b=ceiling,.points={release,(float)factor,(float)hop}});
+}
+bool cr_limiter_advanced(CREngine *e,bool on,float drive,float ceiling,float release,int factor,int hop,int style,float hold,float link,bool dc) {
+    if((factor!=0 && factor!=4 && factor!=8 && factor!=16)||(hop!=128 && hop!=192 && hop!=256)||style<0||style>4)return false;
+    return send(e,(Command){.kind=LIMITER,.bank=on,.a=drive,.b=ceiling,.points={release,(float)factor,(float)hop,(float)style,hold,link,dc?1:0,1}});
+}
+bool cr_limiter_monitor(CREngine *e,int mode) {
+    return mode>=0 && mode<=2 && send(e,(Command){.kind=LIMITER_MONITOR,.index=mode});
 }
 int cr_gr_read(const CREngine *e,float *reduction,int capacity) {
     if(!e||!reduction||capacity<=0)return 0;
@@ -1123,13 +1138,19 @@ static void consume(CREngine *e) {
             case LIMITER: {
                 MasterLimiter *m=&e->limiter;
                 int factor=(int)c.points[1],hop=factor?(int)c.points[2]:128;
-                if(m->factor!=factor||m->guardHop!=hop){guard_reset(m,factor,hop);meter_reset(m);m->gain=1;}
-                else if(m->enabled!=(bool)c.bank){meter_reset(m);m->gain=1;}
+                if(m->factor!=factor||m->guardHop!=hop){guard_reset(m,factor,hop);meter_reset(m);m->gain=1;m->gainR=1;m->holdLeft[0]=m->holdLeft[1]=0;}
+                else if(m->enabled!=(bool)c.bank){meter_reset(m);m->gain=1;m->gainR=1;m->holdLeft[0]=m->holdLeft[1]=0;}
                 m->enabled=c.bank;m->drive=powf(10,clampf(c.a,-12,24)/20);
                 m->ceiling=powf(10,clampf(c.b,-12,0)/20);
-                m->release=expf(-1000/(CR_RATE*clampf(c.points[0],10,1000)));
+                m->release=expf(-1000/(CR_RATE*clampf(c.points[0],10,2000)));
+                m->style=(int)c.points[3];m->holdSamples=(int)(clampf(c.points[4],0,200)*CR_RATE/1000);
+                m->link=c.points[7]?clampf(c.points[5],0,1):1;
+                bool dc=c.points[6]>0;
+                if(dc!=m->dc){memset(m->dcPrev,0,sizeof(m->dcPrev));memset(m->dcState,0,sizeof(m->dcState));}
+                m->dc=dc;
                 break;
             }
+            case LIMITER_MONITOR:e->limiter.monitorMode=c.index;break;
             case OUTPUT_LEVEL:e->outputLevel=(float)c.a;break;
             case MIX: e->baseMix[64]=c.mix; recall(e,64); break;
             case CLOCK: {
@@ -1501,11 +1522,37 @@ static void process_rack(RackDSP *e,double bpm,double beatStart,float *left,floa
                 for(int ch=0;ch<2;ch++)pair[ch]=eq_process(&e->eq,ch,pair[ch]);
                 break;
             case 5:
-                for(int ch=0;ch<2;ch++) {
-                    float x=pair[ch],wet=e->echo[ch][read];
-                    e->echo[ch][e->echoPos]=x*e->mix.delay+wet*.38f;
-                    if(!(e->mix.bypassMask&CR_BYPASS_DELAY))x+=wet;
-                    pair[ch]=x;
+                if(e->mix.echo.enabled) {
+                    CRDelay d=e->mix.echo;
+                    if(e->mix.delay>0 && !(e->mix.bypassMask&CR_BYPASS_DELAY)) {
+                        float wet[2],dry[2]={pair[0],pair[1]};
+                        double frames=d.sync ? CR_RATE*60./bpm*clampf(d.beats,.125f,2.f) : CR_RATE*clampf(d.timeMS,1,1999)/1000.;
+                        for(int ch=0;ch<2;ch++) {
+                            double target=fmax(1,fmin(ECHO-2,frames+(ch&&!d.pingPong?CR_RATE*clampf(d.spreadMS,0,40)/1000.:0)));
+                            if(e->echoTime[ch]<=0)e->echoTime[ch]=target;
+                            e->echoTime[ch]+=.001*(target-e->echoTime[ch]);
+                            int delay=(int)e->echoTime[ch];double frac=e->echoTime[ch]-delay;
+                            int a=(e->echoPos+ECHO-delay)%ECHO,b=(a+ECHO-1)%ECHO;
+                            float tap=(float)(e->echo[ch][a]*(1-frac)+e->echo[ch][b]*frac);
+                            e->echoHP[ch]+=e->echoLC*(tap-e->echoHP[ch]);
+                            e->echoLP[ch]+=e->echoHC*(tap-e->echoHP[ch]-e->echoLP[ch]);
+                            wet[ch]=e->echoLP[ch];
+                        }
+                        float feedback=clampf(d.feedback,0,.95f),mix=clampf(e->mix.delay,0,1);
+                        for(int ch=0;ch<2;ch++){
+                            float input=d.pingPong?(ch==0?(dry[0]+dry[1])*.5f:0):dry[ch];
+                            float f=wet[d.pingPong?1-ch:ch]*feedback;
+                            if(d.drive>0)f=tanhf(f*e->echoDrive)/e->echoDrive;
+                            e->echo[ch][e->echoPos]=clampf(input+f,-4,4);
+                            pair[ch]=dry[ch]*(1-mix)+wet[ch]*mix;
+                        }
+                    } else for(int ch=0;ch<2;ch++){e->echo[ch][e->echoPos]=0;e->echoHP[ch]=0;e->echoLP[ch]=0;}
+                } else {
+                    for(int ch=0;ch<2;ch++){
+                        float x=pair[ch],wet=e->echo[ch][read];
+                        e->echo[ch][e->echoPos]=x*e->mix.delay+wet*.38f;
+                        pair[ch]=(e->mix.bypassMask&CR_BYPASS_DELAY)?x:x+wet;
+                    }
                 }
                 break;
             case 6: {
