@@ -1155,7 +1155,7 @@ import SwiftUI
         }} catch{message=error.localizedDescription}
         changed()
     }
-    @discardableResult func createSongClip(track id:UUID,length:Int=16,position:Int?=nil,library:Bool=false)->UUID? {
+    @discardableResult func createSongClip(track id:UUID,length:Int=16,position:Int?=nil,library:Bool=false,jamSlot:Int?=nil)->UUID? {
         guard !trackPlayback,let tr=song.track(id),song.clips.count<TrackSong.maxClips else{return nil}
         var ticks=length,notes:[SongNote]=[]
         if tr.kind == .audio {
@@ -1167,7 +1167,14 @@ import SwiftUI
         }
         guard ticks>0,ticks<=TrackSong.maxTicks else{return nil}
         var draft=song
-        let clip=SongClip(track:id,name:tr.name,position:nil,length:ticks,notes:notes)
+        if let jamSlot {
+            guard library,(0..<TrackSong.maxClips).contains(jamSlot),draft.jamSlots(for:id)[jamSlot]==nil else {
+                message="Choose an empty Jam cell.";return nil
+            }
+            draft.pinJamSlots(for:id)
+        }
+        var clip=SongClip(track:id,name:tr.name,position:nil,length:ticks,notes:notes)
+        clip.jamSlot=jamSlot
         draft.clips.append(clip)
         if !library {
             guard let at=position ?? draft.availablePosition(track:id,length:ticks,ignoring:clip.id) else{message="No free space on this track.";return nil}

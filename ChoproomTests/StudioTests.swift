@@ -125,6 +125,46 @@ import CoreMIDI
         XCTAssertEqual(SoundEngine.native(restored.pads[0],in:restored,number:0).synth.voiceLimit,16)
     }
 
+    func testJamExplicitEmptyCellsPersistWithoutChangingArrange() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root,trackFirst:true);await studio.open()
+        defer{studio.suspend()}
+        let first=try XCTUnwrap(studio.addSongTrack(.instrument))
+        let second=try XCTUnwrap(studio.addSongTrack(.oneShot))
+        let arranged=try XCTUnwrap(studio.createSongClip(track:first,length:16,position:32))
+        let loop=try XCTUnwrap(studio.createSongClip(track:first,length:16,library:true,jamSlot:3))
+        let other=try XCTUnwrap(studio.createSongClip(track:second,length:16,library:true,jamSlot:3))
+        XCTAssertEqual(studio.song.jamSlots(for:first)[0]?.id,arranged)
+        XCTAssertNil(studio.song.jamSlots(for:first)[1])
+        XCTAssertEqual(studio.song.jamSlots(for:first)[3]?.id,loop)
+        XCTAssertEqual(studio.song.jamSlots(for:second)[3]?.id,other)
+        XCTAssertEqual(studio.song.clip(arranged)?.position,32)
+        XCTAssertNil(studio.song.clip(loop)?.position)
+        let restored=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(studio.session)).validated()
+        XCTAssertEqual(restored.trackSong?.jamSlots(for:first)[3]?.id,loop)
+        let copy=try XCTUnwrap(studio.duplicateSongClip(loop))
+        XCTAssertNotEqual(copy,loop)
+        XCTAssertNil(studio.song.clip(copy)?.jamSlot)
+        XCTAssertEqual(studio.song.jamSlots(for:first)[3]?.id,loop)
+        XCTAssertTrue(studio.song.valid(in:studio.session))
+    }
+
+    func testChoiceSheetLandscape() async throws {
+        let options=LightSynthPreset.allCases.map{preset in
+            FXMenuOption(title:preset.rawValue,selected:preset == .stab){}
+        }
+        let host=UIHostingController(rootView:FXChoiceSheet(title:"Factory presets",options:options,close:{}))
+        let window=UIWindow(frame:CGRect(x:0,y:0,width:580,height:220))
+        window.rootViewController=host;window.isHidden=false
+        defer{window.isHidden=true}
+        host.view.frame=window.bounds;window.layoutIfNeeded()
+        try await Task.sleep(for:.milliseconds(150))
+        let renderer=UIGraphicsImageRenderer(bounds:host.view.bounds)
+        let attachment=XCTAttachment(image:renderer.image{_ in host.view.drawHierarchy(in:host.view.bounds,afterScreenUpdates:true)})
+        attachment.name="Landscape scrollable synth options";attachment.lifetime = .keepAlways;add(attachment)
+    }
+
     func testLightSynthLandscape() async throws {
         let host=UIHostingController(rootView:LightSynthDesk(settings:LightSynthPreset.stab.settings,update:{_ in}).preferredColorScheme(.dark))
         let window=UIWindow(frame:CGRect(x:0,y:0,width:820,height:260))

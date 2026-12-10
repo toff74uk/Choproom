@@ -628,36 +628,50 @@ struct FXMenu: View {
         }.buttonStyle(.plain)
             .accessibilityLabel(title).accessibilityValue(value)
             .disabled(options.isEmpty)
-            .popover(isPresented: $open, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(title).font(.system(size: 12, weight: .semibold))
-                        .padding(.horizontal, 12).padding(.vertical, 8)
-                    Divider()
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(options.indices, id: \.self) { i in
-                                let option = options[i]
-                                Button(role: option.destructive ? .destructive : nil) {
-                                    open = false
-                                    option.action()
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Text(option.title).font(.system(size: 13))
-                                            .foregroundStyle(option.destructive ? Color.red : Color.primary)
-                                        Spacer(minLength: 4)
-                                        if option.selected { Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)) }
-                                    }.padding(.horizontal, 12).frame(minHeight: 38)
-                                        .contentShape(Rectangle())
-                                }.buttonStyle(.plain)
-                                    .accessibilityAddTraits(option.selected ? .isSelected : [])
-                                if i != options.count - 1 { Divider() }
-                            }
-                        }
-                    }.frame(height: min(200, CGFloat(options.count) * 39))
-                }.frame(width: 222)
-                    .background(Paint.panel)
-                    .presentationCompactAdaptation(.popover)
+            .sheet(isPresented:$open) {
+                FXChoiceSheet(title:title,options:options,close:{open=false})
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
             }
+    }
+}
+
+// Do not anchor scrollable choices to the tiny landscape button. A large sheet
+// keeps all rows reachable even when the button is near the top of the screen.
+struct FXChoiceSheet:View {
+    let title:String
+    let options:[FXMenuOption]
+    let close:()->Void
+    var body:some View {
+        VStack(spacing:0) {
+            HStack {
+                Text(title).font(.system(size:16,weight:.semibold))
+                Spacer()
+                Button("Done",action:close).buttonStyle(FXButtonStyle())
+            }.padding(.horizontal,16).padding(.vertical,8)
+            Divider()
+            ScrollView {
+                LazyVStack(spacing:0) {
+                    ForEach(options.indices,id:\.self) {i in
+                        let option=options[i]
+                        Button(role:option.destructive ? .destructive:nil) {
+                            close();option.action()
+                        } label: {
+                            HStack(spacing:12) {
+                                Text(option.title).font(.system(size:15,weight:option.selected ? .semibold:.regular))
+                                    .foregroundStyle(option.destructive ? Color.red:Color.primary)
+                                Spacer()
+                                if option.selected {Image(systemName:"checkmark").foregroundStyle(Paint.wave)}
+                            }.padding(.horizontal,16).frame(minHeight:44).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                            .accessibilityAddTraits(option.selected ? .isSelected:[])
+                        if i != options.count-1 {Divider().padding(.leading,16)}
+                    }
+                }.frame(maxWidth:560)
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
+            .background(Paint.panel)
+            .preferredColorScheme(.dark)
     }
 }
 
@@ -1188,7 +1202,7 @@ struct EffectsView: View {
                         }
                     }
                 }.padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(Paint.panel)
-                ScrollView { outputPanel }.frame(width: geo.size.width < 700 ? 82 : 98)
+                outputPanel.frame(width: geo.size.width < 700 ? 140 : (geo.size.width < 1000 ? 170 : 205))
             }
         }
     }
@@ -1232,31 +1246,48 @@ struct EffectsView: View {
             .accessibilityValue(enabled ? "Processing" : "Inactive").accessibilityAddTraits(selected ? .isSelected : [])
     }
     private var outputPanel: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            DeskCaption("Output")
-            HStack {
-                StereoPeakMeter(studio: studio, target: 64).frame(width: 22, height: 70)
-                DeskDial(label: "Gain", valueText: gainReadout(studio.session.outputLevel ?? 1),
-                         value: Binding(get: { studio.session.outputLevel ?? 1 }, set: studio.setOutputLevel))
+        VStack(alignment:.leading,spacing:5) {
+            HStack(spacing:4) {
+                Text("MASTER OUT").font(.system(size:12,weight:.semibold)).lineLimit(1)
+                Spacer(minLength:0)
+                Text("STEREO").font(.system(size:8,weight:.medium)).foregroundStyle(.secondary)
             }
+            HStack(alignment:.top,spacing:5) {
+                MasterOutputMeter(studio:studio)
+                    .frame(maxWidth:.infinity,maxHeight:.infinity)
+                VStack(spacing:2) {
+                    Text("GAIN").font(.system(size:9,weight:.medium)).foregroundStyle(.secondary)
+                    VerticalMixFader(value:Binding(get:{studio.session.outputLevel ?? 1},set:studio.setOutputLevel),
+                                     color:Paint.accent,label:"Master output",largeCap:true)
+                        .frame(minHeight:55,maxHeight:.infinity)
+                    Text(gainReadout(studio.session.outputLevel ?? 1))
+                        .font(.system(size:13,weight:.semibold,design:.monospaced)).lineLimit(1).minimumScaleFactor(0.7)
+                }.frame(width:48)
+            }.frame(maxHeight:.infinity).layoutPriority(1)
             if studio.session.limiter != nil {
-                TimelineView(.periodic(from: .now, by: 0.15)) { _ in
-                    let levels = cr_levels(studio.sound.core)
-                    VStack(alignment: .leading, spacing: 4) {
-                        meterValue("Integrated", levels.integrated, "LUFS")
-                        meterValue("True peak", levels.truePeak, "dBTP")
-                        meterValue("Reduction", levels.reduction, "dB")
+                TimelineView(.periodic(from:.now,by:0.15)) { _ in
+                    let levels=cr_levels(studio.sound.core)
+                    VStack(spacing:3) {
+                        meterValue("LUFS-I",levels.integrated,"")
+                        meterValue("TRUE PEAK",levels.truePeak,"dBTP")
+                        meterValue("GR",levels.reduction,"dB")
                     }
                 }
+                Button("Reset meters"){_ = cr_reset_meter(studio.sound.core)}
+                    .font(.system(size:10,weight:.medium)).buttonStyle(.plain)
             }
-        }.deskPanel()
+        }.padding(7).frame(maxHeight:.infinity,alignment:.top)
+            .background(Paint.panel).overlay{Rectangle().strokeBorder(Paint.line).allowsHitTesting(false)}
     }
-    private func meterValue(_ title: String, _ reading: Float, _ unit: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            DeskCaption(title).minimumScaleFactor(0.65)
-            Text(reading <= -199 ? "—" : String(format: "%.1f %@", reading, unit)).font(.caption.monospacedDigit())
+    private func meterValue(_ title:String,_ reading:Float,_ unit:String)->some View {
+        HStack(spacing:3) {
+            Text(title).font(.system(size:9,weight:.medium)).foregroundStyle(.secondary).lineLimit(1)
+            Spacer(minLength:0)
+            Text(reading <= -199 ? "—" : String(format:"%.1f",reading)+(unit.isEmpty ? "":" "+unit))
+                .font(.system(size:12,weight:.semibold,design:.monospaced)).lineLimit(1).minimumScaleFactor(0.75)
         }
     }
+
 }
 
 struct CompressorCurve: View {
@@ -1851,6 +1882,64 @@ struct StripMixer:View {
 
 private func gainReadout(_ gain: Double) -> String {
     gain > 0 ? String(format: "%.1f dB", 20 * log10(gain)) : "−∞ dB"
+}
+
+// Dedicated full-height, calibrated-in-dBFS sample peak display for Master.
+struct MasterOutputMeter:View {
+    let studio:Studio
+    var body:some View {
+        TimelineView(.periodic(from:.now,by:0.05)) { _ in
+            let peak=cr_channel_peak(studio.sound.core,64)
+            VStack(spacing:2) {
+                HStack {
+                    Text("L");Spacer(minLength:4);Text("R")
+                }.font(.system(size:9,weight:.semibold,design:.monospaced))
+                    .foregroundStyle(.secondary).padding(.leading,21).padding(.horizontal,2)
+                Canvas{ctx,size in
+                    let labelWidth:CGFloat=21
+                    let gap:CGFloat=3
+                    let width=max(1,(size.width-labelWidth-gap)/2)
+                    let height=max(1,size.height-4)
+                    func y(_ db:Double)->CGFloat {
+                        2+height*CGFloat(1-min(1,max(0,(db+60)/60)))
+                    }
+                    let font=Font.system(size:8,design:.monospaced)
+                    for db in [0,-6,-12,-24,-36,-48,-60] {
+                        let yy=y(Double(db))
+                        ctx.draw(Text(String(db)).font(font).foregroundStyle(.secondary),at:CGPoint(x:0,y:yy),anchor:.leading)
+                        var tick=Path();tick.move(to:CGPoint(x:labelWidth-4,y:yy));tick.addLine(to:CGPoint(x:size.width,y:yy))
+                        ctx.stroke(tick,with:.color(Paint.line),lineWidth:0.5)
+                    }
+                    for (i,raw) in [peak.left,peak.right].enumerated() {
+                        let x=labelWidth+CGFloat(i)*(width+gap)
+                        let db=20*log10(max(0.000001,Double(raw)))
+                        let top=y(db)
+                        let bottom=y(-60)
+                        ctx.fill(Path(CGRect(x:x,y:2,width:width,height:height)),with:.color(Paint.ground))
+                        if db > -60 {
+                            let greenTop=max(top,y(-12))
+                            ctx.fill(Path(CGRect(x:x,y:greenTop,width:width,height:max(0,bottom-greenTop))),with:.color(Paint.wave))
+                            if db > -12 {
+                                let amberTop=max(top,y(-1))
+                                ctx.fill(Path(CGRect(x:x,y:amberTop,width:width,height:max(0,y(-12)-amberTop))),with:.color(.yellow.opacity(0.9)))
+                            }
+                            if db >= -1 {
+                                ctx.fill(Path(CGRect(x:x,y:top,width:width,height:max(1,y(-1)-top))),with:.color(.red))
+                            }
+                        }
+                    }
+                }.frame(minHeight:55,maxHeight:.infinity)
+                Text(peakText(max(peak.left,peak.right)))
+                    .font(.system(size:10,weight:.medium,design:.monospaced)).lineLimit(1).minimumScaleFactor(0.75)
+                    .foregroundStyle(max(peak.left,peak.right)>=1 ? Color.red:Color.secondary)
+            }.accessibilityElement(children:.ignore)
+                .accessibilityLabel("Master stereo sample peak")
+                .accessibilityValue(peakText(max(peak.left,peak.right)))
+        }
+    }
+    private func peakText(_ value:Float)->String {
+        value>0 ? String(format:"%.1f dBFS",20*log10(Double(value))) : "−∞ dBFS"
+    }
 }
 
 struct StereoPeakMeter: View {

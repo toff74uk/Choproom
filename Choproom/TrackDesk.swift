@@ -191,8 +191,8 @@ struct TrackDesk:View {
         select(c.track,clip:c.id)
         editor=song.track(c.track)?.kind == .audio ? .source:.notes;page = .edit
     }
-    private func makeClip(_ id:UUID,length:Int=16,at:Int?=nil,library:Bool=false){
-        if let result=studio.createSongClip(track:id,length:length,position:at,library:library){
+    private func makeClip(_ id:UUID,length:Int=16,at:Int?=nil,library:Bool=false,jamSlot:Int?=nil){
+        if let result=studio.createSongClip(track:id,length:length,position:at,library:library,jamSlot:jamSlot){
             select(id,clip:result)
             if let t=song.track(id),t.kind != .audio{editor = .notes;page = .edit}
         }
@@ -383,9 +383,11 @@ struct TrackDesk:View {
             }
             if song.tracks.isEmpty {empty}
             else {
-                let rows=(song.tracks.map{song.clips(for:$0.id).count}.max() ?? 0)+1
+                let slots=Dictionary(uniqueKeysWithValues:song.tracks.map{($0.id,song.jamSlots(for:$0.id))})
+                let lastRow=slots.values.compactMap{$0.keys.max()}.max() ?? -1
+                let rows=min(TrackSong.maxClips,max(4,lastRow+2))
                 ScrollView([.horizontal,.vertical]) {
-                    VStack(alignment:.leading,spacing:3) {
+                    LazyVStack(alignment:.leading,spacing:3) {
                         HStack(spacing:4) {
                             Text("SCENE").font(.caption2.bold()).frame(width:60)
                             ForEach(song.tracks) {tr in
@@ -401,23 +403,24 @@ struct TrackDesk:View {
                                     guard !studio.playing else{return}
                                     launcher=[:]
                                     for tr in song.tracks {
-                                        let list=song.clips(for:tr.id)
-                                        if list.indices.contains(row) {launcher[tr.id]=list[row].id}
+                                        if let c=slots[tr.id]?[row] {launcher[tr.id]=c.id}
                                     }
                                     if !launchIDs.isEmpty {studio.playTrackSong(launch:launchIDs)}
                                 } label: {
                                     Label(String(row+1),systemImage:"play.fill").font(.caption2.bold())
                                         .frame(width:60,height:49).background(Paint.raised)
-                                }.buttonStyle(.plain).disabled(studio.playing || row == rows-1)
+                                }.buttonStyle(.plain).disabled(studio.playing || !song.tracks.contains{slots[$0.id]?[row] != nil})
                                 ForEach(song.tracks) {tr in
-                                    let list=song.clips(for:tr.id)
-                                    if list.indices.contains(row) {jamTile(list[row],tr)}
-                                    else if row==list.count {
-                                        Button{select(tr.id);makeClip(tr.id,library:true)}label:{
-                                            Image(systemName:"plus").frame(width:122,height:49).background(Paint.panel)
-                                        }.buttonStyle(.plain).disabled(studio.playing)
-                                    } else {
-                                        Rectangle().fill(Paint.panel.opacity(0.5)).frame(width:122,height:49)
+                                    if let c=slots[tr.id]?[row] {jamTile(c,tr)}
+                                    else {
+                                        Button{select(tr.id);makeClip(tr.id,library:true,jamSlot:row)}label:{
+                                            Image(systemName:"plus").font(.system(size:16,weight:.medium))
+                                                .foregroundStyle(.secondary).frame(width:122,height:49)
+                                                .background(Paint.panel)
+                                                .overlay{Rectangle().strokeBorder(Paint.line)}
+                                        }.buttonStyle(.plain)
+                                            .disabled(studio.playing || song.clips.count>=TrackSong.maxClips)
+                                            .accessibilityLabel("New \(tr.name) loop, scene \(row+1)")
                                     }
                                 }
                             }

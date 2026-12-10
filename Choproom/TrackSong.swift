@@ -61,6 +61,7 @@ struct SongClip:Codable,Identifiable {
     var position:Int? // nil = clip shelf only
     var length:Int
     var notes:[SongNote]=[]
+    var jamSlot:Int? // nil retains the original packed Jam layout for old sessions
     var end:Int?{position.map{$0+length}}
 }
 struct TrackSchedule {
@@ -77,6 +78,26 @@ struct TrackSong:Codable {
     func track(_ id:UUID)->SongTrack?{tracks.first{$0.id==id}}
     func clip(_ id:UUID)->SongClip?{clips.first{$0.id==id}}
     func clips(for track:UUID)->[SongClip]{clips.filter{$0.track==track}}
+    // Explicit cells are reserved first. Old clips occupy free cells in their
+    // original order. Scene placement is independent of arrangement time.
+    func jamSlots(for track:UUID)->[Int:SongClip] {
+        var result:[Int:SongClip]=[:],unassigned:[SongClip]=[]
+        for clip in clips(for:track) {
+            if let row=clip.jamSlot,(0..<Self.maxClips).contains(row),result[row]==nil {result[row]=clip}
+            else {unassigned.append(clip)}
+        }
+        var row=0
+        for clip in unassigned {
+            while result[row] != nil {row+=1}
+            result[row]=clip
+        }
+        return result
+    }
+    mutating func pinJamSlots(for track:UUID) {
+        let assigned=jamSlots(for:track)
+        let rows=Dictionary(uniqueKeysWithValues:assigned.map{($0.value.id,$0.key)})
+        for i in clips.indices where clips[i].track==track {clips[i].jamSlot=rows[clips[i].id]}
+    }
     func valid(in project:Session)->Bool {
         guard tracks.count<=64,clips.count<=Self.maxClips,Set(tracks.map(\.id)).count==tracks.count,
               Set(tracks.map(\.strip)).count==tracks.count,Set(clips.map(\.id)).count==clips.count,
@@ -97,6 +118,8 @@ struct TrackSong:Codable {
             if track.kind == .instrument {
                 guard (p.synth != nil && track.plugin==nil) || (p.instrumentNote != nil && p.hasInstrumentStrip && track.plugin != nil) else{return false}
             } else if p.synth != nil || p.instrumentNote != nil || track.plugin != nil {return false}
+            let rows=clips(for:track.id).compactMap(\.jamSlot)
+            guard rows.allSatisfy({(0..<Self.maxClips).contains($0)}),Set(rows).count==rows.count else{return false}
             let arranged=clips(for:track.id).filter{$0.position != nil}.sorted{($0.position ?? 0)<($1.position ?? 0)}
             for (a,b) in zip(arranged,arranged.dropFirst()) {if (a.end ?? 0)>(b.position ?? 0){return false}}
         }
@@ -144,7 +167,7 @@ struct TrackSong:Codable {
     @discardableResult mutating func duplicate(_ id:UUID,at position:Int?=nil)throws->UUID {
         guard var c=clip(id),clips.count<Self.maxClips else{throw StudioError("Select a clip or free a clip slot.")}
         let p=position ?? (c.position == nil ? nil:availablePosition(track:c.track,length:c.length,after:c.end ?? 0))
-        c.id=UUID();c.position=nil;c.name=String((c.name+" copy").prefix(64))
+        c.id=UUID();c.position=nil;c.jamSlot=nil;c.name=String((c.name+" copy").prefix(64))
         c.notes=c.notes.map{n in var v=n;v.id=UUID();return v}
         if let p {guard canPlace(c,at:p) else{throw StudioError("Choose an empty part of the track.")};c.position=p}
         else if clip(id)?.position != nil {throw StudioError("There is no room after this clip.")}
@@ -154,7 +177,7 @@ struct TrackSong:Codable {
         guard let i=clips.firstIndex(where:{$0.id==id}),clips.count<Self.maxClips else{throw StudioError("Select a clip.")}
         let c=clips[i]
         guard let t=track(c.track),tick>0,tick<c.length else{throw StudioError("Choose a split point inside the clip.")}
-        var a=c,b=c;a.length=tick;b.id=UUID();b.length=c.length-tick;b.position=c.position.map{$0+tick}
+        var a=c,b=c;a.length=tick;b.id=UUID();b.jamSlot=nil;b.length=c.length-tick;b.position=c.position.map{$0+tick}
         a.notes=[];b.notes=[]
         for n in c.notes {
             if n.tick>=tick {var r=n;r.tick-=tick;b.notes.append(r);continue}
