@@ -1428,43 +1428,96 @@ private struct SongSampleDesk:View{
     }
 }
 // Shared native synth desk, used by the track-first and legacy bank workspaces.
+// A fixed, landscape-friendly synth desk. Every section occupies one control
+// band; no scrolling or hidden rows of parameters.
 private struct SynthHardwareKnob:View {
     let label:String,readout:String
     @Binding var value:Double
+    var height:CGFloat
+    var step:Double?=nil
     @State private var origin:Double?
+    private var diameter:CGFloat {min(47,max(18,height-34))}
+    private var face:some View {
+        ZStack{
+            Circle().trim(from:0,to:0.75).stroke(Color(white:0.12),lineWidth:2.5).rotationEffect(.degrees(135))
+            Circle().trim(from:0,to:0.75*max(0,min(1,value))).stroke(Paint.wave,lineWidth:2.5).rotationEffect(.degrees(135))
+            Circle().fill(Paint.panel).padding(5)
+            Capsule().fill(.white).frame(width:2,height:max(5,diameter*0.22))
+                .offset(y:-diameter*0.24).rotationEffect(.degrees(-135+270*value))
+        }.frame(width:diameter,height:diameter)
+    }
+    private func apply(_ raw:Double) {
+        let bounded=min(1,max(0,raw))
+        value=step.map{min(1,max(0,(bounded/$0).rounded()*$0))} ?? bounded
+    }
     var body:some View {
-        VStack(spacing:4){
-            Text(label).font(.system(size:11,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.8)
-            ZStack{
-                Circle().trim(from:0,to:0.75).stroke(Color(white:0.12),lineWidth:3).rotationEffect(.degrees(135))
-                Circle().trim(from:0,to:0.75*max(0,min(1,value))).stroke(Paint.wave,lineWidth:3).rotationEffect(.degrees(135))
-                Circle().fill(Paint.panel).frame(width:29,height:29)
-                Capsule().fill(.white).frame(width:2,height:10).offset(y:-9).rotationEffect(.degrees(-135+270*value))
-            }.frame(width:39,height:39)
-            Text(readout).font(.system(size:12,weight:.medium,design:.monospaced)).lineLimit(1).minimumScaleFactor(0.75)
-        }.frame(maxWidth:.infinity,minHeight:70).padding(4)
-        .background(Paint.raised,in:RoundedRectangle(cornerRadius:4))
+        Group {
+            if height<54 {
+                HStack(spacing:4){
+                    face
+                    VStack(alignment:.leading,spacing:2){
+                        Text(label).font(.system(size:10,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.75)
+                        Text(readout).font(.system(size:10,weight:.medium,design:.monospaced)).lineLimit(1).minimumScaleFactor(0.75)
+                    }
+                }
+            } else {
+                VStack(spacing:2){
+                    Text(label).font(.system(size:11,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.75)
+                    face
+                    Text(readout).font(.system(size:11,weight:.medium,design:.monospaced)).lineLimit(1).minimumScaleFactor(0.75)
+                }
+            }
+        }.padding(.horizontal,3).frame(maxWidth:.infinity).frame(height:height)
+        .background(Paint.raised,in:RoundedRectangle(cornerRadius:3))
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance:0).onChanged{g in
-            if origin==nil{origin=value};value=min(1,max(0,(origin ?? value)-g.translation.height/120))
+            if origin==nil{origin=value};apply((origin ?? value)-g.translation.height/110)
         }.onEnded{_ in origin=nil})
         .accessibilityElement(children:.ignore).accessibilityLabel(label).accessibilityValue(readout)
-        .accessibilityAdjustableAction{d in value=min(1,max(0,value+(d == .increment ? 0.025:-0.025)))}
+        .accessibilityAdjustableAction{d in apply(value+(d == .increment ? (step ?? 0.025):-(step ?? 0.025)))}
+    }
+}
+private struct SynthCompactChoice:View {
+    let title:String,value:String,options:[FXMenuOption]
+    var width:CGFloat?=nil
+    var body:some View {
+        Menu {
+            ForEach(options.indices,id:\.self){i in
+                let option=options[i]
+                Button(action:option.action){
+                    if option.selected{Label(option.title,systemImage:"checkmark")}
+                    else{Text(option.title)}
+                }
+            }
+        } label:{
+            HStack(spacing:3){
+                Text(value).font(.system(size:11,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                Image(systemName:"chevron.down").font(.system(size:8,weight:.semibold))
+            }.padding(.horizontal,5)
+                .frame(maxWidth:.infinity).frame(height:25)
+                .background(Paint.raised,in:RoundedRectangle(cornerRadius:3))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).frame(width:width)
+            .accessibilityLabel(title).accessibilityValue(value).disabled(options.isEmpty)
     }
 }
 struct LightSynthDesk:View {
     let settings:SynthSettings
     let update:(SynthSettings)->Void
-    @State private var page=0
+    var instrumentOptions:[FXMenuOption]=[]
+    var instrumentSelectionLocked=false
+    @State private var page:Int
     @State private var presetName="Patch"
     @State private var activeParameter=""
+    init(settings:SynthSettings,update:@escaping(SynthSettings)->Void,
+         instrumentOptions:[FXMenuOption]=[],instrumentSelectionLocked:Bool=false,initialPage:Int=0) {
+        self.settings=settings;self.update=update;self.instrumentOptions=instrumentOptions
+        self.instrumentSelectionLocked=instrumentSelectionLocked;_page=State(initialValue:initialPage)
+    }
     private func edit(_ change:(inout SynthSettings)->Void) {
         var next=settings;change(&next);update(next)
     }
-    private func binding<T>(_ key:WritableKeyPath<SynthSettings,T>)->Binding<T>{
-        Binding(get:{settings[keyPath:key]},set:{v in edit{$0[keyPath:key]=v}})
-    }
-    private func dial(_ label:String,_ key:WritableKeyPath<SynthSettings,Double>,_ limits:ClosedRange<Double>,_ format:String,log logarithmic:Bool=false)->some View{
+    private func dial(_ label:String,_ key:WritableKeyPath<SynthSettings,Double>,_ limits:ClosedRange<Double>,_ format:String,height:CGFloat,log logarithmic:Bool=false)->some View{
         let value=settings[keyPath:key]
         let low=logarithmic ? log(limits.lowerBound):limits.lowerBound
         let high=logarithmic ? log(limits.upperBound):limits.upperBound
@@ -1474,164 +1527,204 @@ struct LightSynthDesk:View {
         },set:{fraction in
             let raw=low+fraction*(high-low),v=logarithmic ? exp(raw):raw
             activeParameter=label+"  "+String(format:format,v);edit{$0[keyPath:key]=v}
-        })).frame(minWidth:88,maxWidth:.infinity)
+        }),height:height)
     }
     private func chooser<T:Hashable>(_ name:String,_ key:WritableKeyPath<SynthSettings,T>,_ choices:[T],_ title:@escaping(T)->String)->some View {
-        fxChoice(name,selection:binding(key),values:choices,width:116,label:title)
+        SynthCompactChoice(title:name,value:title(settings[keyPath:key]),options:choices.map{choice in
+            FXMenuOption(title:title(choice),selected:settings[keyPath:key]==choice){edit{$0[keyPath:key]=choice}}
+        })
     }
     var body:some View {
-        VStack(spacing:4) {
-            HStack(spacing:4) {
-                FXMenu(title:"Engine",value:settings.mode.title,width:116,showTitle:false,
-                    options:SynthMode.allCases.map{mode in
-                        FXMenuOption(title:mode.title,selected:settings.mode==mode){edit{$0.mode=mode};page=0}
-                    })
-                FXMenu(title:"Voices",value:settings.voiceCount==1 ? "Mono":settings.voiceCount==0 ? "Poly auto":"Poly \(settings.voiceCount)",width:84,showTitle:false,
-                    options:[1,4,8,16,0].map{count in FXMenuOption(title:count==1 ? "Mono":count==0 ? "Poly shared":"\(count) voices",selected:settings.voiceCount==count){edit{$0.setVoices(count)}}})
-                FXMenu(title:"Presets",value:presetName,width:106,showTitle:false,
-                    options:LightSynthPreset.allCases.map{preset in FXMenuOption(title:preset.rawValue){presetName=preset.rawValue;update(preset.settings);page=0}})
-                Spacer(minLength:0)
+        VStack(spacing:3) {
+            HStack(spacing:3) {
+                if !instrumentOptions.isEmpty {
+                    SynthCompactChoice(title:"Instrument source",value:"Light Synth",options:instrumentOptions,width:90)
+                        .disabled(instrumentSelectionLocked)
+                }
+                SynthCompactChoice(title:"Engine",value:settings.mode.title,options:SynthMode.allCases.map{mode in
+                    FXMenuOption(title:mode.title,selected:settings.mode==mode){edit{$0.mode=mode};page=0}
+                },width:110)
+                SynthCompactChoice(title:"Voices",value:settings.voiceCount==1 ? "Mono":settings.voiceCount==0 ? "Poly auto":"Poly \(settings.voiceCount)",options:[1,4,8,16,0].map{count in
+                    FXMenuOption(title:count==1 ? "Mono":count==0 ? "Poly shared":"\(count) voices",selected:settings.voiceCount==count){edit{$0.setVoices(count)}}
+                },width:75)
+                SynthCompactChoice(title:"Presets",value:presetName,options:LightSynthPreset.allCases.map{preset in
+                    FXMenuOption(title:preset.rawValue){presetName=preset.rawValue;update(preset.settings);page=0}
+                },width:100)
+                Spacer(minLength:1)
                 Text(activeParameter.isEmpty ? "LIGHT SYNTH":activeParameter)
-                    .font(.system(size:12,weight:.semibold,design:.monospaced)).foregroundStyle(Paint.wave)
-                    .lineLimit(1).minimumScaleFactor(0.75)
-            }
+                    .font(.system(size:11,weight:.semibold,design:.monospaced)).foregroundStyle(Paint.wave)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+            }.frame(height:25)
             HStack(spacing:3) {
                 ForEach(Array(["OSCILLATORS","MIXER","FILTER","ENVELOPES","MODULATION"].enumerated()),id:\.offset){item in
-                    Button(item.element){page=item.offset}.buttonStyle(FXButtonStyle(active:page==item.offset))
-                        .frame(maxWidth:.infinity)
+                    Button{page=item.offset}label:{
+                        Text(item.element).font(.system(size:10,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                            .frame(maxWidth:.infinity).frame(height:23)
+                            .background(page==item.offset ? Paint.raised:Paint.ground,in:RoundedRectangle(cornerRadius:3))
+                            .overlay(alignment:.bottom){Rectangle().fill(page==item.offset ? Paint.wave:Color.clear).frame(height:1.5)}
+                    }.buttonStyle(.plain).accessibilityAddTraits(page==item.offset ? .isSelected:[])
                 }
-            }
-            ScrollView(.vertical) {
-                VStack(alignment:.leading,spacing:5) {
+            }.frame(height:23)
+            GeometryReader{geo in
+                let h=max(24,geo.size.height-6)
+                let withHeader=max(24,min(104,h-28))
+                let withoutHeader=max(24,min(112,h))
+                Group {
                     switch page {
-                    case 0: oscillatorPanel
-                    case 1: mixerPanel
-                    case 2: filterPanel
-                    case 3: envelopePanel
-                    default: modulationPanel
+                    case 0:oscillatorPanel(withHeader:withHeader,full:withoutHeader)
+                    case 1:mixerPanel(height:withoutHeader)
+                    case 2:filterPanel(height:withHeader)
+                    case 3:envelopePanel(height:withHeader)
+                    default:modulationPanel(height:withHeader)
                     }
-                }.padding(5)
+                }.padding(3).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
             }.background(Paint.panel)
         }.controlSize(.small)
     }
-    private var oscillatorPanel:some View {
-        VStack(alignment:.leading,spacing:4) {
+    private func oscillatorPanel(withHeader h:CGFloat,full:CGFloat)->some View {
+        Group {
             if settings.mode == .analogue {
                 if settings.wave == .legacy {
-                    HStack {
-                        Text("Original morph oscillator").font(.caption)
-                        Spacer()
-                        Button("Enable 3 oscillators"){edit{$0.wave = .saw}}.buttonStyle(FXButtonStyle())
+                    HStack(spacing:4){
+                        VStack(alignment:.leading,spacing:4){
+                            Text("Original morph").font(.caption2.bold())
+                            Button("Enable 3 oscillators"){edit{$0.wave = .saw}}
+                                .buttonStyle(FXButtonStyle())
+                        }
+                        dial("Morph",\.morph,0...1,"%.2f",height:full)
                     }
-                    dial("Morph",\.morph,0...1,"%.2f")
                 } else {
                     HStack(alignment:.top,spacing:4) {
                         oscillatorCard("OSC 1",wave:\.wave){
-                            dial("Pulse width",\.width,0.05...0.95,"%.2f")
+                            HStack(spacing:3){
+                                dial("Pulse width",\.width,0.05...0.95,"%.2f",height:h)
+                            }
                         }
                         oscillatorCard("OSC 2",wave:\.secondWave) {
-                            fxChoice("Octave",selection:Binding(get:{settings.oscillatorOctave ?? 0},set:{v in edit{$0.oscillatorOctave=v}}),values:[-2,-1,0,1,2],width:108){String(format:"%+d",$0)}
-                            dial("Fine tune",\.detune,-50...50,"%+.0f ct")
+                            HStack(spacing:3){
+                                SynthHardwareKnob(label:"Octave",readout:String(format:"%+d",settings.oscillatorOctave ?? 0),
+                                    value:Binding(get:{Double((settings.oscillatorOctave ?? 0)+2)/4},set:{v in
+                                        let n=Int((v*4).rounded())-2;activeParameter="OSC 2 octave  \(n)";edit{$0.oscillatorOctave=n}
+                                    }),height:h,step:0.25)
+                                dial("Fine tune",\.detune,-50...50,"%+.0f ct",height:h)
+                            }
                         }
                         oscillatorCard("OSC 3",wave:\.thirdWave) {
-                            dial("Tune",\.tuneC,-24...24,"%+.1f st")
+                            HStack(spacing:3){
+                                dial("Tune",\.tuneC,-24...24,"%+.1f st",height:h)
+                            }
                         }
                     }
                 }
             } else if settings.mode == .fm {
-                DeskCaption("FM operators")
-                HStack{dial("Ratio",\.ratio,0.25...16,"%.2f",log:true);dial("Index",\.index,0...12,"%.2f")}
+                HStack(spacing:4){
+                    dial("FM ratio",\.ratio,0.25...16,"%.2f",height:full,log:true)
+                    dial("FM index",\.index,0...12,"%.2f",height:full)
+                }
             } else if settings.mode == .additive {
-                DeskCaption("Eight harmonics")
-                LazyVGrid(columns:[GridItem(.adaptive(minimum:88),spacing:4)],spacing:4) {
+                HStack(spacing:3) {
                     ForEach(0..<8,id:\.self){i in
-                        ParameterKnob(label:"Harmonic \(i+1)",readout:String(format:"%.2f",settings.harmonics[i]),
-                          value:Binding(get:{settings.harmonics[i]},set:{v in edit{$0.harmonics[i]=v}}),range:-1...1)
-                            .frame(minHeight:72).background(Paint.raised)
+                        SynthHardwareKnob(label:"H\(i+1)",readout:String(format:"%.2f",settings.harmonics[i]),value:Binding(get:{(settings.harmonics[i]+1)/2},set:{v in
+                            let x=2*v-1;activeParameter="Harmonic \(i+1)  "+String(format:"%.2f",x);edit{$0.harmonics[i]=x}
+                        }),height:full)
                     }
                 }
             } else {
-                DeskCaption("Wavetable morph")
-                dial("Morph",\.morph,0...1,"%.2f")
+                HStack{dial("Wavetable morph",\.morph,0...1,"%.2f",height:full)}
             }
         }
     }
     private func oscillatorCard<Content:View>(_ name:String,wave:WritableKeyPath<SynthSettings,SynthWave>,@ViewBuilder content:()->Content)->some View {
-        VStack(alignment:.leading,spacing:5) {
-            Text(name).font(.system(size:13,weight:.bold,design:.monospaced)).foregroundStyle(Paint.wave)
-            chooser("Wave",wave,SynthWave.oscillatorChoices){$0.title}
-            content()
-            Spacer(minLength:0)
-        }.padding(5).frame(maxWidth:.infinity,alignment:.topLeading)
-            .background(Paint.ground)
-    }
-    private var mixerPanel:some View {
-        VStack(alignment:.leading,spacing:4){
-            DeskCaption("Oscillator mixer · levels & character")
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:94),spacing:4)],spacing:4){
-                if settings.mode == .analogue && settings.wave != .legacy{
-                    dial("Osc 1 ↔ 2",\.mixB,0...1,"%.2f")
-                    dial("Osc 3 blend",\.mixC,0...1,"%.2f")
-                    dial("Sub",\.sub,0...1,"%.2f")
-                    dial("Noise",\.noise,0...1,"%.2f")
-                    dial("Drift",\.instability,0...1,"%.2f")
-                }
-                dial("Drive",\.colour,0...1,"%.2f")
-            }
-        }
-    }
-    private var filterPanel:some View {
-        VStack(alignment:.leading,spacing:4){
+        VStack(alignment:.leading,spacing:3) {
             HStack(spacing:4){
-                fxChoice("Character",selection:binding(\.model),values:Array(SynthCharacter.allCases),width:152){$0.title}
-                if settings.model != .ladder{chooser("Mode",\.filter,Array(SynthFilterMode.allCases)){$0.title}}
-                else{Text("24 dB LP").font(.caption)}
+                Text(name).font(.system(size:11,weight:.bold,design:.monospaced)).foregroundStyle(Paint.wave)
                 Spacer(minLength:0)
+                chooser("Wave · "+name,wave,SynthWave.oscillatorChoices){$0.title}
+            }.frame(height:25)
+            content()
+        }.padding(.horizontal,3).frame(maxWidth:.infinity,alignment:.topLeading).background(Paint.ground)
+    }
+    private func mixerPanel(height h:CGFloat)->some View {
+        HStack(spacing:4) {
+            if settings.mode == .analogue && settings.wave != .legacy {
+                dial("Osc 1 ↔ 2",\.mixB,0...1,"%.2f",height:h)
+                dial("Osc 3 blend",\.mixC,0...1,"%.2f",height:h)
+                dial("Sub",\.sub,0...1,"%.2f",height:h)
+                dial("Noise",\.noise,0...1,"%.2f",height:h)
+                dial("Drift",\.instability,0...1,"%.2f",height:h)
             }
-            LazyVGrid(columns:[GridItem(.adaptive(minimum:94),spacing:4)],spacing:4){
-                dial("Cutoff",\.cutoff,20...18000,"%.0f Hz",log:true)
-                dial("Resonance",\.resonance,0...1,"%.2f")
-                dial("Drive",\.colour,0...1,"%.2f")
-                dial("Key track",\.tracking,0...1,"%.2f")
-                dial("Env amount",\.envelopeAmount,-4...4,"%+.1f oct")
+            dial("Drive",\.colour,0...1,"%.2f",height:h)
+        }
+    }
+    private func filterPanel(height h:CGFloat)->some View {
+        VStack(alignment:.leading,spacing:3){
+            HStack(spacing:4){
+                Text("CHARACTER").font(.system(size:10,weight:.semibold)).foregroundStyle(Paint.wave)
+                chooser("Filter character",\.model,Array(SynthCharacter.allCases)){$0.title}.frame(width:150)
+                if settings.model != .ladder {
+                    chooser("Filter mode",\.filter,Array(SynthFilterMode.allCases)){$0.title}.frame(width:70)
+                }else{Text("24 dB LP").font(.caption2)}
+                Spacer(minLength:0)
+            }.frame(height:25)
+            HStack(spacing:4){
+                dial("Cutoff",\.cutoff,20...18000,"%.0f Hz",height:h,log:true)
+                dial("Resonance",\.resonance,0...1,"%.2f",height:h)
+                dial("Drive",\.colour,0...1,"%.2f",height:h)
+                dial("Key track",\.tracking,0...1,"%.2f",height:h)
+                dial("Env amount",\.envelopeAmount,-4...4,"%+.1f oct",height:h)
             }
         }
     }
-    private var envelopePanel:some View {
-        VStack(alignment:.leading,spacing:4){
-            DeskCaption("Amplitude ADSR")
-            HStack(spacing:4){
-                dial("Attack",\.attack,0.5...5000,"%.0f ms",log:true)
-                dial("Decay",\.decay,1...5000,"%.0f ms",log:true)
-                dial("Sustain",\.sustain,0...1,"%.2f")
-                dial("Release",\.release,1...5000,"%.0f ms",log:true)
+    private func envelopePanel(height h:CGFloat)->some View {
+        HStack(alignment:.top,spacing:5){
+            VStack(alignment:.leading,spacing:3){
+                Text("AMP ADSR").font(.system(size:11,weight:.bold)).foregroundStyle(Paint.wave).frame(height:25,alignment:.leading)
+                HStack(spacing:3){
+                    dial("Attack",\.attack,0.5...5000,"%.0f ms",height:h,log:true)
+                    dial("Decay",\.decay,1...5000,"%.0f ms",height:h,log:true)
+                    dial("Sustain",\.sustain,0...1,"%.2f",height:h)
+                    dial("Release",\.release,1...5000,"%.0f ms",height:h,log:true)
+                }
             }
-            DeskCaption("Filter ADSR")
-            HStack(spacing:4){
-                dial("Attack",\.envAttack,0.5...5000,"%.0f ms",log:true)
-                dial("Decay",\.envDecay,1...5000,"%.0f ms",log:true)
-                dial("Sustain",\.envSustain,0...1,"%.2f")
-                dial("Release",\.envRelease,1...5000,"%.0f ms",log:true)
+            Divider()
+            VStack(alignment:.leading,spacing:3){
+                Text("FILTER ADSR").font(.system(size:11,weight:.bold)).foregroundStyle(Paint.wave).frame(height:25,alignment:.leading)
+                HStack(spacing:3){
+                    dial("Attack",\.envAttack,0.5...5000,"%.0f ms",height:h,log:true)
+                    dial("Decay",\.envDecay,1...5000,"%.0f ms",height:h,log:true)
+                    dial("Sustain",\.envSustain,0...1,"%.2f",height:h)
+                    dial("Release",\.envRelease,1...5000,"%.0f ms",height:h,log:true)
+                }
             }
         }
     }
-    private var modulationPanel:some View {
-        VStack(alignment:.leading,spacing:4){
-            HStack(spacing:4){
-                chooser("LFO shape",\.lfoShape,Array(SynthLFOShape.allCases)){$0.title}
-                chooser("LFO target",\.lfoTarget,Array(SynthModTarget.allCases)){$0.title}
-                chooser("Rocker target",\.rockerTarget,Array(SynthModTarget.allCases)){$0.title}
-                chooser("Bend range",\.bendRange,[2,5,7,12]){"±\($0) st"}
+    private func modulationPanel(height h:CGFloat)->some View {
+        HStack(alignment:.top,spacing:5){
+            VStack(alignment:.leading,spacing:3){
+                HStack(spacing:3){
+                    Text("LFO").font(.system(size:11,weight:.bold)).foregroundStyle(Paint.wave)
+                    chooser("LFO shape",\.lfoShape,Array(SynthLFOShape.allCases)){$0.title}
+                    chooser("LFO target",\.lfoTarget,Array(SynthModTarget.allCases)){$0.title}
+                }.frame(height:25)
+                HStack(spacing:3){
+                    dial("LFO rate",\.lfoRate,0.1...20,"%.2f Hz",height:h,log:true)
+                    dial("LFO amount",\.lfoAmount,0...1,"%.2f",height:h)
+                }
             }
-            HStack(spacing:4){
-                dial("LFO rate",\.lfoRate,0.1...20,"%.2f Hz",log:true)
-                dial("LFO amount",\.lfoAmount,0...1,"%.2f")
-                dial("Rocker amount",\.rockerAmount,0...1,"%.2f")
+            Divider()
+            VStack(alignment:.leading,spacing:3){
+                HStack(spacing:3){
+                    Text("MOD").font(.system(size:11,weight:.bold)).foregroundStyle(Paint.wave)
+                    chooser("Rocker target",\.rockerTarget,Array(SynthModTarget.allCases)){$0.title}
+                    chooser("Bend range",\.bendRange,[2,5,7,12]){"±\($0) st"}
+                }.frame(height:25)
+                HStack(spacing:3){
+                    dial("Rocker amount",\.rockerAmount,0...1,"%.2f",height:h)
+                }
             }
         }
     }
 }
-
 // Actual white and black piano keys. Each touch owns an independent note token.
 private struct PianoPerformanceKey:View {
     let studio:Studio,track:SongTrack,key:Int,black:Bool
@@ -1676,6 +1769,7 @@ private struct SynthRocker:View {
 }
 private struct SynthPerformanceKeyboard:View {
     let studio:Studio,track:SongTrack,settings:SynthSettings
+    var height:CGFloat=76
     @State private var octave=4
     @State private var bend=0.5
     @State private var wheel=0.0
@@ -1686,11 +1780,11 @@ private struct SynthPerformanceKeyboard:View {
     }
     var body:some View {
         HStack(spacing:4){
-            VStack(spacing:3){
-                Button("Oct +"){octave=min(7,octave+1)}.buttonStyle(FXButtonStyle())
-                Text("C\(octave)").font(.caption2)
-                Button("Oct −"){octave=max(0,octave-1)}.buttonStyle(FXButtonStyle())
-            }.frame(width:52)
+            VStack(spacing:2){
+                octaveKey("+"){octave=min(7,octave+1)}
+                Text("C\(octave)").font(.system(size:10,weight:.medium)).lineLimit(1)
+                octaveKey("−"){octave=max(0,octave-1)}
+            }.frame(width:42)
             if track.plugin == nil {
                 SynthRocker(title:"PITCH",valueText:String(format:"%+.1f st",(bend-0.5)*2*Double(settings.bendRange)),spring:true,center:0.5,value:$bend)
                 SynthRocker(title:settings.rockerTarget.title,valueText:String(format:"%.0f%%",wheel*100),spring:false,center:0,value:$wheel)
@@ -1712,37 +1806,53 @@ private struct SynthPerformanceKeyboard:View {
                     }
                 }
             }.id(octave)
-        }.frame(height:76)
+        }.frame(height:height)
             .onChange(of:bend){_,_ in send()}
             .onChange(of:wheel){_,_ in send()}
             .onChange(of:settings.bendRange){_,_ in send()}
             .onDisappear{cr_synth_perform(studio.sound.core,Int32(track.strip),0,0)}
     }
+    private func octaveKey(_ title:String,action:@escaping()->Void)->some View {
+        Button(action:action){
+            Text("Oct "+title).font(.system(size:10,weight:.semibold))
+                .frame(maxWidth:.infinity).frame(height:max(16,(height-17)/2))
+                .background(Paint.raised,in:RoundedRectangle(cornerRadius:3))
+        }.buttonStyle(.plain)
+    }
 }
-private struct SongInstrumentDesk:View {
+struct SongInstrumentDesk:View {
     @ObservedObject var studio:Studio
     let track:SongTrack
     @State private var editPlugin=false
-    @State private var octave=4
+    var initialPage:Int=0
     private var s:SynthSettings{studio.session.pads[track.strip].synth ?? SynthSettings.productionInit}
+    private var sourceOptions:[FXMenuOption] {
+        [FXMenuOption(title:"Light Synth",selected:track.plugin==nil){
+            if track.plugin != nil {Task{await studio.chooseSongInstrument(track.id,nil)}}
+        }]+PluginChoice.list(.instrument).map{p in
+            FXMenuOption(title:p.name,selected:track.plugin?.name==p.name){Task{await studio.chooseSongInstrument(track.id,p)}}
+        }
+    }
     var body:some View {
-        VStack(spacing:4) {
-            HStack(spacing:4) {
-                Menu(track.plugin?.name ?? "Light Synth") {
-                    Button("Light Synth"){if track.plugin != nil {Task{await studio.chooseSongInstrument(track.id,nil)}}}
-                    ForEach(PluginChoice.list(.instrument)){p in Button(p.name){Task{await studio.chooseSongInstrument(track.id,p)}}}
-                }.font(.caption).disabled(studio.playing)
-                Spacer(minLength:0)
+        GeometryReader{geo in
+            let keyHeight:CGFloat=geo.size.height<210 ? 56:geo.size.height<290 ? 64:76
+            VStack(spacing:3) {
                 if track.plugin != nil {
-                    Button("Open instrument"){editPlugin=true}.buttonStyle(FXButtonStyle()).disabled(studio.sound.chain.padInstruments[track.strip]==nil)
+                    HStack(spacing:3) {
+                        SynthCompactChoice(title:"Instrument source",value:track.plugin?.name ?? "Instrument",options:sourceOptions,width:150)
+                            .disabled(studio.playing)
+                        Spacer()
+                        Button("Open instrument"){editPlugin=true}.buttonStyle(FXButtonStyle()).disabled(studio.sound.chain.padInstruments[track.strip]==nil)
+                    }.frame(height:32)
+                    VStack(spacing:6){Image(systemName:"pianokeys").font(.largeTitle);Text(track.plugin?.name ?? "Instrument");Button("Open instrument"){editPlugin=true}}
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
+                } else {
+                    LightSynthDesk(settings:s,update:{studio.setSongSynth(track.id,$0)},instrumentOptions:sourceOptions,
+                                   instrumentSelectionLocked:studio.playing,initialPage:initialPage)
+                        .frame(maxHeight:.infinity)
                 }
-            }.frame(height:24)
-            if track.plugin != nil {
-                VStack(spacing:8){Image(systemName:"pianokeys").font(.largeTitle);Text(track.plugin?.name ?? "Instrument");Button("Open instrument"){editPlugin=true}}.frame(maxWidth:.infinity,maxHeight:.infinity)
-            } else {
-                LightSynthDesk(settings:s,update:{studio.setSongSynth(track.id,$0)})
-            }
-            SynthPerformanceKeyboard(studio:studio,track:track,settings:s)
+                SynthPerformanceKeyboard(studio:studio,track:track,settings:s,height:keyHeight)
+            }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
         }.sheet(isPresented:$editPlugin,onDismiss:{studio.savePluginStates();studio.flush()}) {
             if let unit=studio.sound.chain.padInstruments[track.strip]{PluginEditor(unit:unit)}
         }

@@ -203,17 +203,27 @@ import CoreMIDI
     }
 
     func testLightSynthLandscape() async throws {
-        let host=UIHostingController(rootView:LightSynthDesk(settings:LightSynthPreset.stab.settings,update:{_ in}).preferredColorScheme(.dark))
-        let window=UIWindow(frame:CGRect(x:0,y:0,width:820,height:260))
-        window.rootViewController=host;window.isHidden=false
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root,trackFirst:true);await studio.open()
+        defer{studio.suspend()}
+        let id=try XCTUnwrap(studio.addSongTrack(.instrument))
+        let track=try XCTUnwrap(studio.song.track(id))
+        studio.setSongSynth(id,LightSynthPreset.stab.settings)
+        let window=UIWindow(frame:CGRect(x:0,y:0,width:820,height:225))
+        window.isHidden=false
         defer{window.isHidden=true}
-        for size in [CGSize(width:580,height:220),CGSize(width:820,height:260),CGSize(width:1194,height:600)] {
-            window.frame=CGRect(origin:.zero,size:size);host.view.frame=window.bounds;window.layoutIfNeeded()
-            try await Task.sleep(for:.milliseconds(150))
-            let renderer=UIGraphicsImageRenderer(bounds:host.view.bounds)
-            let attachment=XCTAttachment(image:renderer.image{_ in host.view.drawHierarchy(in:host.view.bounds,afterScreenUpdates:true)})
-            attachment.name="Light Synth hardware-style controls-"+String(Int(size.width))
-            attachment.lifetime = .keepAlways;add(attachment)
+        for size in [CGSize(width:580,height:185),CGSize(width:820,height:225),CGSize(width:1194,height:450)] {
+            window.frame=CGRect(origin:.zero,size:size)
+            for page in 0..<5 {
+                let host=UIHostingController(rootView:SongInstrumentDesk(studio:studio,track:track,initialPage:page).preferredColorScheme(.dark))
+                window.rootViewController=host;host.view.frame=window.bounds;window.layoutIfNeeded()
+                try await Task.sleep(for:.milliseconds(100))
+                let renderer=UIGraphicsImageRenderer(bounds:host.view.bounds)
+                let attachment=XCTAttachment(image:renderer.image{_ in host.view.drawHierarchy(in:host.view.bounds,afterScreenUpdates:true)})
+                attachment.name="Light Synth no-scroll page \(page)-\(Int(size.width))x\(Int(size.height))"
+                attachment.lifetime = .keepAlways;add(attachment)
+            }
         }
     }
 
