@@ -14,6 +14,8 @@ typedef struct {
     double pitch, grain, previousGrain,oscPhase,modPhase,frequency;
     float attackFrames,decayFrames,sustain,releaseCoeff,svfA,svfG,ic1,ic2,oscNorm;
     double oscBPhase,subPhase,oscBRate,driftRate;
+    double oscCPhase,oscCRate,lfoPhase,performanceRate;
+    float modBlend,modWidth,modDamping;
     float filterEnv,filterEnvRelease,ic3,ic4,svfA2;
     uint32_t noiseState;
 } Voice;
@@ -197,6 +199,9 @@ struct CREngine {
     uint16_t rows[CR_PATTERNS][CR_PADS][8];
     int patternBeats[CR_PATTERNS], laneBeats[CR_PATTERNS][CR_PADS];
     Voice voices[VOICES]; unsigned nextVoice;
+    atomic_int synthBend[CR_PADS],synthWheel[CR_PADS];
+    int synthBendSeen[CR_PADS];
+    double synthBendRate[CR_PADS];
     Command queue[QUEUE]; atomic_uint head, tail;
     atomic_int visibleStep, nearest, auditionFrame, visibleSection;
     int song[128],songCount,section;
@@ -313,7 +318,9 @@ CREngine *cr_create(void) {
     atomic_init(&e->head, 0); atomic_init(&e->tail, 0);
     atomic_init(&e->pendingTimeline,NULL);atomic_init(&e->retiredTimeline,NULL);atomic_init(&e->timelineStop,false);
     atomic_init(&e->auditionFrame, -1); atomic_init(&e->visibleStep, -1);atomic_init(&e->visibleTimeline,-1); atomic_init(&e->nearest, 0);atomic_init(&e->visibleSection,-1);
-    for (int i = 0; i < CR_PADS; i++) e->pads[i].clip = -1;
+    for (int i = 0; i < CR_PADS; i++) {
+        e->pads[i].clip=-1;atomic_init(&e->synthBend[i],0);atomic_init(&e->synthWheel[i],0);e->synthBendRate[i]=1;
+    }
     for (int b=0;b<CR_PATTERNS;b++) e->patternBeats[b]=4;
     for(int n=0;n<=64;n++) e->baseMix[n].cutoff=18000;
     atomic_init(&e->monitorPeaks, false);
@@ -622,6 +629,11 @@ bool cr_track_release(CREngine *e,int strip,int token,int note){
     if(strip<0||strip>=CR_PADS||note<0||note>127)return false;
     return send(e,(Command){.kind=TRACK_RELEASE,.track={.strip=strip,.token=token,.note=note,.release=true,.clip=-1}});
 }
+void cr_synth_perform(CREngine *e,int pad,float bend,float wheel) {
+    if(!e||pad<0||pad>=CR_PADS||!isfinite(bend)||!isfinite(wheel))return;
+    atomic_store(&e->synthBend[pad],(int)lrintf(clampf(bend,-12,12)*1000));
+    atomic_store(&e->synthWheel[pad],(int)lrintf(clampf(wheel,0,1)*10000));
+}
 bool cr_keyboard(CREngine *e,int pad,int channel,int note,int velocity) {
     return pad>=0 && pad<CR_PADS && channel>=0 && channel<16 && note>=0 && note<128 && velocity>=0 && velocity<128 &&
         send(e,(Command){.kind=KEYBOARD,.index=pad,.bank=channel,.a=note,.b=velocity});
@@ -718,16 +730,53 @@ static void synth_filter_coeff(Voice *v,CRSynth s,float cutoff) {
     v->svfA=1/(1+v->svfG*(v->svfG+synth_damping(s)));
     v->svfA2=1/(1+v->svfG*(v->svfG+1.41421356f));
 }
+static void synth_modulation(CREngine *e,Voice *v,CRSynth s) {
+    float wheel=v->number>=0?atomic_load(&e->synthWheel[v->number])/10000.f:0;
+    int bend=v->number>=0?atomic_load(&e->synthBend[v->number]):0;
+    if(v->number>=0 && bend!=e->synthBendSeen[v->number]){
+        e->synthBendSeen[v->number]=bend;e->synthBendRate[v->number]=exp2(bend/12000.);
+    }
+    double base=v->number>=0?e->synthBendRate[v->number]:1;
+    float wave=osc_sine(e,v->lfoPhase);
+    if(s.lfoShape==1)wave=(float)(1-4*fabs(v->lfoPhase-.5));
+    if(s.lfoShape==2)wave=v->lfoPhase<.5?1:-1;
+    v->lfoPhase+=32*clampf(s.lfoRate,.1f,20)/CR_RATE;v->lfoPhase-=floor(v->lfoPhase);
+    float value[5]={0};
+    if(s.lfoTarget>=0&&s.lfoTarget<5)value[s.lfoTarget]+=clampf(s.lfoAmount,0,1)*wave;
+    if(s.wheelTarget>=0&&s.wheelTarget<5)
+        value[s.wheelTarget]+=wheel*clampf(s.wheelAmount,0,1)*(s.wheelTarget==0?wave:1);
+    v->performanceRate=base*(value[0]==0?1:exp2(clampf(value[0],-1,1)/6.));
+    v->modBlend=clampf(s.oscMix+.65f*value[3],0,1);
+    v->modWidth=clampf(s.pulseWidth+.35f*value[4],.05f,.95f);
+    s.resonance=clampf(s.resonance+.7f*value[2],0,1);
+    v->modDamping=synth_damping(s);
+    float octave=clampf(s.envAmount,-4,4)*v->filterEnv+2*value[1]+clampf(s.keyTrack,0,1)*(s.note-60)/12.f;
+    synth_filter_coeff(v,s,s.cutoff*(octave==0?1:exp2f(octave)));
+}
 static float synth_sample(CREngine *e,Voice *v) {
-    CRSynth s=v->pad.synth;double f=v->frequency;float x=0;
+    CRSynth s=v->pad.synth;
+    if(s.envAmount!=0) {
+        if(v->releasing)v->filterEnv*=v->filterEnvRelease;
+        else {
+            float a=fmaxf(1,clampf(s.filterAttack,.5f,5000)*CR_RATE/1000);
+            float d=fmaxf(1,clampf(s.filterDecay,1,5000)*CR_RATE/1000);
+            float sustain=clampf(s.filterSustain,0,1);
+            v->filterEnv=v->age<a?fminf(1,(v->age+1)/a):sustain+(1-sustain)*fmaxf(0,1-(v->age-a)/d);
+        }
+    }
+    if((v->age&31)==0)synth_modulation(e,v,s);
+    double f=v->frequency*v->performanceRate;float x=0;
     if(s.mode==0 && s.waveA>0) {
         double rate=f/CR_RATE*v->driftRate;
         double rateB=f/CR_RATE*v->oscBRate;
-        float a=rate<.45?analogue_wave(e,s.waveA,v->oscPhase,rate,s.pulseWidth):0;
+        float a=rate<.45?analogue_wave(e,s.waveA,v->oscPhase,rate,v->modWidth):0;
         float b=0;
-        if(s.oscMix>0 && rateB<.45)b=analogue_wave(e,s.waveB,v->oscBPhase,rateB,s.pulseWidth);
-        float mix=clampf(s.oscMix,0,1);
-        x=.72f*((1-mix)*a+mix*b);
+        if(v->modBlend>0 && rateB<.45)b=analogue_wave(e,s.waveB,v->oscBPhase,rateB,v->modWidth);
+        float mix=v->modBlend,mixC=clampf(s.oscMixC,0,1);
+        double rateC=f/CR_RATE*v->oscCRate;
+        float third=mixC>0 && rateC<.45?analogue_wave(e,s.waveC,v->oscCPhase,rateC,v->modWidth):0;
+        x=.72f*((1-mixC)*((1-mix)*a+mix*b)+mixC*third);
+        v->oscCPhase+=rateC;v->oscCPhase-=floor(v->oscCPhase);
         v->oscBPhase+=rateB;v->oscBPhase-=floor(v->oscBPhase);
         if(s.subLevel>0) {
             x+=.45f*clampf(s.subLevel,0,1)*osc_sine(e,v->subPhase);
@@ -758,21 +807,6 @@ static float synth_sample(CREngine *e,Voice *v) {
         x*=v->oscNorm;
     }
     v->oscPhase+=f/CR_RATE*(s.mode==0 && s.waveA>0?v->driftRate:1);v->oscPhase-=floor(v->oscPhase);
-    // A separate filter envelope is evaluated at control rate to bound CPU
-    // cost with multiple voices; all filter modes are stable state-variable designs.
-    if(s.envAmount!=0) {
-        if(v->releasing)v->filterEnv*=v->filterEnvRelease;
-        else {
-            float a=fmaxf(1,clampf(s.filterAttack,.5f,5000)*CR_RATE/1000);
-            float d=fmaxf(1,clampf(s.filterDecay,1,5000)*CR_RATE/1000);
-            float sustain=clampf(s.filterSustain,0,1);
-            v->filterEnv=v->age<a?fminf(1,(v->age+1)/a):sustain+(1-sustain)*fmaxf(0,1-(v->age-a)/d);
-        }
-        if((v->age&31)==0) {
-            float cutoff=clampf(s.cutoff*exp2f(clampf(s.envAmount,-4,4)*v->filterEnv),20,18000);
-            synth_filter_coeff(v,s,cutoff);
-        }
-    }
     float drive=clampf(s.characterDrive,0,1);
     if(drive>0) {
         float amount=1+drive*3;
@@ -792,7 +826,7 @@ static float synth_sample(CREngine *e,Voice *v) {
         filtered=l;
     } else if(s.filterMode==1)filtered=v1;
     else if(s.filterMode==2) {
-        filtered=x-synth_damping(s)*v1-v2;
+        filtered=x-v->modDamping*v1-v2;
     }
     if(s.character==2)filtered=synth_soft(filtered*(1+.6f*drive));
     if(v->releasing)v->envelope*=v->releaseCoeff;
@@ -849,6 +883,9 @@ static Voice *trigger(CREngine *e,int number,CRPad p,float velocity) {
         double offset=((double)((v->noiseState>>8)&65535)/32767.5-1)*clampf(p.synth.drift,0,1)*8;
         v->driftRate=exp2(offset/1200);
         v->oscBRate=exp2((clampf(p.synth.detuneCents,-50,50)-offset*.7)/1200+clampf(p.synth.oscOctave,-2,2));
+        v->oscCRate=exp2(clampf(p.synth.oscTuneC,-24,24)/12.);
+        v->performanceRate=1;v->modBlend=clampf(p.synth.oscMix,0,1);
+        v->modWidth=clampf(p.synth.pulseWidth,.05f,.95f);v->modDamping=synth_damping(p.synth);
         v->filterEnvRelease=expf(-6.907755f/(clampf(p.synth.filterRelease,1,5000)*CR_RATE/1000));
         float norm=0;for(int i=0;i<8;i++)norm+=fabsf(clampf(p.synth.harmonics[i],-1,1));
         v->oscNorm=p.synth.mode==1?1/fmaxf(1,norm):.55f;
@@ -1109,6 +1146,11 @@ static void consume(CREngine *e) {
                         old->characterDrive=next.characterDrive;old->filterMode=next.filterMode;
                         old->oscMix=next.oscMix;old->pulseWidth=next.pulseWidth;old->subLevel=next.subLevel;old->noiseLevel=next.noiseLevel;
                         old->envAmount=next.envAmount;
+                        old->oscMixC=next.oscMixC;old->keyTrack=next.keyTrack;
+                        old->lfoRate=next.lfoRate;old->lfoAmount=next.lfoAmount;old->lfoTarget=next.lfoTarget;old->lfoShape=next.lfoShape;
+                        old->wheelTarget=next.wheelTarget;old->wheelAmount=next.wheelAmount;
+                        old->waveC=next.waveC;old->oscTuneC=next.oscTuneC;
+                        v->oscCRate=exp2(clampf(next.oscTuneC,-24,24)/12.);
                         synth_filter_coeff(v,*old,old->cutoff*exp2f(clampf(old->envAmount,-4,4)*v->filterEnv));
                     }
                 }

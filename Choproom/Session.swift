@@ -58,6 +58,14 @@ enum SynthFilterMode:Int,Codable,CaseIterable {
     case lowPass,bandPass,highPass
     var title:String {["LP","BP","HP"][rawValue]}
 }
+enum SynthModTarget:Int,Codable,CaseIterable {
+    case vibrato,cutoff,resonance,blend,pulseWidth
+    var title:String {["Vibrato","Cutoff","Resonance","Osc blend","Pulse width"][rawValue]}
+}
+enum SynthLFOShape:Int,Codable,CaseIterable {
+    case sine,triangle,square
+    var title:String {["Sine","Triangle","Square"][rawValue]}
+}
 struct SynthSettings:Codable,Equatable {
     var mode=SynthMode.analogue
     var morph=0.25,ratio=2.0,index=1.8
@@ -73,6 +81,20 @@ struct SynthSettings:Codable,Equatable {
     var filterMode:SynthFilterMode?,filterEnvAmount:Double?
     var filterAttack:Double?,filterDecay:Double?,filterSustain:Double?,filterRelease:Double?
     var voices:Int?
+    var waveC:SynthWave?,oscillatorMixC:Double?,oscillatorTuneC:Double?
+    var filterTracking:Double?,modRate:Double?,modAmount:Double?,modTarget:SynthModTarget?,modShape:SynthLFOShape?
+    var wheelTarget:SynthModTarget?,wheelAmount:Double?,bendSemitones:Int?
+    var thirdWave:SynthWave {get{waveC ?? .triangle}set{waveC=newValue}}
+    var mixC:Double {get{oscillatorMixC ?? 0}set{oscillatorMixC=newValue}}
+    var tuneC:Double {get{oscillatorTuneC ?? -12}set{oscillatorTuneC=newValue}}
+    var tracking:Double {get{filterTracking ?? 0}set{filterTracking=newValue}}
+    var lfoRate:Double {get{modRate ?? 5}set{modRate=newValue}}
+    var lfoAmount:Double {get{modAmount ?? 0}set{modAmount=newValue}}
+    var lfoTarget:SynthModTarget {get{modTarget ?? .vibrato}set{modTarget=newValue}}
+    var lfoShape:SynthLFOShape {get{modShape ?? .sine}set{modShape=newValue}}
+    var rockerTarget:SynthModTarget {get{wheelTarget ?? .vibrato}set{wheelTarget=newValue}}
+    var rockerAmount:Double {get{wheelAmount ?? 0.5}set{wheelAmount=newValue}}
+    var bendRange:Int {get{bendSemitones ?? 2}set{bendSemitones=newValue}}
     var wave:SynthWave {get{waveA ?? .legacy}set{waveA=newValue}}
     var secondWave:SynthWave {get{waveB ?? .saw}set{waveB=newValue}}
     var mixB:Double {get{oscillatorMix ?? 0}set{oscillatorMix=newValue}}
@@ -103,7 +125,9 @@ struct SynthSettings:Codable,Equatable {
         let oscillatorOK=(0...1).contains(mixB) && (-50...50).contains(detune) && (-2...2).contains(oscillatorOctave ?? 0)
         let shapeOK=(0.05...0.95).contains(width) && (0...1).contains(sub) && (0...1).contains(noise) && (0...1).contains(instability)
         let envOK=(-4...4).contains(envelopeAmount) && (0.5...5000).contains(envAttack) && (1...5000).contains(envDecay) && (0...1).contains(envSustain) && (1...5000).contains(envRelease)
-        return engineOK && ampOK && filterOK && oscillatorOK && shapeOK && envOK &&
+        let extraOK=(0...1).contains(mixC) && (-24...24).contains(tuneC) && (0...1).contains(tracking)
+        let modOK=(0.1...20).contains(lfoRate) && (0...1).contains(lfoAmount) && (0...1).contains(rockerAmount) && [2,5,7,12].contains(bendRange)
+        return engineOK && ampOK && filterOK && oscillatorOK && shapeOK && envOK && extraOK && modOK &&
             harmonics.count==8 && harmonics.allSatisfy{(-1...1).contains($0)} && [0,1,4,8,16].contains(voices ?? 0)
     }
     func native(note:Int)->CRSynth {
@@ -118,6 +142,10 @@ struct SynthSettings:Codable,Equatable {
         s.filterMode=Int32(filter.rawValue);s.envAmount=Float(envelopeAmount)
         s.filterAttack=Float(envAttack);s.filterDecay=Float(envDecay);s.filterSustain=Float(envSustain);s.filterRelease=Float(envRelease)
         s.voiceLimit=Int32(voiceCount)
+        s.waveC=Int32(thirdWave.rawValue);s.oscMixC=Float(mixC);s.oscTuneC=Float(tuneC)
+        s.keyTrack=Float(tracking);s.lfoRate=Float(lfoRate);s.lfoAmount=Float(lfoAmount)
+        s.lfoTarget=Int32(lfoTarget.rawValue);s.lfoShape=Int32(lfoShape.rawValue)
+        s.wheelTarget=Int32(rockerTarget.rawValue);s.wheelAmount=Float(rockerAmount)
         withUnsafeMutableBytes(of:&s.harmonics){bytes in
             let v=bytes.bindMemory(to:Float.self)
             for i in 0..<min(8,harmonics.count){v[i]=Float(harmonics[i])}

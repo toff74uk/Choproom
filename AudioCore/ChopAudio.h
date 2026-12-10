@@ -19,6 +19,8 @@ typedef struct {
     int32_t waveA,waveB,oscOctave,character,filterMode,voiceLimit;
     float oscMix,detuneCents,pulseWidth,subLevel,noiseLevel,characterDrive,drift;
     float envAmount,filterAttack,filterDecay,filterSustain,filterRelease;
+    int32_t waveC,lfoTarget,lfoShape,wheelTarget;
+    float oscMixC,oscTuneC,keyTrack,lfoRate,lfoAmount,wheelAmount;
 } CRSynth;
 typedef struct {
     int32_t clip, start, end, semitones, choke, midiNotePlusOne;
@@ -182,6 +184,8 @@ bool cr_arrange(CREngine *e,const int32_t *scenes,int count);
 int cr_song_position(const CREngine *e);
 bool cr_scene_automation(CREngine *e,int scene,int target,int param,const float *points);
 bool cr_keyboard(CREngine *e, int pad, int channel, int note, int velocity);
+// Transient performance controls are independent of the saved patch.
+void cr_synth_perform(CREngine *e,int pad,float bendSemitones,float wheel);
 bool cr_hit(CREngine *e, int pad, float velocity);
 bool cr_release(CREngine *e, int pad);
 bool cr_audition(CREngine *e, CRPad region);
