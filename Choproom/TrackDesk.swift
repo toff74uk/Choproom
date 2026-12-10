@@ -5,9 +5,10 @@ struct TrackProjectEntry:Codable,Identifiable {
     let id:String
     var name:String
 }
-private enum SongPage:String,CaseIterable {case arrange="Arrange",clips="Clips",edit="Edit",mix="Mix",master="Master"}
+private enum SongPage:String,CaseIterable {case arrange="Arrange",clips="Jam",edit="Edit",mix="Mix",master="Master"}
 private enum SongEdit:String,CaseIterable {case notes="Clip",source="Source",effects="Effects"}
 private struct BusChoice:Identifiable{let id:UUID}
+private struct RackPadChoice:Identifiable{let id:Int}
 
 struct TrackDesk:View {
     @ObservedObject var studio:Studio
@@ -18,6 +19,11 @@ struct TrackDesk:View {
     var newProject:(String)->Void={_ in}
     @State private var page=SongPage.arrange
     @State private var editor=SongEdit.source
+    @State private var editOrigin=SongPage.arrange
+    @State private var rackPad=0
+    @State private var rackMixer=false
+    @State private var rackFX:RackPadChoice?
+    @State private var importPad=0
     @State private var selectedTrack:UUID?
     @State private var selectedClip:UUID?
     @State private var cursor=0
@@ -84,7 +90,10 @@ struct TrackDesk:View {
                 try? await Task.sleep(for:.milliseconds(33))
             }
         }
-        .onChange(of:page){_,p in cr_monitor_peaks(studio.sound.core,p == .mix || p == .master)}
+        .onChange(of:page){old,p in
+            if p == .edit && old != .edit {editOrigin=old}
+            cr_monitor_peaks(studio.sound.core,p == .mix || p == .master || p == .edit)
+        }
         .onDisappear{cr_monitor_peaks(studio.sound.core,false)}
         .onChange(of:studio.exportURL) { _, url in
             if url != nil { share = true }
@@ -102,6 +111,13 @@ struct TrackDesk:View {
         .sheet(item:$busFX){choice in
             busEffectsSheet(choice)
         }
+        .sheet(item:$rackFX){choice in
+            NavigationStack {
+                ScrollView {EffectsView(studio:studio,pad:choice.id).padding(6)}
+                    .navigationTitle(studio.padTitle(choice.id)).navigationBarTitleDisplayMode(.inline)
+                    .toolbar{Button("Done"){rackFX=nil}}
+            }
+        }
     }
     private func busEffectsSheet(_ choice: BusChoice) -> some View {
         let name = studio.session.groups?.first(where: { $0.id == choice.id })?.name ?? "Bus effects"
@@ -117,8 +133,9 @@ struct TrackDesk:View {
         switch result {
         case .success(let url):
             guard let id = importTrack else { return }
+            let key=importPad
             Task {
-                await studio.importSongSample(url,to:id)
+                await studio.importSongSample(url,to:id,padKey:key)
                 select(id)
                 if let last = song.clips(for:id).last { selectedClip = last.id }
             }
@@ -165,7 +182,7 @@ struct TrackDesk:View {
         }
     }
     private func select(_ id:UUID,clip:UUID?=nil){
-        if selectedTrack != id{selectedClip=nil}
+        if selectedTrack != id{selectedClip=nil;rackPad=0;rackMixer=false}
         selectedTrack=id;studio.selectSongTrack(id)
         if let clip{selectedClip=clip;if let at=song.clip(clip)?.position{cursor=at}}
     }
@@ -196,9 +213,16 @@ struct TrackDesk:View {
                 studio.stopTrackSong()
             }label:{Image(systemName:"stop.fill")}.buttonStyle(ConsoleKey()).accessibilityLabel("Stop song")
             Button{
-                if !studio.playing{if page == .clips && !launchIDs.isEmpty{studio.playTrackSong(launch:launchIDs)}else{studio.playTrackSong()}}
+                if !studio.playing {
+                    if page == .clips {if !launchIDs.isEmpty {studio.playTrackSong(launch:launchIDs)}}
+                    else if page == .edit,let c=clip {studio.playTrackSong(launch:[c.id])}
+                    else {studio.playTrackSong()}
+                }
             }label:{Image(systemName:"play.fill").foregroundStyle(studio.playing ? Color.white:Color.secondary)}
-                .buttonStyle(ConsoleKey()).accessibilityLabel("Play song")
+                .buttonStyle(ConsoleKey()).accessibilityLabel(page == .clips ? "Launch selected loops" : page == .edit && clip != nil ? "Preview clip" : "Play arrangement")
+                .disabled(page == .clips && launchIDs.isEmpty)
+            Text(page == .clips ? "JAM" : page == .edit && clip != nil ? "CLIP" : "SONG")
+                .font(.system(size:9,weight:.semibold)).foregroundStyle(.secondary)
             Text(String(format:"%03d.%d.%d",Int(studio.trackPlayhead)/16+1,Int(studio.trackPlayhead)/4%4+1,Int(studio.trackPlayhead)%4+1))
                 .font(.system(size:12,weight:.medium,design:.monospaced)).frame(minWidth:72)
             Menu{
@@ -221,7 +245,7 @@ struct TrackDesk:View {
     private var arrangement:some View {
         VStack(spacing:4){
             HStack{
-                DeskCaption("Arrangement")
+                DeskCaption("Arrange · song timeline")
                 Text("\(song.tracks.count) tracks · \((song.endTick+15)/16) bars").font(.caption2).foregroundStyle(.secondary)
                 Spacer()
                 Button{barWidth=max(40,barWidth/1.5)}label:{Image(systemName:"minus.magnifyingglass")}
@@ -298,8 +322,13 @@ struct TrackDesk:View {
                 HStack(spacing:4){Image(systemName:tr.kind.icon).font(.caption2);Text(tr.name).font(.caption.bold()).lineLimit(1);Spacer(minLength:0)}
             }.buttonStyle(.plain)
             HStack(spacing:5){
-                Button("M"){studio.mixPad(tr.strip,\.mute,!p.mute)}.foregroundStyle(p.mute ? Color.white:Color.secondary)
-                Button("S"){studio.mixPad(tr.strip,\.solo,p.solo != true)}.foregroundStyle(p.solo == true ? Color.white:Color.secondary)
+                if let bus=tr.rackBus,let group=studio.session.groups?.first(where:{$0.id==bus}) {
+                    Button("M"){var g=group;g.mute.toggle();studio.setGroup(g)}.foregroundStyle(group.mute ? Color.white:Color.secondary)
+                    Button("S"){var g=group;g.solo.toggle();studio.setGroup(g)}.foregroundStyle(group.solo ? Color.white:Color.secondary)
+                } else {
+                    Button("M"){studio.mixPad(tr.strip,\.mute,!p.mute)}.foregroundStyle(p.mute ? Color.white:Color.secondary)
+                    Button("S"){studio.mixPad(tr.strip,\.solo,p.solo != true)}.foregroundStyle(p.solo == true ? Color.white:Color.secondary)
+                }
                 Spacer(minLength:0)
                 Button("FX"){select(tr.id);editor = .effects;page = .edit}
             }.font(.system(size:10,weight:.semibold)).buttonStyle(.plain)
@@ -336,60 +365,109 @@ struct TrackDesk:View {
         }.frame(height:34)
     }
     private var clipsPage:some View {
-        VStack(spacing:5){
-            HStack{
-                DeskCaption("Clip launcher")
-                Text("Choose one loop per track").font(.caption2).foregroundStyle(.secondary)
-                Spacer()
-                Button(studio.playing ? "Stop":"Launch",systemImage:studio.playing ? "stop.fill":"play.fill"){
-                    if studio.playing{studio.stopTrackSong()}else{studio.playTrackSong(launch:launchIDs)}
-                }.disabled(!studio.playing && launchIDs.isEmpty)
-                Button("To arrangement",systemImage:"arrow.right"){
-                    if let c=clip{
-                        if c.position==nil{studio.placeSongClip(c.id)}else{selectedClip=studio.duplicateSongClip(c.id)}
-                        page = .arrange
+        VStack(spacing:4) {
+            HStack(spacing:5) {
+                DeskCaption("Jam · loop playground")
+                Text("Select loops or a scene").font(.system(size:10)).foregroundStyle(.secondary)
+                Spacer(minLength:0)
+                Button(studio.playing ? "Stop":"Launch",systemImage:studio.playing ? "stop.fill":"play.fill") {
+                    if studio.playing {studio.stopTrackSong()} else {studio.playTrackSong(launch:launchIDs)}
+                }.buttonStyle(FXButtonStyle()).disabled(!studio.playing && launchIDs.isEmpty)
+                Button(clip?.position == nil ? "Place in Arrange":"Show in Arrange",systemImage:"arrow.right") {
+                    if let c=clip {
+                        if c.position==nil {studio.placeSongClip(c.id)}
+                        if let placed=song.clip(c.id),let at=placed.position {select(placed.track,clip:placed.id);cursor=at;page = .arrange}
                     }
-                }.disabled(clip==nil || studio.playing)
-            }.font(.caption).buttonStyle(.bordered)
-            if song.tracks.isEmpty{empty}
-            else{
-                ScrollView([.horizontal,.vertical]){
-                    VStack(alignment:.leading,spacing:4){
-                        ForEach(song.tracks){tr in
-                            HStack(spacing:5){
-                                trackHeader(tr).frame(width:118,height:54)
-                                ForEach(song.clips(for:tr.id)){c in
-                                    let launched=launcher[tr.id]==c.id
-                                    Button{
-                                        guard !studio.playing else{return}
-                                        select(tr.id,clip:c.id)
-                                        launcher[tr.id]=launched ? nil:c.id
-                                    }label:{
-                                        VStack(alignment:.leading,spacing:2){
-                                            HStack{Image(systemName:launched ? "checkmark":"play.fill").font(.caption2);Text(c.name).lineLimit(1);Spacer(minLength:0)}
-                                            ClipThumbnail(clip:c,track:tr,project:studio.session)
-                                        }.font(.caption2).padding(5).frame(width:116,height:54)
-                                            .background(Paint.clip(tr.strip).opacity(0.25))
-                                            .overlay(Rectangle().strokeBorder(launched ? .white:Paint.clip(tr.strip),lineWidth:launched ? 2:0.7))
-                                    }.buttonStyle(.plain).contextMenu{Button("Edit clip"){open(c)};Button("Duplicate"){selectedClip=studio.duplicateSongClip(c.id)}}
+                }.buttonStyle(FXButtonStyle()).disabled(clip==nil || studio.playing)
+            }
+            if song.tracks.isEmpty {empty}
+            else {
+                let rows=(song.tracks.map{song.clips(for:$0.id).count}.max() ?? 0)+1
+                ScrollView([.horizontal,.vertical]) {
+                    VStack(alignment:.leading,spacing:3) {
+                        HStack(spacing:4) {
+                            Text("SCENE").font(.caption2.bold()).frame(width:60)
+                            ForEach(song.tracks) {tr in
+                                Button{select(tr.id)}label:{
+                                    Label(tr.name,systemImage:tr.kind.icon).font(.system(size:11,weight:.semibold))
+                                        .lineLimit(1).frame(width:122,height:26).background(Paint.raised)
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                        ForEach(0..<rows,id:\.self) {row in
+                            HStack(spacing:4) {
+                                Button {
+                                    guard !studio.playing else{return}
+                                    launcher=[:]
+                                    for tr in song.tracks {
+                                        let list=song.clips(for:tr.id)
+                                        if list.indices.contains(row) {launcher[tr.id]=list[row].id}
+                                    }
+                                    if !launchIDs.isEmpty {studio.playTrackSong(launch:launchIDs)}
+                                } label: {
+                                    Label(String(row+1),systemImage:"play.fill").font(.caption2.bold())
+                                        .frame(width:60,height:49).background(Paint.raised)
+                                }.buttonStyle(.plain).disabled(studio.playing || row == rows-1)
+                                ForEach(song.tracks) {tr in
+                                    let list=song.clips(for:tr.id)
+                                    if list.indices.contains(row) {jamTile(list[row],tr)}
+                                    else if row==list.count {
+                                        Button{select(tr.id);makeClip(tr.id,library:true)}label:{
+                                            Image(systemName:"plus").frame(width:122,height:49).background(Paint.panel)
+                                        }.buttonStyle(.plain).disabled(studio.playing)
+                                    } else {
+                                        Rectangle().fill(Paint.panel.opacity(0.5)).frame(width:122,height:49)
+                                    }
                                 }
-                                Button{select(tr.id);makeClip(tr.id,library:true)}label:{Image(systemName:"plus").frame(width:54,height:54).background(Paint.panel)}.buttonStyle(.plain).disabled(studio.playing)
                             }
                         }
                     }
                 }
-                HStack{
-                    Button("Edit selected clip",systemImage:"pencil"){if let c=clip{open(c)}}.disabled(clip==nil)
-                    Spacer()
-                    Text("Stop to change the launch selection").font(.caption2).foregroundStyle(.secondary)
-                }.font(.caption).buttonStyle(.bordered)
+                HStack(spacing:5) {
+                    Button("Edit selected",systemImage:"pencil"){if let c=clip{open(c)}}.buttonStyle(FXButtonStyle()).disabled(clip==nil)
+                    if let c=clip,c.position != nil {
+                        Text("Already in Arrange · bar "+String((c.position ?? 0)/16+1)).font(.caption2).foregroundStyle(.secondary)
+                    } else {Text("Shared clip library · no duplicate needed").font(.caption2).foregroundStyle(.secondary)}
+                    Spacer(minLength:0)
+                    Text(studio.playing ? "Stop to switch loops":"Jam playback loops").font(.caption2).foregroundStyle(.secondary)
+                }
             }
         }
+    }
+    private func jamTile(_ c:SongClip,_ tr:SongTrack)->some View {
+        let active=launcher[tr.id]==c.id
+        return Button {
+            guard !studio.playing else{return}
+            select(tr.id,clip:c.id);launcher[tr.id]=active ? nil:c.id
+        } label: {
+            VStack(alignment:.leading,spacing:2) {
+                HStack(spacing:3) {
+                    Image(systemName:active ? "checkmark.circle.fill":"play.fill")
+                    Text(c.name).lineLimit(1);Spacer(minLength:0)
+                    if c.position != nil {Image(systemName:"link").accessibilityLabel("In arrangement")}
+                }.font(.system(size:10,weight:.medium))
+                ClipThumbnail(clip:c,track:tr,project:studio.session)
+            }.padding(4).frame(width:122,height:49)
+                .background(Paint.clip(tr.strip).opacity(active ? 0.5:0.20))
+                .overlay(Rectangle().strokeBorder(active ? Color.white:Paint.clip(tr.strip),lineWidth:active ? 2:0.7))
+        }.buttonStyle(.plain)
+            .accessibilityLabel(c.name+(c.position != nil ? ", in arrangement":", unplaced loop"))
+            .contextMenu {
+                Button("Edit clip"){open(c)}
+                if c.position != nil {
+                    Button("Show in Arrange"){select(tr.id,clip:c.id);page = .arrange}
+                } else {
+                    Button("Place in Arrange"){studio.placeSongClip(c.id);select(tr.id,clip:c.id);page = .arrange}
+                }
+                Button("Duplicate clip"){selectedClip=studio.duplicateSongClip(c.id)}.disabled(studio.playing)
+            }
     }
     private var editPage:some View {
         VStack(spacing:4){
             if let tr=track {
                 HStack(spacing:5){
+                    Button {page=editOrigin} label:{Label("Back to "+editOrigin.rawValue,systemImage:"chevron.left")}
+                        .buttonStyle(FXButtonStyle())
                     Image(systemName:tr.kind.icon);Text(tr.name).font(.caption.bold()).lineLimit(1)
                     Spacer(minLength:4)
                     Menu{
@@ -402,27 +480,106 @@ struct TrackDesk:View {
                 }.font(.caption).frame(height:33)
                 switch editor{
                 case .effects:
-                    ScrollView{EffectsView(studio:studio,pad:tr.strip).padding(4)}.id(tr.id)
+                    if tr.kind == .drumRack,let bus=tr.rackBus {
+                        ScrollView{EffectsView(studio:studio,busID:bus).padding(4)}.id(tr.id)
+                    } else {ScrollView{EffectsView(studio:studio,pad:tr.strip).padding(4)}.id(tr.id)}
                 case .source:
-                    if tr.kind == .instrument{SongInstrumentDesk(studio:studio,track:tr).id(tr.id)}
+                    if tr.kind == .drumRack {rackDesk(tr).id(tr.id)}
+                    else if tr.kind == .instrument{SongInstrumentDesk(studio:studio,track:tr).id(tr.id)}
                     else{
                         SongSampleDesk(studio:studio,track:tr,clip:clip,importFile:{
-                            importTrack=tr.id;importer=true
-                        },library:{importTrack=tr.id;library=true}).id(tr.id)
+                            importTrack=tr.id;importPad=0;importer=true
+                        },library:{importTrack=tr.id;importPad=0;library=true}).id(tr.id)
                     }
                 case .notes:
                     if tr.kind == .audio {
-                        SongSampleDesk(studio:studio,track:tr,clip:clip,importFile:{importTrack=tr.id;importer=true},library:{importTrack=tr.id;library=true}).id(tr.id)
+                        SongSampleDesk(studio:studio,track:tr,clip:clip,importFile:{importTrack=tr.id;importPad=0;importer=true},library:{importTrack=tr.id;importPad=0;library=true}).id(tr.id)
                     }else if let c=clip,c.track==tr.id{
                         SongNoteDesk(studio:studio,track:tr,clip:c).id(c.id)
                     }else{
                         VStack{Text("Create or choose a clip on this track").font(.caption)
-                            Button("New clip",systemImage:"plus"){makeClip(tr.id,library:true)}.buttonStyle(.bordered)
+                            Button(editOrigin == .clips ? "New jam loop":"New arranged clip",systemImage:"plus"){makeClip(tr.id,library:editOrigin == .clips)}.buttonStyle(.bordered)
                             ForEach(song.clips(for:tr.id)){c in Button(c.name){selectedClip=c.id}}
                         }.frame(maxWidth:.infinity,maxHeight:.infinity)
                     }
                 }
             }else{empty}
+        }
+    }
+    private func rackDesk(_ tr:SongTrack)->some View {
+        VStack(spacing:4) {
+            HStack(spacing:4) {
+                Button("Pads"){rackMixer=false}.buttonStyle(FXButtonStyle(active: !rackMixer))
+                Button("Rack Mix"){rackMixer=true}.buttonStyle(FXButtonStyle(active:rackMixer))
+                Button("Rack FX"){if let id=tr.rackBus{busFX=BusChoice(id:id)}}.buttonStyle(FXButtonStyle())
+                Button("Sequence") {
+                    if let c=song.clips(for:tr.id).first {select(tr.id,clip:c.id);editor = .notes}
+                    else {makeClip(tr.id,library:editOrigin == .clips)}
+                }.buttonStyle(FXButtonStyle())
+                Spacer(minLength:0)
+                Text("16 pads · one mixer channel").font(.caption2).foregroundStyle(.secondary)
+            }
+            if rackMixer {
+                GeometryReader{geo in
+                    ScrollView(.horizontal) {
+                        HStack(spacing:4) {
+                            ForEach(Array(tr.renderStrips.enumerated()),id:\.offset){item in
+                                DrumPadChannel(studio:studio,slot:item.element,key:item.offset,openFX:{rackFX=RackPadChoice(id:item.element)})
+                            }
+                        }.frame(height:geo.size.height)
+                    }
+                }
+            } else if let slot=tr.renderStrip(rackPad) {
+                HStack(spacing:6) {
+                    GeometryReader{geo in
+                        VStack(spacing:3) {
+                            ForEach([3,2,1,0],id:\.self){row in
+                                HStack(spacing:3) {
+                                    ForEach(0..<4,id:\.self){col in
+                                        let k=row*4+col
+                                        if let n=tr.renderStrip(k) {
+                                            Button {
+                                                rackPad=k;_ = studio.auditionSongNote(track:tr.id,key:k)
+                                            } label: {
+                                                VStack(alignment:.leading,spacing:3){
+                                                    Text(String(format:"%02d",k+1)).font(.system(size:9,design:.monospaced)).foregroundStyle(.secondary)
+                                                    Text(studio.padTitle(n)).font(.system(size:12,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                                                    Spacer(minLength:0)
+                                                }.padding(5).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+                                                    .background(rackPad==k ? Paint.clip(n).opacity(0.5):Paint.raised)
+                                                    .overlay{Rectangle().strokeBorder(rackPad==k ? .white:Paint.line)}
+                                            }.buttonStyle(.plain).accessibilityLabel("Pad "+String(k+1)+", "+studio.padTitle(n))
+                                        }
+                                    }
+                                }.frame(height:max(22,(geo.size.height-9)/4))
+                            }
+                        }
+                    }.frame(maxWidth:.infinity)
+                    ScrollView {
+                        let p=studio.session.pads[slot]
+                        VStack(alignment:.leading,spacing:4) {
+                            Text("PAD "+String(rackPad+1)+" · "+studio.padTitle(slot)).font(.caption.bold()).lineLimit(1)
+                            HStack(spacing:4) {
+                                Button("Import"){importTrack=tr.id;importPad=rackPad;importer=true}
+                                Button("Library"){importTrack=tr.id;importPad=rackPad;library=true}
+                                Button("Pad FX"){rackFX=RackPadChoice(id:slot)}
+                            }.buttonStyle(FXButtonStyle()).disabled(studio.playing)
+                            LazyVGrid(columns:[GridItem(.adaptive(minimum:70),spacing:3)],spacing:3) {
+                                ParameterKnob(label:"Level",readout:mixerDB(p.level),value:Binding(get:{studio.session.pads[slot].level},set:{studio.mixPad(slot,\.level,$0)}),range:0...1)
+                                ParameterKnob(label:"Pan",readout:AutoControl.pan.display(p.pan),value:Binding(get:{studio.session.pads[slot].pan},set:{studio.mixPad(slot,\.pan,$0)}),range:-1...1)
+                                ParameterKnob(label:"Pitch",readout:String(format:"%+d st",p.semitones),value:Binding(get:{Double(studio.session.pads[slot].semitones)},set:{studio.mixPad(slot,\.semitones,Int($0.rounded()))}),range:-24...24)
+                                ParameterKnob(label:"Choke",readout:p.choke==0 ? "Off":String(p.choke),value:Binding(get:{Double(studio.session.pads[slot].choke)},set:{studio.mixPad(slot,\.choke,Int($0.rounded()))}),range:0...8)
+                                ParameterKnob(label:"Rack swing",readout:String(format:"%.0f%%",tr.rackSwing ?? 50),value:Binding(get:{studio.song.track(tr.id)?.rackSwing ?? 50},set:{v in studio.changeSong{draft in if let i=draft.tracks.firstIndex(where:{$0.id==tr.id}){draft.tracks[i].rackSwing=v}}}),range:50...75)
+                                ParameterKnob(label:"Pad swing",readout:String(format:"%.0f%%",tr.padSwing?[rackPad] ?? tr.rackSwing ?? 50),value:Binding(get:{let current=studio.song.track(tr.id);return current?.padSwing?[rackPad] ?? current?.rackSwing ?? 50},set:{v in studio.changeSong{draft in if let i=draft.tracks.firstIndex(where:{$0.id==tr.id}){var values=draft.tracks[i].padSwing ?? [:];values[rackPad]=v;draft.tracks[i].padSwing=values}}}),range:50...75)
+                            }
+                            HStack(spacing:4) {
+                                Button(p.reverse ? "Reverse ON":"Reverse OFF"){studio.mixPad(slot,\.reverse,!p.reverse)}
+                                Button("Use rack swing"){studio.changeSong{draft in if let i=draft.tracks.firstIndex(where:{$0.id==tr.id}){draft.tracks[i].padSwing?.removeValue(forKey:rackPad)}}}
+                            }.buttonStyle(FXButtonStyle()).disabled(studio.playing)
+                        }.padding(4)
+                    }.frame(maxWidth:340).background(Paint.panel)
+                }
+            }
         }
     }
     private var mixer:some View {
@@ -439,9 +596,15 @@ struct TrackDesk:View {
                     ScrollView(.horizontal) {
                         HStack(alignment: .top, spacing: 4) {
                             ForEach(song.tracks) { tr in
-                                SongChannel(studio:studio,track:tr,openFX:{select(tr.id);editor = .effects;page = .edit})
+                                if tr.kind == .drumRack,let id=tr.rackBus,let g=studio.session.groups?.first(where:{$0.id==id}) {
+                                    SongRackChannel(studio:studio,track:tr,group:g,openRack:{
+                                        select(tr.id);rackMixer=true;editor = .source;page = .edit
+                                    },openFX:{busFX=BusChoice(id:id)})
+                                } else {
+                                    SongChannel(studio:studio,track:tr,openFX:{select(tr.id);editor = .effects;page = .edit})
+                                }
                             }
-                            ForEach(studio.session.groups ?? []) { g in
+                            ForEach((studio.session.groups ?? []).filter{g in !song.tracks.contains{$0.rackBus==g.id}}) { g in
                                 SongBusChannel(studio:studio,group:g,openFX:{busFX=BusChoice(id:g.id)})
                             }
                         }.frame(height: max(80, geo.size.height - 35))
@@ -481,7 +644,7 @@ struct TrackDesk:View {
                 if studio.session.samples.isEmpty{Text("Import a sample from Files first.").foregroundStyle(.secondary)}
                 ForEach(studio.session.samples){s in
                     Button{
-                        if let id=importTrack{studio.assignSongSample(s.id,to:id);if song.track(id)?.kind == .audio{selectedClip=studio.createSongClip(track:id)}}
+                        if let id=importTrack{studio.assignSongSample(s.id,to:id,padKey:importPad);if song.track(id)?.kind == .audio{selectedClip=studio.createSongClip(track:id)}}
                         library=false
                     }label:{VStack(alignment:.leading){Text(s.name);Text(String(format:"%.2f s",Double(s.frames)/Double(sampleRate))).font(.caption2).foregroundStyle(.secondary)}}
                 }
@@ -493,7 +656,7 @@ struct TrackDesk:View {
             Form{
                 TextField("Bus name",text:$busName)
                 Section("Route tracks to bus"){
-                    ForEach(song.tracks){tr in
+                    ForEach(song.tracks.filter{$0.kind != .drumRack}){tr in
                         Toggle(tr.name,isOn:Binding(get:{busMembers.contains(tr.strip)},set:{v in
                             if v{busMembers.insert(tr.strip)}else{busMembers.remove(tr.strip)}
                         }))
@@ -609,18 +772,10 @@ struct SongEventControls: View {
         }.padding(.horizontal,6)
     }
     private var lengthControl:some View {
-        HStack(spacing:2){
-            Button {setLength(max(1,length-1))}label:{Image(systemName:"minus").frame(width:24,height:28)}
-                .disabled(length<=1).accessibilityLabel("Shorten event")
-            Menu(lengthLabel) {
-                ForEach(lengthPresets,id:\.self){n in Button("\(n) steps"){setLength(n)}}
-                if maxLength>0 && !lengthPresets.contains(maxLength){Button("To clip end"){setLength(maxLength)}}
-            }.font(.caption2.monospacedDigit()).frame(minWidth:48)
-                .accessibilityLabel("Event length").accessibilityValue(lengthLabel)
-            Button {setLength(min(maxLength,length+1))}label:{Image(systemName:"plus").frame(width:24,height:28)}
-                .disabled(length>=maxLength).accessibilityLabel("Lengthen event")
-        }.font(.caption2).buttonStyle(.plain)
-            .background(Paint.ground,in:RoundedRectangle(cornerRadius:2))
+        DeskDial(label:"Length",valueText:lengthLabel,
+                 value:Binding(get:{Double(length-1)/Double(max(1,maxLength-1))},
+                               set:{setLength(1+Int(($0*Double(max(1,maxLength-1))).rounded()))}),compact:true)
+            .frame(width:90)
     }
 }
 
@@ -1088,18 +1243,14 @@ private struct SongChannel: View {
             }.fixedSize(horizontal: true, vertical: false)
             MixerLevelSection(studio: studio, target: track.strip, name: track.name,
                 value: Binding(get: { p.level }, set: { studio.mixPad(track.strip,\.level,$0) }))
-            HStack(spacing: 2) {
-                Text("L").font(.system(size: 9))
-                Slider(value: Binding(get: { p.pan }, set: { studio.mixPad(track.strip,\.pan,$0) }), in: -1...1)
-                    .accessibilityLabel(track.name+" pan")
-                    .accessibilityValue(AutoControl.pan.display(p.pan))
-                Text("R").font(.system(size: 9))
-            }.frame(height: 24)
+            DeskDial(label:"Pan",valueText:AutoControl.pan.display(p.pan),
+                     value:Binding(get:{(p.pan+1)/2},set:{studio.mixPad(track.strip,\.pan,2*$0-1)}),compact:true)
+                .frame(height:24)
             Menu(studio.session.group(track.strip)?.name ?? "Master") {
                 Button("Master") {
                     if var g=studio.session.group(track.strip) {g.members.remove(track.strip);studio.setGroup(g)}
                 }
-                ForEach(studio.session.groups ?? []) { g in
+                ForEach((studio.session.groups ?? []).filter{g in !studio.song.tracks.contains{$0.rackBus==g.id}}) { g in
                     Button(g.name) {var next=g;next.members.insert(track.strip);studio.setGroup(next)}
                 }
             }.font(.system(size: 10)).lineLimit(1).controlSize(.mini)
@@ -1128,7 +1279,7 @@ private struct SongBusChannel: View {
             }
             Text("BUS").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary).frame(height: 24)
             Menu("Routing") {
-                ForEach(studio.song.tracks) { t in
+                ForEach(studio.song.tracks.filter{$0.kind != .drumRack}) { t in
                     Button((current.members.contains(t.strip) ? "Remove " : "Add ")+t.name) {
                         var g=current
                         if g.members.contains(t.strip) {g.members.remove(t.strip)} else {g.members.insert(t.strip)}
@@ -1138,6 +1289,43 @@ private struct SongBusChannel: View {
                 Button("Delete bus",role:.destructive){studio.setGroup(current,remove:true)}
             }.font(.system(size: 10)).controlSize(.mini).frame(height: 23).disabled(studio.playing)
         }.padding(4).frame(width: 108).frame(maxHeight: .infinity).background(Paint.panel)
+    }
+}
+private struct SongRackChannel: View {
+    @ObservedObject var studio:Studio
+    let track:SongTrack,group:MixerGroup,openRack:()->Void,openFX:()->Void
+    private var current:MixerGroup {studio.session.groups?.first(where:{$0.id==group.id}) ?? group}
+    var body:some View {
+        VStack(spacing:3) {
+            MixerChannelTitle(name:track.name)
+            HStack(spacing:2) {
+                Button("M"){var g=current;g.mute.toggle();studio.setGroup(g)}.buttonStyle(FXButtonStyle(active:current.mute))
+                Button("S"){var g=current;g.solo.toggle();studio.setGroup(g)}.buttonStyle(FXButtonStyle(active:current.solo))
+                Button("FX",action:openFX).buttonStyle(FXButtonStyle())
+            }.fixedSize(horizontal:true,vertical:false)
+            if let i=studio.session.groups?.firstIndex(where:{$0.id==group.id}) {
+                MixerLevelSection(studio:studio,target:65+i,name:track.name,value:Binding(get:{current.volume},set:{v in var g=current;g.volume=v;studio.setGroup(g)}))
+            }
+            Button("Open Rack",systemImage:"square.grid.3x3",action:openRack).buttonStyle(FXButtonStyle())
+            Text("16 PADS").font(.system(size:9)).foregroundStyle(.secondary).frame(height:15)
+        }.padding(4).frame(width:108).frame(maxHeight:.infinity).background(Paint.panel)
+    }
+}
+private struct DrumPadChannel:View {
+    @ObservedObject var studio:Studio
+    let slot:Int,key:Int,openFX:()->Void
+    private var p:Pad {studio.session.pads[slot]}
+    var body:some View {
+        VStack(spacing:3) {
+            MixerChannelTitle(name:String(key+1)+" "+studio.padTitle(slot))
+            HStack(spacing:2){
+                Button("M"){studio.mixPad(slot,\.mute,!p.mute)}.buttonStyle(FXButtonStyle(active:p.mute))
+                Button("S"){studio.mixPad(slot,\.solo,p.solo != true)}.buttonStyle(FXButtonStyle(active:p.solo == true))
+                Button("FX",action:openFX).buttonStyle(FXButtonStyle())
+            }.fixedSize(horizontal:true,vertical:false)
+            MixerLevelSection(studio:studio,target:slot,name:studio.padTitle(slot),value:Binding(get:{p.level},set:{studio.mixPad(slot,\.level,$0)}))
+            DeskDial(label:"Pan",valueText:AutoControl.pan.display(p.pan),value:Binding(get:{(p.pan+1)/2},set:{studio.mixPad(slot,\.pan,2*$0-1)}),compact:true).frame(height:24)
+        }.padding(4).frame(width:104).frame(maxHeight:.infinity).background(Paint.panel)
     }
 }
 private struct SongMasterChannel: View {
