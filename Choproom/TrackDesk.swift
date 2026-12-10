@@ -759,7 +759,7 @@ struct SongEventControls: View {
                     .accessibilityLabel(gate ? "Sample gate enabled":"Play full sample tail")
                     .buttonStyle(.bordered).font(.caption2)
             }
-            DeskDial(label:"Velocity",valueText:"\(Int((velocity*100).rounded()))%",
+            DeskDial(label:"Velocity",valueText:"\(Int((velocity*127).rounded()))",
                      value:Binding(get:{(velocity-0.01)/0.99},set:{setVelocity((1+($0*99).rounded())/100)}),compact:true)
                 .frame(width:83)
             DeskDial(label:"Chance",valueText:"\(probability)%",
@@ -788,11 +788,22 @@ struct SongNoteDesk:View {
     @State private var probability=100
     @State private var sampleLength=1
     @State private var gateNewSamples=false
-    @State private var selectedNote:UUID?
+    @State private var selectedNotes:Set<UUID>=[]
+    @State private var selecting=false
+    @State private var relative=true
+    @State private var boxRect:CGRect?
+    @State private var anchorTick=0
+    @State private var anchorKey=60
+    @State private var clipboard:[SongNote]=[]
+    @State private var undoStack:[[SongNote]]=[]
+    @State private var redoStack:[[SongNote]]=[]
+    @State private var knobEditing=false
     private var current:SongClip{studio.song.clip(clip.id) ?? clip}
-    private var selection:SongNote?{current.notes.first{$0.id==selectedNote}}
-    private var isSample:Bool{track.kind == .oneShot || track.kind == .chops}
+    private var selected:[SongNote]{current.notes.filter{selectedNotes.contains($0.id)}}
+    private var selection:SongNote?{selected.count == 1 ? selected.first:nil}
+    private var isSample:Bool{track.kind == .oneShot || track.kind == .chops || track.kind == .drumRack}
     private var keys:[Int]{
+        if track.kind == .drumRack{return Array((0..<16).reversed())}
         if track.kind == .instrument{return Array((octave*12+12)...min(127,octave*12+35)).reversed()}
         if track.kind == .chops{
             let source=studio.session.samples.first{$0.id==studio.session.pads[track.strip].sample}
@@ -802,7 +813,10 @@ struct SongNoteDesk:View {
         }
         return [0]
     }
-    private func name(_ key:Int)->String{track.kind == .instrument ? Studio.noteName(key):track.kind == .chops ? String(format:"Chop %02d",key+1):"Hit"}
+    private func name(_ key:Int)->String {
+        if track.kind == .drumRack,let slot=track.renderStrip(key) {return String(key+1)+" "+studio.padTitle(slot)}
+        return track.kind == .instrument ? Studio.noteName(key):track.kind == .chops ? String(format:"Chop %02d",key+1):"Hit"
+    }
     var body:some View{
         VStack(spacing:4){
             toolbar
@@ -813,7 +827,7 @@ struct SongNoteDesk:View {
             grid
             keyboard
         }.onChange(of:current.notes.map(\.id)){_,ids in
-            if let id=selectedNote,!ids.contains(id){selectedNote=nil}
+            selectedNotes.formIntersection(ids)
         }
     }
     private var toolbar:some View {
@@ -821,6 +835,17 @@ struct SongNoteDesk:View {
             Text(current.name).font(.caption.bold()).lineLimit(1)
             Text("\(current.length) steps").font(.caption2).foregroundStyle(.secondary)
             Spacer(minLength:0)
+            Button(selecting ? "Select ON":"Box select",systemImage:"selection.pin.in.out") {
+                selecting.toggle();boxRect=nil
+            }.buttonStyle(FXButtonStyle(active:selecting)).disabled(studio.playing)
+            Menu {
+                Button("Select all"){selectedNotes=Set(current.notes.map(\.id))}
+                Button("Select lane"){selectedNotes=Set(current.notes.filter{$0.key==anchorKey}.map(\.id))}
+                Button("Select bar"){selectedNotes=Set(current.notes.filter{$0.tick/16==anchorTick/16}.map(\.id))}
+                Button("Invert selection"){selectedNotes=Set(current.notes.map(\.id)).subtracting(selectedNotes)}
+                Button("Clear selection"){selectedNotes=[]}
+            }label:{Image(systemName:"checkmark.rectangle").accessibilityLabel("Selection commands")}
+                .disabled(studio.playing)
             if track.kind == .instrument{
                 Button("Oct −"){octave=max(0,octave-1)}
                 Button("Oct +"){octave=min(8,octave+1)}
@@ -836,30 +861,133 @@ struct SongNoteDesk:View {
     }
     private var inspector:some View {
         ScrollView(.horizontal,showsIndicators:false){
-            HStack(spacing:4){
-                if let n=selection{
-                    selectedControls(n)
-                    Button{
-                        studio.deleteSongNote(clip:clip.id,note:n.id);selectedNote=nil
-                    }label:{Image(systemName:"trash").frame(width:32,height:30)}
-                        .accessibilityLabel("Delete selected event")
-                    Button("New"){selectedNote=nil}.font(.caption2).buttonStyle(.bordered)
-                        .accessibilityLabel("Edit defaults for new events")
+            HStack(spacing:5){
+                if !selected.isEmpty {
+                    Text("\(selected.count) selected").font(.system(size:10,weight:.semibold)).foregroundStyle(.white)
+                    Button(relative ? "REL":"ABS") {relative.toggle()}
+                        .buttonStyle(FXButtonStyle(active:relative))
+                        .accessibilityLabel(relative ? "Relative adjustment" : "Absolute adjustment")
+                    groupDial("Velocity",key:\.velocity,range:0.01...1,format:{String(Int(($0*127).rounded()))})
+                    groupDial("Chance",key:\.chancePercent,range:0...100,format:{String(Int($0.rounded()))+"%"})
+                    groupDial("Shift",key:\.shiftMS,range:-60...60,format:{String(format:"%+.0f ms",$0)})
+                    groupDial("Length",key:\.length,range:1...Double(max(2,current.length)),format:{String(Int($0.rounded()))+" st"})
+                    groupDial("Ratchets",key:\.repeatCount,range:1...8,format:{String(Int($0.rounded()))+"×"})
+                    if isSample {
+                        Button(selected.allSatisfy{$0.gateSample==true} ? "Gate":"Full tail"){
+                            let gate = !selected.allSatisfy{$0.gateSample==true};editSelected{$0.gateSample=gate}
+                        }.buttonStyle(FXButtonStyle())
+                    }
+                    Menu {
+                        Button("Move earlier 1 step"){moveSelected(-1)}
+                        Button("Move later 1 step"){moveSelected(1)}
+                        if track.kind == .instrument {
+                            Button("Transpose +1"){transposeSelected(1)}
+                            Button("Transpose −1"){transposeSelected(-1)}
+                        }
+                        Button("Quantise micro timing"){editSelected{$0.microShiftMS=0}}
+                        Button("Humanise ±8 ms / ±6%"){editSelected{n in
+                            n.microShiftMS=min(60,max(-60,n.shiftMS+Double.random(in:-8...8)))
+                            n.velocity=min(1,max(0.01,n.velocity+Double.random(in:-0.06...0.06)))
+                        }}
+                        Button("Copy"){clipboard=selected}
+                        Button("Duplicate"){clipboard=selected;paste(at:(selected.map{$0.tick+$0.length}.max() ?? anchorTick))}
+                        Button("Delete selected",role:.destructive){let ids=selectedNotes;changeNotes{$0.removeAll{ids.contains($0.id)}};selectedNotes=[]}
+                    } label: {Label("Edit",systemImage:"ellipsis.circle")}.buttonStyle(FXButtonStyle())
+                    Button("Clear"){selectedNotes=[]}.buttonStyle(FXButtonStyle())
                 }else{
                     newControls
-                    Text("Tap a note to edit · drag its end to resize")
+                    Text(selecting ? "Drag a box or tap notes to select":"Tap a note to edit · tap empty cell to draw")
                         .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
-            }.padding(.trailing,6)
+                Button("Paste",systemImage:"clipboard"){paste(at:anchorTick)}.buttonStyle(FXButtonStyle()).disabled(clipboard.isEmpty)
+                Button{recall(redo:false)}label:{Image(systemName:"arrow.uturn.backward")}.buttonStyle(FXButtonStyle()).disabled(undoStack.isEmpty).accessibilityLabel("Undo note edits")
+                Button{recall(redo:true)}label:{Image(systemName:"arrow.uturn.forward")}.buttonStyle(FXButtonStyle()).disabled(redoStack.isEmpty).accessibilityLabel("Redo note edits")
+            }.padding(.horizontal,4)
         }.frame(height:42).background(Paint.panel).disabled(studio.playing)
     }
-    private func selectedControls(_ n:SongNote)->some View {
-        SongEventControls(title:name(n.key)+" · "+String(n.tick+1),length:n.length,maxLength:max(1,current.length-n.tick),
-                          velocity:n.velocity,probability:n.chancePercent,sampleGate:isSample ? n.gateSample == true:nil,
-                          setLength:{studio.editSongNote(clip:clip.id,note:n.id,length:$0)},
-                          setVelocity:{studio.editSongNote(clip:clip.id,note:n.id,velocity:$0)},
-                          setProbability:{studio.editSongNote(clip:clip.id,note:n.id,probability:$0)},
-                          setGate:{studio.editSongNote(clip:clip.id,note:n.id,gateSample:$0)})
+    private func snapshot() {
+        undoStack.append(current.notes)
+        if undoStack.count>30{undoStack.removeFirst()}
+        redoStack=[]
+    }
+    private func changeNotes(_ edit:(inout [SongNote])->Void) {
+        guard !studio.playing else{return}
+        if !knobEditing{snapshot()}
+        studio.changeSong{draft in
+            if let i=draft.clips.firstIndex(where:{$0.id==clip.id}){edit(&draft.clips[i].notes)}
+        }
+    }
+    private func recall(redo:Bool) {
+        guard !studio.playing else{return}
+        let notes:[SongNote]
+        if redo {
+            guard let last=redoStack.popLast() else{return}
+            notes=last;undoStack.append(current.notes)
+        } else {
+            guard let last=undoStack.popLast() else{return}
+            notes=last;redoStack.append(current.notes)
+        }
+        studio.changeSong{draft in if let i=draft.clips.firstIndex(where:{$0.id==clip.id}){draft.clips[i].notes=notes}}
+        selectedNotes.formIntersection(notes.map(\.id))
+    }
+    private func editSelected(_ edit:(inout SongNote)->Void) {
+        let ids=selectedNotes
+        changeNotes{notes in for i in notes.indices where ids.contains(notes[i].id){edit(&notes[i])}}
+    }
+    private func dialValue<T:BinaryInteger>(_ key:KeyPath<SongNote,T>)->Double {
+        selected.reduce(0.0){$0+Double($1[keyPath:key])}/Double(max(1,selected.count))
+    }
+    private func dialValue(_ key:KeyPath<SongNote,Double>)->Double {
+        selected.reduce(0.0){$0+$1[keyPath:key]}/Double(max(1,selected.count))
+    }
+    private func editKnob(_ active:Bool) {
+        if active && !knobEditing{snapshot()}
+        knobEditing=active
+    }
+    private func groupDial(_ label:String,key:KeyPath<SongNote,Double>,range:ClosedRange<Double>,format:@escaping(Double)->String)->some View {
+        let span=range.upperBound-range.lowerBound
+        return DeskDial(label:label,valueText:format(dialValue(key)),value:Binding(get:{(dialValue(key)-range.lowerBound)/span},set:{fraction in
+            let target=range.lowerBound+fraction*span
+            let delta=target-dialValue(key)
+            editSelected{note in
+                let value=min(range.upperBound,max(range.lowerBound,relative ? note[keyPath:key]+delta:target))
+                if label=="Shift"{note.microShiftMS=value.rounded()}else{note.velocity=value}
+            }
+        }),compact:true,onEditingChanged:editKnob).frame(width:88)
+    }
+    private func groupDial(_ label:String,key:KeyPath<SongNote,Int>,range:ClosedRange<Double>,format:@escaping(Double)->String)->some View {
+        let span=range.upperBound-range.lowerBound
+        return DeskDial(label:label,valueText:format(dialValue(key)),value:Binding(get:{(dialValue(key)-range.lowerBound)/span},set:{fraction in
+            let target=range.lowerBound+fraction*span
+            let delta=target-dialValue(key)
+            editSelected{note in
+                let value=Int(min(range.upperBound,max(range.lowerBound,relative ? Double(note[keyPath:key])+delta:target)).rounded())
+                if label=="Chance"{note.probability=value}
+                else if label=="Ratchets"{note.ratchets=value}
+                else {note.length=min(current.length-note.tick,value);if isSample{note.gateSample=true}}
+            }
+        }),compact:true,onEditingChanged:editKnob).frame(width:88)
+    }
+    private func moveSelected(_ offset:Int) {
+        guard selected.allSatisfy({$0.tick+offset>=0 && $0.tick+$0.length+offset<=current.length}) else{return}
+        editSelected{$0.tick+=offset};anchorTick=max(0,min(current.length-1,anchorTick+offset))
+    }
+    private func transposeSelected(_ offset:Int) {
+        guard selected.allSatisfy({(0...127).contains($0.key+offset)}) else{return}
+        editSelected{$0.key+=offset}
+    }
+    private func paste(at:Int) {
+        guard let first=clipboard.map(\.tick).min() else{return}
+        var inserted=Set<UUID>()
+        changeNotes{notes in
+            for source in clipboard {
+                var n=source;n.id=UUID();n.tick=at+source.tick-first
+                guard (0..<current.length).contains(n.tick),notes.count<8192,
+                      !notes.contains(where:{$0.tick==n.tick && $0.key==n.key}) else{continue}
+                n.length=min(n.length,current.length-n.tick);notes.append(n);inserted.insert(n.id)
+            }
+        }
+        selectedNotes=inserted
     }
     private var newControls:some View {
         SongEventControls(title:"NEW EVENTS",length:isSample ? sampleLength:noteLength,
@@ -872,7 +1000,7 @@ struct SongNoteDesk:View {
     }
     private var grid:some View {
         GeometryReader{geo in
-            let labelWidth:CGFloat=62,rowHeight:CGFloat=track.kind == .oneShot ? max(40,geo.size.height-25):26
+            let labelWidth:CGFloat=track.kind == .drumRack ? 92:62,rowHeight:CGFloat=track.kind == .oneShot ? max(40,geo.size.height-25):26
             let stepWidth=max(24,(geo.size.width-labelWidth)/CGFloat(max(16,min(current.length,32))))
             let height=CGFloat(keys.count)*rowHeight+24
             let width=CGFloat(current.length)*stepWidth+labelWidth
@@ -883,30 +1011,51 @@ struct SongNoteDesk:View {
                         .gesture(SpatialTapGesture().onEnded{g in
                             selectAt(g.location,labelWidth:labelWidth,rowHeight:rowHeight,stepWidth:stepWidth)
                         })
-                    if !studio.playing,let n=selection,let row=keys.firstIndex(of:n.key){
+                        .simultaneousGesture(DragGesture(minimumDistance:6,coordinateSpace:.local).onChanged{g in
+                            guard selecting,!studio.playing else{return}
+                            boxRect=CGRect(x:min(g.startLocation.x,g.location.x),y:min(g.startLocation.y,g.location.y),
+                                           width:abs(g.location.x-g.startLocation.x),height:abs(g.location.y-g.startLocation.y))
+                            if let box=boxRect {
+                                selectedNotes=Set(current.notes.filter{note in
+                                    guard let row=keys.firstIndex(of:note.key) else{return false}
+                                    let rect=CGRect(x:labelWidth+CGFloat(note.tick)*stepWidth,y:24+CGFloat(row)*rowHeight,
+                                                    width:CGFloat(note.length)*stepWidth,height:rowHeight)
+                                    return rect.intersects(box)
+                                }.map(\.id))
+                            }
+                        }.onEnded{_ in boxRect=nil},including:selecting ? .all:.none)
+                    if let box=boxRect {
+                        Rectangle().fill(Color.white.opacity(0.09)).overlay{Rectangle().strokeBorder(.white,style:StrokeStyle(lineWidth:1,dash:[4,3]))}
+                            .frame(width:box.width,height:box.height).position(x:box.midX,y:box.midY).allowsHitTesting(false)
+                    }
+                    if !studio.playing,!selecting,let n=selection,let row=keys.firstIndex(of:n.key){
                         SongNoteEndHandle(length:n.length,maxLength:current.length-n.tick,stepWidth:stepWidth){
-                            studio.editSongNote(clip:clip.id,note:n.id,length:$0)
+                            let newLength=$0
+                            editSelected{note in note.length=newLength;if isSample{note.gateSample=true}}
                         }
                         .frame(width:18,height:max(20,rowHeight-3))
                         .position(x:labelWidth+CGFloat(n.tick+n.length)*stepWidth-9,y:24+CGFloat(row)*rowHeight+rowHeight/2)
                     }
                 }.frame(width:width,height:height,alignment:.topLeading)
-            }
+            }.scrollDisabled(selecting)
         }
     }
     private func selectAt(_ point:CGPoint,labelWidth:CGFloat,rowHeight:CGFloat,stepWidth:CGFloat){
         guard !studio.playing,point.y>=24,point.x>=labelWidth else{return}
         let row=Int((point.y-24)/rowHeight),tick=Int((point.x-labelWidth)/stepWidth)
         guard keys.indices.contains(row),(0..<current.length).contains(tick) else{return}
-        let key=keys[row]
-        // A newer overlapping event wins selection.
+        let key=keys[row];anchorTick=tick;anchorKey=key
         if let n=current.notes.filter({$0.key==key && tick >= $0.tick && tick<$0.tick+$0.length}).max(by:{$0.tick<$1.tick}){
-            selectedNote=n.id
-        }else{
-            selectedNote=studio.toggleSongNote(clip:clip.id,key:key,tick:tick,
-                                               length:isSample ? sampleLength:noteLength,
-                                               velocity:velocity,probability:probability,
-                                               gateSample:isSample && gateNewSamples)
+            if selecting {
+                if selectedNotes.contains(n.id){selectedNotes.remove(n.id)}else{selectedNotes.insert(n.id)}
+            } else {selectedNotes=[n.id]}
+        }else if !selecting{
+            snapshot()
+            if let id=studio.toggleSongNote(clip:clip.id,key:key,tick:tick,
+                                            length:isSample ? sampleLength:noteLength,
+                                            velocity:velocity,probability:probability,
+                                            gateSample:isSample && gateNewSamples){selectedNotes=[id]}
+            else{selectedNotes=[]}
         }
     }
     private func noteCanvas(labelWidth:CGFloat,rowHeight:CGFloat,stepWidth:CGFloat,width:CGFloat,height:CGFloat)->some View {
@@ -942,9 +1091,20 @@ struct SongNoteDesk:View {
                 if n.chancePercent<100 {
                     ctx.stroke(path,with:.color(.white.opacity(0.7)),style:StrokeStyle(lineWidth:0.9,dash:[3,2]))
                 }
-                if n.id==selectedNote{ctx.stroke(path,with:.color(.white),lineWidth:1.6)}
-                let readout=rect.width>=70 ? "V\(Int((n.velocity*100).rounded())) · P\(n.chancePercent)" :
+                if selectedNotes.contains(n.id){ctx.fill(path,with:.color(Paint.gold.opacity(0.28)));ctx.stroke(path,with:.color(.white),lineWidth:1.6)}
+                if n.shiftMS != 0 {
+                    let shift=CGFloat(n.shiftMS*studio.session.tempo*4/60000)*stepWidth
+                    let x=rect.minX+shift
+                    ctx.stroke(Path{p in p.move(to:CGPoint(x:rect.minX,y:rect.minY+2));p.addLine(to:CGPoint(x:x,y:rect.minY+2))},with:.color(.white),lineWidth:1.3)
+                }
+                let readout=rect.width>=70 ? "V\(Int((n.velocity*127).rounded())) · P\(n.chancePercent)" :
                             rect.width>=30 && n.chancePercent<100 ? "\(n.chancePercent)%" : ""
+                if n.repeatCount>1 {
+                    for r in 1..<n.repeatCount {
+                        let x=rect.minX+rect.width*CGFloat(r)/CGFloat(n.repeatCount)
+                        ctx.stroke(Path{p in p.move(to:CGPoint(x:x,y:rect.minY));p.addLine(to:CGPoint(x:x,y:rect.maxY))},with:.color(.white.opacity(0.6)),lineWidth:0.7)
+                    }
+                }
                 if !readout.isEmpty {
                     ctx.draw(Text(readout).font(.system(size:9,weight:.semibold,design:.monospaced)).foregroundStyle(.white),
                              at:CGPoint(x:rect.minX+3,y:rect.minY+7),anchor:.leading)
