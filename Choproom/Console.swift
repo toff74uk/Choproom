@@ -599,15 +599,8 @@ private struct SongWorkspace:View {
 
 private struct SynthWorkspace:View {
     @ObservedObject var studio:Studio
-    private var settings:SynthSettings{studio.session.pads[studio.bank*16].synth ?? SynthSettings()}
+    private var settings:SynthSettings{studio.session.pads[studio.bank*16].synth ?? SynthSettings.productionInit}
     private var loaded:Bool{studio.session.pads[studio.bank*16].synth != nil}
-    private func edit(_ change:(inout SynthSettings)->Void) {
-        var s=settings;change(&s);studio.configureSynth(bank:studio.bank,settings:s)
-    }
-    private func knob(_ label:String,_ key:WritableKeyPath<SynthSettings,Double>,_ range:ClosedRange<Double>,_ format:String,log:Bool=false)->some View {
-        ParameterKnob(label:label,readout:String(format:format,settings[keyPath:key]),
-                      value:Binding(get:{settings[keyPath:key]},set:{v in edit{$0[keyPath:key]=v}}),range:range,logarithmic:log)
-    }
     var body:some View {
         VStack(spacing:4) {
             HStack {
@@ -616,79 +609,19 @@ private struct SynthWorkspace:View {
                 Picker("Bank",selection:Binding(get:{studio.bank},set:studio.selectBank)){
                     ForEach(0..<4,id:\.self){Text(bankLetters[$0]).tag($0)}
                 }.labelsHidden().pickerStyle(.segmented).frame(maxWidth:180)
-                if !loaded {Button("Create synth"){studio.configureSynth(bank:studio.bank)}.buttonStyle(.bordered)}
-                else {
-                    Picker("Engine",selection:Binding(get:{settings.mode},set:{v in edit{$0.mode=v}})){
-                        ForEach(SynthMode.allCases,id:\.self){Text($0.title).tag($0)}
-                    }.pickerStyle(.menu).labelsHidden()
-                    Toggle("Mono",isOn:Binding(get:{settings.mono},set:{v in edit{$0.mono=v}})).toggleStyle(.button)
-                }
+                if !loaded {Button("Create synth"){studio.configureSynth(bank:studio.bank)}.buttonStyle(FXButtonStyle())}
             }.font(.caption).disabled(studio.playing)
             if loaded {
-                GeometryReader {geo in
-                    HStack(spacing:6) {
-                        VStack(spacing:3) {
-                            Canvas {ctx,size in
-                                var path=Path()
-                                for i in 0...256 {
-                                    let phase=Double(i)/256*2*Double.pi
-                                    var x=0.0
-                                    if settings.mode == .fm {x=sin(phase+settings.index*sin(settings.ratio*phase))}
-                                    else {
-                                        for n in 1...8 {
-                                            let h=settings.mode == .additive ? settings.harmonics[n-1] :
-                                                ((n%2==1 ? 1.0 : -1.0)/Double(n))*(1-settings.morph)+(n%2==1 ? settings.morph/Double(n):0)
-                                            x+=h*sin(Double(n)*phase)
-                                        }
-                                        x/=max(1,settings.mode == .additive ? settings.harmonics.reduce(0){$0+abs($1)}:2)
-                                    }
-                                    let p=CGPoint(x:CGFloat(i)*size.width/256,y:size.height*(0.5-0.42*x))
-                                    if i==0{path.move(to:p)}else{path.addLine(to:p)}
-                                }
-                                ctx.stroke(path,with:.color(Paint.wave),lineWidth:1.5)
-                            }.background(Paint.ground)
-                            if settings.mode == .additive {
-                                HStack(spacing:4){ForEach(0..<8,id:\.self){i in
-                                    VStack(spacing:2){
-                                        GeometryReader{g in
-                                            ZStack(alignment:.bottom){
-                                                Rectangle().fill(Paint.panel)
-                                                Rectangle().fill(Color(white:0.65)).frame(height:g.size.height*max(0,settings.harmonics[i]))
-                                            }.contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged{v in
-                                                edit{$0.harmonics[i]=min(1,max(0,1-v.location.y/max(1,g.size.height)))}
-                                            })
-                                        }
-                                        Text(String(i+1)).font(.caption2)
-                                    }
-                                }}.frame(height:min(60,geo.size.height*0.33)).disabled(studio.playing)
-                            }
-                        }.frame(width:geo.size.width*0.46)
-                        ScrollView {
-                            LazyVGrid(columns:[GridItem(.adaptive(minimum:66),spacing:4)],spacing:4){
-                                if settings.mode == .fm {
-                                    knob("Ratio",\.ratio,0.25...16,"%.2f",log:true)
-                                    knob("Index",\.index,0...12,"%.2f")
-                                } else if settings.mode != .additive {knob("Morph",\.morph,0...1,"%.2f")}
-                                knob("Attack",\.attack,0.5...5000,"%.1f ms",log:true)
-                                knob("Decay",\.decay,1...5000,"%.0f ms",log:true)
-                                knob("Sustain",\.sustain,0...1,"%.2f")
-                                knob("Release",\.release,1...5000,"%.0f ms",log:true)
-                                knob("Cutoff",\.cutoff,20...18000,"%.0f Hz",log:true)
-                                knob("Res",\.resonance,0...1,"%.2f")
-                            }
-                        }.disabled(studio.playing)
-                    }
-                }
+                LightSynthDesk(settings:settings,update:{studio.configureSynth(bank:studio.bank,settings:$0)})
+                    .disabled(studio.playing)
                 HStack(spacing:3) {
                     ForEach(0..<16,id:\.self){i in
                         let n=studio.bank*16+i
-                        DrumPad(rowHeight:43,number:n,title:studio.padTitle(n),filled:true,muted:!studio.session.audible(n),selected:studio.pad==n,down:{studio.hit(n)},up:{studio.release(n)})
+                        DrumPad(rowHeight:36,number:n,title:studio.padTitle(n),filled:true,muted:!studio.session.audible(n),selected:studio.pad==n,down:{studio.hit(n)},up:{studio.release(n)})
                     }
                 }
             } else {
-                Spacer()
-                Text("Select an empty bank and create Light Synth.").foregroundStyle(.secondary).font(.caption)
-                Spacer()
+                Spacer();Text("Select an empty bank and create Light Synth.").foregroundStyle(.secondary).font(.caption);Spacer()
             }
         }.padding(4)
     }

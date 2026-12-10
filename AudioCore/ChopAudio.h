@@ -16,6 +16,9 @@ typedef struct {
     int32_t note,mode;
     float morph,ratio,index,attack,decay,sustain,release,cutoff,resonance;
     float harmonics[8];
+    int32_t waveA,waveB,oscOctave,character,filterMode,voiceLimit;
+    float oscMix,detuneCents,pulseWidth,subLevel,noiseLevel,characterDrive,drift;
+    float envAmount,filterAttack,filterDecay,filterSustain,filterRelease;
 } CRSynth;
 typedef struct {
     int32_t clip, start, end, semitones, choke, midiNotePlusOne;

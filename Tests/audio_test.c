@@ -416,6 +416,72 @@ static void creative_effect_tests(void) {
     effect_signal(m,signal,8192,a,b);assert(memcmp(a,signal,sizeof(a))==0);
     puts("Dual-filter response and six model stability, phaser and drawable volume curve passed.");
 }
+static void render_production_synth(CRSynth synth,const int *notes,int count,float *out) {
+    CREngine *q=cr_create();assert(q);
+    CRPad p={.clip=-1,.level=.20f,.gate=true,.synth=synth};
+    assert(cr_pad(q,0,p));
+    for(int i=0;i<count;i++){
+        CRTrackEvent event={.strip=0,.clip=-1,.token=i+1,.note=notes[i],.velocity=.8f,.durationRatio=1};
+        assert(cr_track_hit(q,event));
+    }
+    cr_render(q,out,right,8192);
+    for(int i=0;i<count;i++)assert(cr_track_release(q,0,i+1,notes[i]));
+    cr_render(q,left,right,16384);
+    assert(energy(left,15000,16384)<1e-4);
+    cr_destroy(q);
+}
+static void production_synth_tests(void) {
+    static float reference[8192],other[8192],chord[8192],sum[8192];
+    CRSynth s={.enabled=true,.mode=0,.waveA=1,.waveB=3,.pulseWidth=.5f,
+        .attack=1,.decay=80,.sustain=.8f,.release=50,.cutoff=10000,.resonance=.1f,.voiceLimit=8};
+    int note=48;
+    render_production_synth(s,&note,1,reference);
+    assert(energy(reference,1000,8192)>.1);
+    for(int wave=2;wave<=5;wave++){
+        s.waveA=wave;
+        if(wave==5)s.pulseWidth=.27f;
+        render_production_synth(s,&note,1,other);
+        assert(energy(other,1000,8192)>.1);
+        double difference=0;for(int i=1000;i<8192;i++)difference+=fabsf(other[i]-reference[i]);
+        assert(difference>2);
+    }
+    s.waveA=3;s.waveB=4;s.oscMix=.35f;s.detuneCents=12;s.subLevel=.25f;s.noiseLevel=.1f;
+    s.cutoff=1100;s.resonance=.6f;s.characterDrive=.3f;
+    s.character=0;render_production_synth(s,&note,1,reference);
+    for(int model=1;model<=3;model++){
+        s.character=model;render_production_synth(s,&note,1,other);
+        assert(energy(other,1000,8192)>.01);
+        double difference=0;for(int i=1000;i<8192;i++)difference+=fabsf(other[i]-reference[i]);
+        assert(difference>.5);
+    }
+    s.character=1;s.cutoff=400;s.envAmount=0;
+    render_production_synth(s,&note,1,reference);
+    s.envAmount=3;s.filterAttack=5;s.filterDecay=200;s.filterSustain=.2f;s.filterRelease=100;
+    render_production_synth(s,&note,1,other);
+    assert(energy(other,500,2500)>energy(reference,500,2500)*1.1);
+    s=(CRSynth){.enabled=true,.mode=0,.waveA=1,.attack=1,.decay=80,.sustain=.8f,.release=50,
+        .cutoff=12000,.resonance=.1f,.voiceLimit=4};
+    int notes[]={48,52,55,60};
+    memset(sum,0,sizeof(sum));
+    for(int i=0;i<4;i++){
+        render_production_synth(s,notes+i,1,other);
+        for(int j=0;j<8192;j++)sum[j]+=other[j];
+    }
+    render_production_synth(s,notes,4,chord);
+    for(int j=0;j<8192;j++)assert(fabsf(chord[j]-sum[j])<.0001f);
+    s.voiceLimit=1;
+    render_production_synth(s,notes,4,chord);
+    render_production_synth(s,notes+3,1,reference);
+    for(int j=0;j<8192;j++)assert(fabsf(chord[j]-reference[j])<.0001f);
+    s.voiceLimit=8;s.waveA=5;s.pulseWidth=.05f;s.oscMix=.5f;s.waveB=3;
+    s.resonance=1;s.characterDrive=1;s.envAmount=4;s.filterAttack=.5f;s.filterDecay=5;
+    for(int model=0;model<=3;model++){
+        s.character=model;
+        render_production_synth(s,notes,4,chord);
+        assert(energy(chord,0,8192)>0);
+    }
+    puts("Light Synth waveforms, characters, filter envelope and voice limits passed.");
+}
 static void synth_tests(void) {
     CREngine *e=cr_create();assert(e);
     CRPad p={.clip=-1,.level=.4f,.gate=true,.synth={.enabled=true,.note=48,.mode=1,.attack=1,.decay=50,.sustain=.7f,.release=30,.cutoff=6000,.harmonics={1,.3f,.1f}}};
@@ -570,6 +636,7 @@ int main(void) {
     multiband_tests();
     true_peak_guard_tests();
     synth_tests();
+    production_synth_tests();
     creative_effect_tests();
     arrangement_tests();
     bypass_tests();

@@ -45,6 +45,19 @@ enum SynthMode:Int,Codable,CaseIterable {
     case analogue,additive,fm,wavetable
     var title:String {["Virtual analogue","Additive","FM","Wavetable morph"][rawValue]}
 }
+enum SynthWave:Int,Codable,CaseIterable {
+    case legacy,sine,triangle,saw,square,pulse
+    var title:String {["Legacy morph","Sine","Triangle","Saw","Square","Pulse"][rawValue]}
+    static var oscillatorChoices:[Self] { [.sine,.triangle,.saw,.square,.pulse] }
+}
+enum SynthCharacter:Int,Codable,CaseIterable {
+    case clean,ladder,driven,stateVariable
+    var title:String {["Clean 12","Warm Ladder 24","Driven Circuit 12","Silky State Variable"][rawValue]}
+}
+enum SynthFilterMode:Int,Codable,CaseIterable {
+    case lowPass,bandPass,highPass
+    var title:String {["LP","BP","HP"][rawValue]}
+}
 struct SynthSettings:Codable,Equatable {
     var mode=SynthMode.analogue
     var morph=0.25,ratio=2.0,index=1.8
@@ -52,20 +65,104 @@ struct SynthSettings:Codable,Equatable {
     var cutoff=3500.0,resonance=0.15
     var harmonics:[Double]=[1,0.4,0.25,0.12,0.08,0.05,0.03,0.01]
     var mono=false
-    var valid:Bool {(0...1).contains(morph) && (0.25...16).contains(ratio) && (0...12).contains(index) &&
-        (0.5...5000).contains(attack) && (1...5000).contains(decay) && (0...1).contains(sustain) &&
-        (1...5000).contains(release) && (20...18000).contains(cutoff) && (0...1).contains(resonance) &&
-        harmonics.count==8 && harmonics.allSatisfy{(-1...1).contains($0)}}
+    // Optional stored properties keep old projects and the original oscillator sound intact.
+    var waveA:SynthWave?,waveB:SynthWave?
+    var oscillatorMix:Double?,oscillatorDetune:Double?,oscillatorOctave:Int?
+    var pulseWidth:Double?,subLevel:Double?,noiseLevel:Double?
+    var character:SynthCharacter?,characterDrive:Double?,drift:Double?
+    var filterMode:SynthFilterMode?,filterEnvAmount:Double?
+    var filterAttack:Double?,filterDecay:Double?,filterSustain:Double?,filterRelease:Double?
+    var voices:Int?
+    var wave:SynthWave {get{waveA ?? .legacy}set{waveA=newValue}}
+    var secondWave:SynthWave {get{waveB ?? .saw}set{waveB=newValue}}
+    var mixB:Double {get{oscillatorMix ?? 0}set{oscillatorMix=newValue}}
+    var detune:Double {get{oscillatorDetune ?? 7}set{oscillatorDetune=newValue}}
+    var width:Double {get{pulseWidth ?? 0.5}set{pulseWidth=newValue}}
+    var sub:Double {get{subLevel ?? 0}set{subLevel=newValue}}
+    var noise:Double {get{noiseLevel ?? 0}set{noiseLevel=newValue}}
+    var model:SynthCharacter {get{character ?? .clean}set{character=newValue}}
+    var colour:Double {get{characterDrive ?? 0}set{characterDrive=newValue}}
+    var instability:Double {get{drift ?? 0}set{drift=newValue}}
+    var filter:SynthFilterMode {get{filterMode ?? .lowPass}set{filterMode=newValue}}
+    var envelopeAmount:Double {get{filterEnvAmount ?? 0}set{filterEnvAmount=newValue}}
+    var envAttack:Double {get{filterAttack ?? 8}set{filterAttack=newValue}}
+    var envDecay:Double {get{filterDecay ?? 250}set{filterDecay=newValue}}
+    var envSustain:Double {get{filterSustain ?? 0}set{filterSustain=newValue}}
+    var envRelease:Double {get{filterRelease ?? 180}set{filterRelease=newValue}}
+    var voiceCount:Int { mono ? 1 : (voices ?? 0) }
+    mutating func setVoices(_ count:Int){mono=count==1;voices=count==0 ? nil:count}
+    static var productionInit:Self {
+        var p=Self();p.wave = .saw;p.secondWave = .square;p.mixB=0.18
+        p.detune=7;p.setVoices(8);p.cutoff=6500;p.sustain=0.65
+        return p
+    }
+    var valid:Bool {
+        let engineOK=(0...1).contains(morph) && (0.25...16).contains(ratio) && (0...12).contains(index)
+        let ampOK=(0.5...5000).contains(attack) && (1...5000).contains(decay) && (0...1).contains(sustain) && (1...5000).contains(release)
+        let filterOK=(20...18000).contains(cutoff) && (0...1).contains(resonance) && (0...1).contains(colour)
+        let oscillatorOK=(0...1).contains(mixB) && (-50...50).contains(detune) && (-2...2).contains(oscillatorOctave ?? 0)
+        let shapeOK=(0.05...0.95).contains(width) && (0...1).contains(sub) && (0...1).contains(noise) && (0...1).contains(instability)
+        let envOK=(-4...4).contains(envelopeAmount) && (0.5...5000).contains(envAttack) && (1...5000).contains(envDecay) && (0...1).contains(envSustain) && (1...5000).contains(envRelease)
+        return engineOK && ampOK && filterOK && oscillatorOK && shapeOK && envOK &&
+            harmonics.count==8 && harmonics.allSatisfy{(-1...1).contains($0)} && [0,1,4,8,16].contains(voices ?? 0)
+    }
     func native(note:Int)->CRSynth {
         var s=CRSynth();s.enabled=true;s.note=Int32(note);s.mode=Int32(mode.rawValue)
         s.morph=Float(morph);s.ratio=Float(ratio);s.index=Float(index)
         s.attack=Float(attack);s.decay=Float(decay);s.sustain=Float(sustain);s.release=Float(release)
         s.cutoff=Float(cutoff);s.resonance=Float(resonance)
+        s.waveA=Int32(wave.rawValue);s.waveB=Int32(secondWave.rawValue)
+        s.oscMix=Float(mixB);s.detuneCents=Float(detune);s.oscOctave=Int32(oscillatorOctave ?? 0)
+        s.pulseWidth=Float(width);s.subLevel=Float(sub);s.noiseLevel=Float(noise)
+        s.character=Int32(model.rawValue);s.characterDrive=Float(colour);s.drift=Float(instability)
+        s.filterMode=Int32(filter.rawValue);s.envAmount=Float(envelopeAmount)
+        s.filterAttack=Float(envAttack);s.filterDecay=Float(envDecay);s.filterSustain=Float(envSustain);s.filterRelease=Float(envRelease)
+        s.voiceLimit=Int32(voiceCount)
         withUnsafeMutableBytes(of:&s.harmonics){bytes in
             let v=bytes.bindMemory(to:Float.self)
             for i in 0..<min(8,harmonics.count){v[i]=Float(harmonics[i])}
         }
         return s
+    }
+}
+enum LightSynthPreset:String,CaseIterable {
+    case initial="Init analogue",sub="Deep sub",bass="Rubber bass",acid="Resonant acid",stab="Disco chord stab",
+         pad="Silky pad",brass="Poly brass",lead="Wide lead",keys="Soft keys"
+    var settings:SynthSettings {
+        var p=SynthSettings.productionInit
+        switch self {
+        case .initial:break
+        case .sub:
+            p.wave = .sine;p.secondWave = .triangle;p.mixB=0.12;p.sub=0.25;p.model = .ladder
+            p.cutoff=650;p.colour=0.14;p.setVoices(1);p.decay=150;p.sustain=0.8;p.release=65
+        case .bass:
+            p.wave = .saw;p.secondWave = .pulse;p.mixB=0.25;p.sub=0.3;p.model = .ladder
+            p.cutoff=700;p.resonance=0.33;p.colour=0.35;p.envelopeAmount=2;p.envDecay=180
+            p.setVoices(1);p.decay=180;p.sustain=0.68;p.release=90
+        case .acid:
+            p.wave = .saw;p.mixB=0;p.model = .driven;p.cutoff=430;p.resonance=0.83
+            p.colour=0.5;p.envelopeAmount=3.1;p.envDecay=140;p.setVoices(1);p.sustain=0.55;p.release=85
+        case .stab:
+            p.wave = .saw;p.secondWave = .square;p.mixB=0.32;p.detune=9;p.model = .stateVariable
+            p.cutoff=1800;p.envelopeAmount=1.8;p.envDecay=130;p.colour=0.22;p.instability=0.13
+            p.attack=3;p.decay=220;p.sustain=0.18;p.release=145;p.setVoices(8)
+        case .pad:
+            p.wave = .triangle;p.secondWave = .saw;p.mixB=0.4;p.detune=13;p.model = .stateVariable
+            p.cutoff=4200;p.colour=0.12;p.instability=0.3;p.attack=650;p.decay=950;p.sustain=0.75;p.release=1400
+            p.envelopeAmount=0.8;p.envAttack=900;p.envDecay=1200;p.envSustain=0.4;p.setVoices(8)
+        case .brass:
+            p.wave = .saw;p.secondWave = .saw;p.mixB=0.48;p.detune=11;p.model = .ladder
+            p.cutoff=1450;p.envelopeAmount=2.1;p.envAttack=65;p.envDecay=270;p.envSustain=0.4
+            p.attack=38;p.decay=380;p.sustain=0.7;p.release=220;p.colour=0.16;p.setVoices(8)
+        case .lead:
+            p.wave = .pulse;p.secondWave = .saw;p.width=0.34;p.mixB=0.42;p.detune=17
+            p.cutoff=5600;p.resonance=0.25;p.model = .driven;p.colour=0.27;p.instability=0.12
+            p.attack=8;p.sustain=0.85;p.release=170;p.setVoices(4)
+        case .keys:
+            p.wave = .triangle;p.secondWave = .sine;p.mixB=0.35;p.oscillatorOctave=1
+            p.cutoff=3200;p.envelopeAmount=1.2;p.envDecay=320;p.attack=4;p.decay=600;p.sustain=0.28;p.release=280;p.setVoices(8)
+        }
+        return p
     }
 }
 struct Pad: Codable {

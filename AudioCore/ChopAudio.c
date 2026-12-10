@@ -13,6 +13,9 @@ typedef struct {
     int outputFrames, hop, phase;
     double pitch, grain, previousGrain,oscPhase,modPhase,frequency;
     float attackFrames,decayFrames,sustain,releaseCoeff,svfA,svfG,ic1,ic2,oscNorm;
+    double oscBPhase,subPhase,oscBRate,driftRate;
+    float filterEnv,filterEnvRelease,ic3,ic4,svfA2;
+    uint32_t noiseState;
 } Voice;
 typedef enum { LIMITER, RESET_METER, GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, DETAILS, PATTERN_LENGTH, OUTPUT_LEVEL, MIX, CLOCK, ARRANGE, TRANSPORT, TIMELINE_PLAY, TRACK_HIT, TRACK_RELEASE, KEYBOARD, HIT, RELEASE, AUDITION, STOP_AUDITION } Kind;
 typedef struct {
@@ -615,9 +618,70 @@ static inline float osc_sine(const CREngine *e,double phase) {
     phase-=floor(phase);double at=phase*2048;int i=(int)at;
     return e->sine[i]+(e->sine[i+1]-e->sine[i])*(float)(at-i);
 }
+// Band-limited discontinuities for explicit analogue waveforms. The old
+// additive morph stays available so saved projects retain their original sound.
+static inline double poly_blep(double t,double dt) {
+    if(dt<=0)return 0;
+    if(t<dt){double x=t/dt;return x+x-x*x-1;}
+    if(t>1-dt){double x=(t-1)/dt;return x*x+x+x+1;}
+    return 0;
+}
+static float analogue_wave(const CREngine *e,int wave,double t,double dt,double width) {
+    t-=floor(t);dt=fmin(.45,fmax(0,dt));
+    switch(wave) {
+        case 1:return osc_sine(e,t);
+        case 2: {
+            float x=0;
+            int harmonics=dt>0?(int)fmin(15,floor(.45/dt)):15;
+            for(int n=1;n<=harmonics;n+=2)x+=(n%4==1?1.f:-1.f)*osc_sine(e,t*n)/(n*n);
+            return x*.81f;
+        }
+        case 3:return (float)(2*t-1-poly_blep(t,dt));
+        case 4:width=.5;break;
+        case 5:width=fmax(.05,fmin(.95,width));break;
+        default:return osc_sine(e,t);
+    }
+    double edge=t-width;if(edge<0)edge+=1;
+    return (float)((t<width?1.:-1.)+poly_blep(t,dt)-poly_blep(edge,dt)-(2*width-1));
+}
+static inline float synth_soft(float x) {
+    return x/(1+.30f*fabsf(x));
+}
+static float synth_damping(CRSynth s) {
+    float r=clampf(s.resonance,0,1);
+    switch(s.character) {
+        case 1:return 1.41421356f-.95f*r;
+        case 2:return 1.8f-1.55f*r;
+        case 3:return 2.25f-1.85f*r;
+        default:return 2-1.8f*r;
+    }
+}
+static void synth_filter_coeff(Voice *v,CRSynth s,float cutoff) {
+    v->svfG=tanf(3.14159265f*clampf(cutoff,20,18000)/CR_RATE);
+    v->svfA=1/(1+v->svfG*(v->svfG+synth_damping(s)));
+    v->svfA2=1/(1+v->svfG*(v->svfG+1.41421356f));
+}
 static float synth_sample(CREngine *e,Voice *v) {
     CRSynth s=v->pad.synth;double f=v->frequency;float x=0;
-    if(s.mode==2) {
+    if(s.mode==0 && s.waveA>0) {
+        double rate=f/CR_RATE*v->driftRate;
+        double rateB=f/CR_RATE*v->oscBRate;
+        float a=rate<.45?analogue_wave(e,s.waveA,v->oscPhase,rate,s.pulseWidth):0;
+        float b=0;
+        if(s.oscMix>0 && rateB<.45)b=analogue_wave(e,s.waveB,v->oscBPhase,rateB,s.pulseWidth);
+        float mix=clampf(s.oscMix,0,1);
+        x=.72f*((1-mix)*a+mix*b);
+        v->oscBPhase+=rateB;v->oscBPhase-=floor(v->oscBPhase);
+        if(s.subLevel>0) {
+            x+=.45f*clampf(s.subLevel,0,1)*osc_sine(e,v->subPhase);
+            v->subPhase+=rate*.5;v->subPhase-=floor(v->subPhase);
+        }
+        if(s.noiseLevel>0) {
+            uint32_t r=v->noiseState;r^=r<<13;r^=r>>17;r^=r<<5;v->noiseState=r;
+            x+=.18f*clampf(s.noiseLevel,0,1)*((float)(r>>8)/8388607.5f-1);
+        }
+        x/=1+.45f*clampf(s.subLevel,0,1)+.18f*clampf(s.noiseLevel,0,1);
+    } else if(s.mode==2) {
         double ratio=clampf(s.ratio,.25f,16);
         double index=fmin(clampf(s.index,0,12),fmax(0,(.44*CR_RATE/f-1)/ratio-1));
         x=osc_sine(e,v->oscPhase+index*osc_sine(e,v->modPhase)/6.283185307179586);
@@ -636,15 +700,50 @@ static float synth_sample(CREngine *e,Voice *v) {
         }
         x*=v->oscNorm;
     }
-    v->oscPhase+=f/CR_RATE;v->oscPhase-=floor(v->oscPhase);
+    v->oscPhase+=f/CR_RATE*(s.mode==0 && s.waveA>0?v->driftRate:1);v->oscPhase-=floor(v->oscPhase);
+    // A separate filter envelope is evaluated at control rate to bound CPU
+    // cost with multiple voices; all filter modes are stable state-variable designs.
+    if(s.envAmount!=0) {
+        if(v->releasing)v->filterEnv*=v->filterEnvRelease;
+        else {
+            float a=fmaxf(1,clampf(s.filterAttack,.5f,5000)*CR_RATE/1000);
+            float d=fmaxf(1,clampf(s.filterDecay,1,5000)*CR_RATE/1000);
+            float sustain=clampf(s.filterSustain,0,1);
+            v->filterEnv=v->age<a?fminf(1,(v->age+1)/a):sustain+(1-sustain)*fmaxf(0,1-(v->age-a)/d);
+        }
+        if((v->age&31)==0) {
+            float cutoff=clampf(s.cutoff*exp2f(clampf(s.envAmount,-4,4)*v->filterEnv),20,18000);
+            synth_filter_coeff(v,s,cutoff);
+        }
+    }
+    float drive=clampf(s.characterDrive,0,1);
+    if(drive>0) {
+        float amount=1+drive*3;
+        if(s.character==2) x=(synth_soft(x*amount+.15f*drive)-synth_soft(.15f*drive))/(1+.7f*drive);
+        else x=synth_soft(x*amount)/(1+.7f*drive);
+    }
     float v3=x-v->ic2,v1=v->svfA*(v->ic1+v->svfG*v3),v2=v->ic2+v->svfG*v1;
     v->ic1=2*v1-v->ic1;v->ic2=2*v2-v->ic2;
+    float filtered=v2;
+    if(s.character==1) {
+        // Two cascaded low-pass sections: a warm 24 dB/oct response, not a
+        // circuit-calibrated model of any commercial synthesizer.
+        float y=v2-v->ic4;
+        float b=v->svfA2*(v->ic3+v->svfG*y);
+        float l=v->ic4+v->svfG*b;
+        v->ic3=2*b-v->ic3;v->ic4=2*l-v->ic4;
+        filtered=l;
+    } else if(s.filterMode==1)filtered=v1;
+    else if(s.filterMode==2) {
+        filtered=x-synth_damping(s)*v1-v2;
+    }
+    if(s.character==2)filtered=synth_soft(filtered*(1+.6f*drive));
     if(v->releasing)v->envelope*=v->releaseCoeff;
     else if(v->age<v->attackFrames)v->envelope=fminf(1,(v->age+1)/v->attackFrames);
     else v->envelope=v->sustain+(1-v->sustain)*fmaxf(0,1-(v->age-v->attackFrames)/v->decayFrames);
     v->age++;
     if(v->releasing && v->envelope<.0001f)v->active=false;
-    return v2*v->envelope;
+    return filtered*v->envelope;
 }
 static Voice *trigger(CREngine *e,int number,CRPad p,float velocity) {
     if (p.muted || (number>=0 && !audible(e,number))) return NULL;
@@ -666,18 +765,34 @@ static Voice *trigger(CREngine *e,int number,CRPad p,float velocity) {
             }
         }
         unsigned slot=e->nextVoice;
-        for(int i=0;i<VOICES;i++){slot=(e->nextVoice+i)%VOICES;if(!e->voices[slot].active)break;}
+        int limit=p.synth.voiceLimit, count=0, oldest=-1, released=-1;
+        if(limit>0) {
+            for(int i=0;i<VOICES;i++) {
+                Voice *old=&e->voices[i];
+                if(!old->active || !old->pad.synth.enabled || old->number!=number)continue;
+                count++;
+                if(oldest<0 || old->age>e->voices[oldest].age)oldest=i;
+                if(old->releasing && (released<0 || old->age>e->voices[released].age))released=i;
+            }
+        }
+        if(limit>0 && count>=limit && oldest>=0)slot=(unsigned)(released>=0?released:oldest);
+        else for(int i=0;i<VOICES;i++){slot=(e->nextVoice+i)%VOICES;if(!e->voices[slot].active)break;}
         e->nextVoice=(slot+1)%VOICES;
         Voice *v=&e->voices[slot];
-        *v=(Voice){.pad=p,.number=number,.active=true,.left=clampf(velocity,0,1),.right=clampf(velocity,0,1)};
+        float voiceGain=clampf(velocity,0,1);
+        if(limit>1)voiceGain*=sqrtf(2.f/fmaxf(2,limit));
+        *v=(Voice){.pad=p,.number=number,.active=true,.left=voiceGain,.right=voiceGain};
         v->frequency=440*pow(2,(clampf(p.synth.note+p.semitones,0,127)-69)/12.);
         v->attackFrames=fmaxf(1,clampf(p.synth.attack,.5f,5000)*CR_RATE/1000);
         v->decayFrames=fmaxf(1,clampf(p.synth.decay,1,5000)*CR_RATE/1000);
         v->sustain=clampf(p.synth.sustain,0,1);
         v->releaseCoeff=expf(-6.907755f/(clampf(p.synth.release,1,5000)*CR_RATE/1000));
-        v->svfG=tanf(3.14159265f*clampf(p.synth.cutoff,20,18000)/CR_RATE);
-        float k=2-1.8f*clampf(p.synth.resonance,0,1);
-        v->svfA=1/(1+v->svfG*(v->svfG+k));
+        synth_filter_coeff(v,p.synth,p.synth.cutoff);
+        v->noiseState=0x51f15e5du ^ (uint32_t)(slot*2654435761u) ^ (uint32_t)(p.synth.note*97);
+        double offset=((double)((v->noiseState>>8)&65535)/32767.5-1)*clampf(p.synth.drift,0,1)*8;
+        v->driftRate=exp2(offset/1200);
+        v->oscBRate=exp2((clampf(p.synth.detuneCents,-50,50)-offset*.7)/1200+clampf(p.synth.oscOctave,-2,2));
+        v->filterEnvRelease=expf(-6.907755f/(clampf(p.synth.filterRelease,1,5000)*CR_RATE/1000));
         float norm=0;for(int i=0;i<8;i++)norm+=fabsf(clampf(p.synth.harmonics[i],-1,1));
         v->oscNorm=p.synth.mode==1?1/fmaxf(1,norm):.55f;
         return v;
@@ -910,6 +1025,21 @@ static void consume(CREngine *e) {
                 uint64_t previous=e->solos;
                 if (c.pad.solo) e->solos |= bit; else e->solos &= ~bit;
                 if (e->pads[c.index].midiNotePlusOne!=c.pad.midiNotePlusOne || c.pad.isolated!=e->pads[c.index].isolated || c.pad.muted || (!c.pad.isolated && c.pad.level<=0)) note_off(e,c.index);
+                if(c.pad.synth.enabled && e->pads[c.index].synth.enabled) {
+                    for(int i=0;i<VOICES;i++) {
+                        Voice *v=&e->voices[i];
+                        if(!v->active || v->number!=c.index || !v->pad.synth.enabled)continue;
+                        CRSynth *old=&v->pad.synth, next=c.pad.synth;
+                        // Pitch and engine changes take effect on new notes. Continuous tone
+                        // controls follow held notes as well as the next trigger.
+                        if(old->character!=next.character) {v->ic3=0;v->ic4=0;}
+                        old->cutoff=next.cutoff;old->resonance=next.resonance;old->character=next.character;
+                        old->characterDrive=next.characterDrive;old->filterMode=next.filterMode;
+                        old->oscMix=next.oscMix;old->pulseWidth=next.pulseWidth;old->subLevel=next.subLevel;old->noiseLevel=next.noiseLevel;
+                        old->envAmount=next.envAmount;
+                        synth_filter_coeff(v,*old,old->cutoff*exp2f(clampf(old->envAmount,-4,4)*v->filterEnv));
+                    }
+                }
                 e->pads[c.index]=c.pad; e->baseLevel[c.index]=c.pad.level; e->basePan[c.index]=c.pad.pan;
                 if(e->automated[e->pattern][c.index] || e->holding[c.index]) recall(e,c.index);
                 if (previous!=e->solos)

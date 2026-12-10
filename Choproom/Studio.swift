@@ -65,7 +65,7 @@ import SwiftUI
         guard !playing,scenes.count<=128,scenes.allSatisfy({(0..<4).contains($0)}) else {return}
         session.arrangement=scenes;changed()
     }
-    func configureSynth(bank:Int,settings:SynthSettings = SynthSettings(),root:Int=48) {
+    func configureSynth(bank:Int,settings:SynthSettings = SynthSettings.productionInit,root:Int=48) {
         guard !playing,(0..<4).contains(bank),settings.valid else{return}
         let range=bank*16..<bank*16+16
         guard range.allSatisfy({n in
@@ -1119,7 +1119,7 @@ import SwiftUI
             setGroup(group)
             pad=slot;changed();return tr.id
         }
-        session.pads[slot]=kind == .instrument ? Pad(synth:SynthSettings(),synthNote:60,level:0.45,gate:true):Pad(level:0.65)
+        session.pads[slot]=kind == .instrument ? Pad(synth:SynthSettings.productionInit,synthNote:60,level:0.35,gate:true):Pad(level:0.65)
         draft.tracks.append(tr);session.trackSong=draft
         refreshMixerAudibility();cr_pad_fx(sound.core,Int32(slot),Rack().native)
         pad=slot;changed();return tr.id
@@ -1249,7 +1249,7 @@ import SwiftUI
                 var draft=song,p=session.pads[tr.strip]
                 draft.tracks[i].plugin=state;session.trackSong=draft
                 p.instrumentNote=state == nil ? nil:60;p.isolatedInstrument=state != nil
-                p.synth=state == nil ? SynthSettings():nil;p.synthNote=state == nil ? 60:nil
+                p.synth=state == nil ? SynthSettings.productionInit:nil;p.synthNote=state == nil ? 60:nil
                 session.pads[tr.strip]=p;syncPad(tr.strip)
             }
             changed();flush()

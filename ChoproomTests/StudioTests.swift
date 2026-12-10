@@ -97,6 +97,49 @@ import CoreMIDI
         XCTAssertTrue(native.synth.enabled);XCTAssertEqual(native.synth.note,29)
         XCTAssertEqual(native.synth.mode,2);XCTAssertEqual(native.choke,12)
     }
+    func testProductionSynthPatchRecallAndLegacyCompatibility() throws {
+        let old=SynthSettings()
+        let oldData=try JSONEncoder().encode(old)
+        let recalled=try JSONDecoder().decode(SynthSettings.self,from:oldData)
+        XCTAssertEqual(recalled.wave,.legacy)
+        XCTAssertEqual(recalled.native(note:48).waveA,0)
+        XCTAssertEqual(recalled.voiceCount,0)
+        for preset in LightSynthPreset.allCases {
+            let patch=preset.settings
+            XCTAssertTrue(patch.valid,preset.rawValue)
+            let encoded=try JSONEncoder().encode(patch)
+            let saved=try JSONDecoder().decode(SynthSettings.self,from:encoded)
+            XCTAssertEqual(saved,patch)
+            let native=saved.native(note:60)
+            XCTAssertEqual(native.waveA,Int32(patch.wave.rawValue))
+            XCTAssertEqual(native.character,Int32(patch.model.rawValue))
+            XCTAssertEqual(native.voiceLimit,Int32(patch.voiceCount))
+            XCTAssertEqual(native.envAmount,Float(patch.envelopeAmount))
+        }
+        var p=Session()
+        var patch=LightSynthPreset.stab.settings
+        patch.setVoices(16);patch.width=0.35;patch.detune=18;patch.filter = .bandPass
+        p.pads[0]=Pad(synth:patch,synthNote:60,level:0.35,gate:true)
+        let restored=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(p)).validated()
+        XCTAssertEqual(restored.pads[0].synth,patch)
+        XCTAssertEqual(SoundEngine.native(restored.pads[0],in:restored,number:0).synth.voiceLimit,16)
+    }
+
+    func testLightSynthLandscape() async throws {
+        let host=UIHostingController(rootView:LightSynthDesk(settings:LightSynthPreset.stab.settings,update:{_ in}).preferredColorScheme(.dark))
+        let window=UIWindow(frame:CGRect(x:0,y:0,width:820,height:260))
+        window.rootViewController=host;window.isHidden=false
+        defer{window.isHidden=true}
+        for size in [CGSize(width:580,height:220),CGSize(width:820,height:260),CGSize(width:1194,height:600)] {
+            window.frame=CGRect(origin:.zero,size:size);host.view.frame=window.bounds;window.layoutIfNeeded()
+            try await Task.sleep(for:.milliseconds(150))
+            let renderer=UIGraphicsImageRenderer(bounds:host.view.bounds)
+            let attachment=XCTAttachment(image:renderer.image{_ in host.view.drawHierarchy(in:host.view.bounds,afterScreenUpdates:true)})
+            attachment.name="Light Synth controls left waveform right-"+String(Int(size.width))
+            attachment.lifetime = .keepAlways;add(attachment)
+        }
+    }
+
     func testCreativeEffectsRestore() throws {
         var p=Session()
         p.rack.dualFilter=DualFilterSettings(highOn:true,lowOn:true,highHz:180,lowHz:6000,model:.ms20Early)
