@@ -485,6 +485,85 @@ import CoreMIDI
         let decoded=try JSONDecoder().decode(SongNote.self,from:Data(#"{"id":"ABCD0000-0000-0000-0000-000000000001","tick":0,"length":2,"key":60,"velocity":0.8}"#.utf8))
         XCTAssertEqual(decoded.chancePercent,100);XCTAssertNil(decoded.gateSample)
     }
+    func testClipChopFitAndIndependentRegions() throws {
+        var p=Session();p.tempo=120
+        var source=Sample(id:UUID(),name:"Disco",file:"disco.wav",frames:176400,peaks:[0.4],attacks:[0,22050,44100,176400],cuts:[22050,44100,176400])
+        var options=ChopOptions()
+        options.voices=[ChopVoice(),ChopVoice()]
+        options.voices[0].fit = .bar
+        options.voices[0].pitch = 3
+        source.chopOptions=options;p.samples=[source]
+        let t=SongTrack(name:"Chops",kind:.chops,strip:0)
+        p.pads[0]=Pad(sample:source.id,slice:0,chopRegion:source.region(0),level:0.5)
+        var song=TrackSong();song.tracks=[t]
+        let original=try XCTUnwrap(source.songRegion(0))
+        XCTAssertEqual(original.start,22050);XCTAssertEqual(original.end,44100)
+        XCTAssertEqual(original.pitch,3);XCTAssertEqual(original.timing,.bar)
+        let n=SongNote(tick:0,length:16,key:0,region:original)
+        let first=SongClip(track:t.id,name:"First",position:0,length:16,notes:[n])
+        let other=SongClip(track:t.id,name:"Other",position:16,length:16,notes:[n])
+        song.clips=[first,other]
+        var adjusted=original;adjusted.start=24000;adjusted.end=40000;adjusted.pitch=0;adjusted.fit = .clip
+        try song.setChop(clip:first.id,key:0,region:adjusted)
+        XCTAssertEqual(song.clip(first.id)?.region(for:0),adjusted)
+        XCTAssertEqual(song.clip(other.id)?.notes.first?.region,original)
+        XCTAssertEqual(song.clip(first.id)?.notes.first?.length,16)
+        let launch=try song.schedule(project:p,launch:[first.id])
+        let on=try XCTUnwrap(launch.events.first{!$0.release})
+        XCTAssertEqual(on.start,24000);XCTAssertEqual(on.end,40000)
+        XCTAssertEqual(on.fitFrames,88200);XCTAssertTrue(on.stretch)
+        XCTAssertEqual(launch.events.last?.frame,88200)
+        var fixed=adjusted;fixed.fit = .twoBeats
+        try song.setChop(clip:first.id,key:0,region:fixed)
+        let short=try song.schedule(project:p,launch:[first.id])
+        XCTAssertEqual(short.events.first?.fitFrames,44100)
+        XCTAssertEqual(song.clip(first.id)?.notes.first?.length,8)
+        var unused=SongClip(track:t.id,name:"New",position:nil,length:32)
+        song.clips.append(unused)
+        try song.setChop(clip:unused.id,key:0,region:adjusted,addAtStart:true)
+        unused=try XCTUnwrap(song.clip(unused.id))
+        XCTAssertEqual(unused.notes.first?.length,32)
+        XCTAssertEqual(try song.schedule(project:p,launch:[unused.id]).events.first?.fitFrames,176400)
+        p.trackSong=song
+        let restored=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(p)).validated()
+        XCTAssertEqual(restored.trackSong?.clip(first.id)?.region(for:0),fixed)
+        XCTAssertEqual(restored.trackSong?.clip(other.id)?.notes.first?.region,original)
+        XCTAssertEqual(restored.samples.first?.cuts,source.cuts)
+    }
+
+    func testLiveClipChopEditQueuesNextLoop() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root,trackFirst:true);await studio.open()
+        defer{studio.suspend()}
+        let url=root.appendingPathComponent("Test tone.wav")
+        let buffer=try XCTUnwrap(AVAudioPCMBuffer(pcmFormat:SampleIO.format,frameCapacity:22050))
+        buffer.frameLength=22050
+        for ch in 0..<2 {
+            for i in 0..<22050 {buffer.floatChannelData![ch][i]=Float(0.2*sin(Double(i)*440*2*Double.pi/44100))}
+        }
+        let file=try SampleIO.output(url);try file.write(from:buffer)
+        let id=try XCTUnwrap(studio.addSongTrack(.chops))
+        await studio.importSongSample(url,to:id)
+        let tr=try XCTUnwrap(studio.song.track(id))
+        let clipID=try XCTUnwrap(studio.createSongClip(track:id,length:16,library:true))
+        XCTAssertNotNil(studio.toggleSongNote(clip:clipID,key:0,tick:0))
+        let region=try XCTUnwrap(studio.song.clip(clipID)?.notes.first?.region)
+        studio.playTrackSong(launch:[clipID])
+        try await Task.sleep(for:.milliseconds(100))
+        XCTAssertTrue(studio.jamPlayback)
+        var adjusted=region;adjusted.start=1024;adjusted.end=18000;adjusted.fit = .clip
+        studio.editClipChop(clipID,key:0,region:adjusted)
+        try await Task.sleep(for:.milliseconds(200))
+        XCTAssertTrue(studio.playing)
+        XCTAssertEqual(studio.song.clip(clipID)?.notes.first?.region,adjusted)
+        XCTAssertEqual(studio.song.clip(clipID)?.notes.first?.length,16)
+        let future=try XCTUnwrap(studio.makeSongNote(track:tr,key:0,tick:8,length:1,velocity:0.8,clip:studio.song.clip(clipID)))
+        XCTAssertEqual(future.region,adjusted);XCTAssertEqual(future.length,8)
+        studio.stopTrackSong()
+        XCTAssertFalse(studio.playing)
+    }
+
     func testIndependentTrackSongAndClipEdits() throws {
         var project=Session();var song=TrackSong()
         for n in 0..<9 {

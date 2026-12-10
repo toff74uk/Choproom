@@ -1120,7 +1120,7 @@ struct SongNoteDesk:View {
                 let value=Int(min(range.upperBound,max(range.lowerBound,relative ? Double(note[keyPath:key])+delta:target)).rounded())
                 if label=="Chance"{note.probability=value}
                 else if label=="Ratchets"{note.ratchets=value}
-                else {note.length=min(current.length-note.tick,value);if isSample{note.gateSample=true}}
+                else {note.length=min(current.length-note.tick,value);if isSample{note.gateSample=true};if note.region?.timing.fitted==true{note.region?.fit = .note}}
             }
         }),compact:true,onEditingChanged:editKnob,resetValue:label=="Chance" ? 1:0).frame(width:88)
     }
@@ -1134,6 +1134,7 @@ struct SongNoteDesk:View {
             case "Length":
                 n.length=Int(min(Double(current.length-n.tick),max(1,relative ? Double(n.length)+value:value)).rounded())
                 if isSample{n.gateSample=true}
+                if n.region?.timing.fitted==true{n.region?.fit = .note}
             case "Ratchets":n.ratchets=Int(min(8,max(1,relative ? Double(n.repeatCount)+value:value)).rounded())
             default:break
             }
@@ -1141,7 +1142,7 @@ struct SongNoteDesk:View {
     }
     private func moveSelected(_ offset:Int) {
         guard selected.allSatisfy({$0.tick+offset>=0 && $0.tick+$0.length+offset<=current.length}) else{return}
-        editSelected{$0.tick+=offset};anchorTick=max(0,min(current.length-1,anchorTick+offset))
+        editSelected{note in note.tick+=offset;TrackSong.applyTiming(&note,clipLength:current.length)};anchorTick=max(0,min(current.length-1,anchorTick+offset))
     }
     private func transposeSelected(_ offset:Int) {
         guard selected.allSatisfy({(0...127).contains($0.key+offset)}) else{return}
@@ -1155,7 +1156,7 @@ struct SongNoteDesk:View {
                 var n=source;n.id=UUID();n.tick=at+source.tick-first
                 guard (0..<current.length).contains(n.tick),notes.count<8192,
                       !notes.contains(where:{$0.tick==n.tick && $0.key==n.key}) else{continue}
-                n.length=min(n.length,current.length-n.tick);notes.append(n);inserted.insert(n.id)
+                n.length=min(n.length,current.length-n.tick);TrackSong.applyTiming(&n,clipLength:current.length);notes.append(n);inserted.insert(n.id)
             }
         }
         selectedNotes=inserted
@@ -1202,7 +1203,7 @@ struct SongNoteDesk:View {
                     if !studio.playing,!selecting,let n=selection,let row=keys.firstIndex(of:n.key){
                         SongNoteEndHandle(length:n.length,maxLength:current.length-n.tick,stepWidth:stepWidth){
                             let newLength=$0
-                            editSelected{note in note.length=newLength;if isSample{note.gateSample=true}}
+                            editSelected{note in note.length=newLength;if isSample{note.gateSample=true};if note.region?.timing.fitted==true{note.region?.fit = .note}}
                         }
                         .frame(width:18,height:max(20,rowHeight-3))
                         .position(x:labelWidth+CGFloat(n.tick+n.length)*stepWidth-9,y:24+CGFloat(row)*rowHeight+rowHeight/2)
@@ -1350,6 +1351,7 @@ private struct SampleImportBrowser:View {
         return ["wav","wave","aif","aiff","aifc","m4a","mp3","caf","flac","aac","alac","mp4"].contains(url.pathExtension.lowercased())
     }
     private func browse(_ url:URL) {
+        stop();selected=nil
         do {
             let list=try FileManager.default.contentsOfDirectory(at:url,includingPropertiesForKeys:[.isDirectoryKey],options:[.skipsHiddenFiles])
             entries=list.filter{isFolder($0) || isAudio($0)}.sorted{
@@ -1525,10 +1527,17 @@ private struct SongSampleDesk:View{
     private var clipNote:SongNote? {editingClip ? currentClip?.notes.first(where:{$0.key==chopKey}):nil}
     private var remainingTicks:Int? {editingClip ? currentClip.map{max(1,$0.length-(clipNote?.tick ?? 0))}:nil}
     private func selectChop(_ key:Int,audition:Bool=false) {
+        auditionWork?.cancel()
         studio.stopChopPreview()
         if editingClip{chopKey=key}
         else{studio.slice=key;chopKey=key}
-        if audition{previewSelected()}
+        if audition {
+            let r=editingClip ? currentClip?.region(for:key) ?? baseSource?.songRegion(key):baseSource?.songRegion(key)
+            if let r {
+                let n=editingClip ? currentClip?.notes.first(where:{$0.key==key}):nil
+                studio.previewSongRegion(r,noteTicks:n?.length,clipTicks:editingClip ? currentClip.map{max(1,$0.length-(n?.tick ?? 0))}:nil,repeatPreview:repeatPreview)
+            }
+        }
     }
     private func previewSelected() {
         guard let r=selectedChop else{return}
@@ -1545,8 +1554,14 @@ private struct SongSampleDesk:View{
             let key=part
             studio.editChops{map in
                 guard map.options.voices.indices.contains(key) else{return}
-                map.move(key,to:region.start,frames:s.frames)
-                map.move(key+1,to:region.end,frames:s.frames)
+                // Move the outer boundary first when the selection moves forward.
+                if region.start>map.cuts[key] {
+                    map.move(key+1,to:region.end,frames:s.frames)
+                    map.move(key,to:region.start,frames:s.frames)
+                }else{
+                    map.move(key,to:region.start,frames:s.frames)
+                    map.move(key+1,to:region.end,frames:s.frames)
+                }
                 map.options.voices[key].pitch=region.pitch
                 map.options.voices[key].reverse=region.reverse
                 map.options.voices[key].stretch=region.stretch
@@ -1592,10 +1607,10 @@ private struct SongSampleDesk:View{
                 if track.kind == .chops{
                     HStack(spacing:5){
                         if currentClip != nil {
-                            Button("Clip"){clipScope=true;studio.stopChopPreview();chopKey=currentClip?.notes.first?.key ?? 0}
+                            Button("This clip"){clipScope=true;auditionWork?.cancel();studio.stopChopPreview();chopKey=currentClip?.notes.first?.key ?? 0}
                                 .buttonStyle(FXButtonStyle(active:editingClip))
-                            Button("Source"){
-                                clipScope=false;studio.stopChopPreview()
+                            Button("Original"){
+                                clipScope=false;auditionWork?.cancel();studio.stopChopPreview()
                                 if let id=pad.sample{studio.selectSample(id)}
                             }.buttonStyle(FXButtonStyle(active:!editingClip)).disabled(studio.playing)
                         }
@@ -1668,7 +1683,11 @@ private struct SongSampleDesk:View{
                         Toggle("Reverse",isOn:Binding(get:{r.reverse},set:{v in updateRegion{$0.reverse=v}})).toggleStyle(.button)
                         Toggle("Stretch",isOn:Binding(get:{r.stretch},set:{v in updateRegion{$0.stretch=v}})).toggleStyle(.button)
                         Spacer(minLength:0)
-                        Button("Preview",systemImage:"speaker.wave.2"){studio.previewSongRegion(r,noteTicks:currentClip?.notes.first?.length,clipTicks:currentClip?.length)}
+                        Button("Preview",systemImage:"speaker.wave.2"){
+                            var audition=r
+                            if track.kind == .audio && audition.stretch && currentClip != nil {audition.fit = .note}
+                            studio.previewSongRegion(audition,noteTicks:currentClip?.notes.first?.length,clipTicks:currentClip?.length)
+                        }
                         Button("Stop",systemImage:"stop.fill"){studio.stopChopPreview()}
                     }.font(.caption).buttonStyle(.bordered).disabled(studio.playing)
                     if track.kind == .audio,let c=clip,c.track==track.id,let n=c.notes.first {
@@ -1698,12 +1717,18 @@ private struct SongSampleDesk:View{
                               setProbability:{studio.editSongNote(clip:c.id,note:n.id,probability:$0)})
         }.frame(height:42).background(Paint.panel).disabled(studio.playing)
     }
+    private func nudgeChop(_ frames:Int) {
+        guard let s=source,let r=selectedChop else{return}
+        let length=r.end-r.start
+        let start=min(s.frames-length,max(0,r.start+frames))
+        editSelectedChop{$0.start=start;$0.end=start+length}
+    }
     private func chopControls(_ s:Sample)->some View{
         VStack(spacing:3){
             HStack(spacing:4){
                 Button("Preview",systemImage:"play.fill"){previewSelected()}.buttonStyle(FXButtonStyle())
                     .disabled(selectedChop==nil)
-                Button("Stop",systemImage:"stop.fill"){studio.stopChopPreview()}.buttonStyle(FXButtonStyle())
+                Button("Stop",systemImage:"stop.fill"){auditionWork?.cancel();studio.stopChopPreview()}.buttonStyle(FXButtonStyle())
                 Button(repeatPreview ? "Loop ON":"Loop"){repeatPreview.toggle();if repeatPreview{previewSelected()}else{studio.stopChopPreview()}}
                     .buttonStyle(FXButtonStyle(active:repeatPreview))
                 Button(livePreview ? "Auto audition ON":"Auto audition"){livePreview.toggle()}.buttonStyle(FXButtonStyle(active:livePreview))
@@ -1714,6 +1739,20 @@ private struct SongSampleDesk:View{
                     }
                 }.buttonStyle(FXButtonStyle())
                 Button("Fit"){span=1;origin=0}.buttonStyle(FXButtonStyle())
+                Menu("Trim",systemImage:"scissors"){
+                    Button("Snap start to transient"){
+                        if let r=selectedChop,let nearest=s.attacks.filter({$0<r.end}).min(by:{abs($0-r.start)<abs($1-r.start)}) {
+                            editSelectedChop{$0.start=nearest}
+                        }
+                    }
+                    Button("Snap end to transient"){
+                        if let r=selectedChop,let nearest=s.attacks.filter({$0>r.start}).min(by:{abs($0-r.end)<abs($1-r.end)}) {
+                            editSelectedChop{$0.end=nearest}
+                        }
+                    }
+                    Button("Nudge earlier 1 ms"){nudgeChop(-44)}
+                    Button("Nudge later 1 ms"){nudgeChop(44)}
+                }.disabled(!canEdit || selectedChop==nil)
                 if !editingClip {
                     Menu{
                         Button("Add marker"){addMarker.toggle()}

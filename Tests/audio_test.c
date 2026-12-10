@@ -742,7 +742,38 @@ static void synth_performance_tests(void) {
     assert(energy(left,1000,8192)>1);
     cr_destroy(e);puts("Native synth live pitch bend, assignable rocker and third oscillator passed.");
 }
+static void selected_chop_fit_tests(void) {
+    CREngine *e=cr_create();assert(e);
+    enum {SOURCE=16000,BEGIN=800,END=11825,FIT=44100};
+    static float wave[SOURCE*2];
+    for(int i=0;i<SOURCE;i++){
+        float x=i>=BEGIN && i<END?.35f*sinf((i-BEGIN)*2*3.141592653589793*440/CR_RATE):.9f;
+        wave[2*i]=wave[2*i+1]=x;
+    }
+    assert(cr_load(e,0,wave,SOURCE));
+    // Preview never reads the unrelated audio before or after the selection.
+    CRPad p={.clip=0,.start=BEGIN,.end=END,.level=.6f};
+    assert(cr_audition(e,p));cr_render(e,left,right,1024);
+    int pos=cr_audition_frame(e);assert(pos>=BEGIN&&pos<END);
+    for(int i=64;i<1024;i++)assert(fabsf(left[i])<.211f);
+    assert(cr_stop_audition(e));cr_render(e,left,right,512);
+    assert(cr_audition_frame(e)<0);
+    assert(cr_pad(e,0,(CRPad){.clip=0,.start=0,.end=SOURCE,.level=.6f}));
+    CRTrackEvent event={.strip=0,.token=1,.clip=0,.start=BEGIN,.end=END,.velocity=1,.stretch=true,.fitFrames=FIT};
+    assert(cr_timeline_set(e,&event,1,FIT+512,false));assert(cr_timeline_play(e));
+    cr_render(e,left,right,FIT+256);
+    assert(energy(left,FIT-512,FIT)>.1);
+    assert(energy(left,FIT,FIT+256)==0);
+    int crossings=0;
+    for(int i=4000;i<FIT-4000;i++){
+        assert(fabsf(left[i])<.211f);
+        if(left[i-1]<=0&&left[i]>0)crossings++;
+    }
+    assert(fabs((double)crossings*CR_RATE/(FIT-8000)-440)<22);
+    cr_destroy(e);puts("Chop preview region, exact musical fit and pitch preservation passed.");
+}
 int main(void) {
+    selected_chop_fit_tests();
     live_jam_switch_tests();
     extended_delay_tests();
     extended_limiter_tests();

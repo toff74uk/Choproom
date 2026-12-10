@@ -622,7 +622,7 @@ bool cr_timeline_play_seeded(CREngine *e,uint32_t seed){
 bool cr_timeline_play(CREngine *e){return cr_timeline_play_seeded(e,0x51f15e5du);}
 int64_t cr_timeline_frame(const CREngine *e){return atomic_load(&e->visibleTimeline);}
 bool cr_track_hit(CREngine *e,CRTrackEvent v){
-    if(v.strip<0||v.strip>=CR_PADS||v.note<0||v.note>127||v.clip< -1||v.clip>=CR_CLIPS)return false;
+    if(v.strip<0||v.strip>=CR_PADS||v.note<0||v.note>127||v.clip< -1||v.clip>=CR_CLIPS||v.fitFrames<0)return false;
     return send(e,(Command){.kind=TRACK_HIT,.track=v});
 }
 bool cr_track_release(CREngine *e,int strip,int token,int note){

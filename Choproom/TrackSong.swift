@@ -215,6 +215,9 @@ struct TrackSong:Codable {
             }
             a.notes.append(l)
         }
+        let aLength=a.length,bLength=b.length
+        for j in a.notes.indices{Self.applyTiming(&a.notes[j],clipLength:aLength)}
+        for j in b.notes.indices{Self.applyTiming(&b.notes[j],clipLength:bLength)}
         clips[i]=a;clips.append(b);return b.id
     }
     static func applyTiming(_ n:inout SongNote,clipLength:Int) {
@@ -226,10 +229,13 @@ struct TrackSong:Codable {
         guard let i=clips.firstIndex(where:{$0.id==id}),track(clips[i].track)?.kind == .chops,
               (0..<128).contains(key) else{throw StudioError("Select a chop clip first.")}
         var c=clips[i],overrides=c.chopOverrides ?? [:]
+        let clipLength=c.length
         overrides[key]=region;c.chopOverrides=overrides
         for j in c.notes.indices where c.notes[j].key==key {
+            let wasFitted=c.notes[j].region?.timing.fitted==true
             c.notes[j].region=region
-            Self.applyTiming(&c.notes[j],clipLength:c.length)
+            if wasFitted && !region.timing.fitted {c.notes[j].gateSample=false}
+            Self.applyTiming(&c.notes[j],clipLength:clipLength)
         }
         if addAtStart && !c.notes.contains(where:{$0.key==key && $0.tick==0}) {
             var note=SongNote(tick:0,length:1,key:key,velocity:0.8,region:region)
@@ -276,6 +282,7 @@ struct TrackSong:Codable {
             }else if track.kind == .audio && r.stretch {
                 let target=Double(note.length)*60*Double(sampleRate)/(4*project.tempo)
                 v.durationRatio=Float(max(0.25,min(4,target/Double(r.end-r.start))))
+                v.fitFrames=r.fittedFrames(ticks:note.length,tempo:project.tempo)
             }
         }
         return v
