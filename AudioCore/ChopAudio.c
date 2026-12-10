@@ -945,7 +945,7 @@ static void timeline_notes_off(CREngine *e) {
     for(int n=0;n<CR_PADS;n++)for(int k=0;k<128;k++)if(e->timelineNotes[n][k]) {
         e->timelineNotes[n][k]=0;emit(e,n,0x80,k,0);
     }
-    for(int i=0;i<VOICES;i++)if(e->voices[i].active&&e->voices[i].token)e->voices[i].releasing=true;
+    for(int i=0;i<VOICES;i++)if(e->voices[i].active&&e->voices[i].token>0)e->voices[i].releasing=true;
 }
 static bool timeline_chance(CREngine *e,uint8_t chance) {
     if(!chance||chance>=101)return true;
@@ -1336,6 +1336,11 @@ int cr_prepare_block(CREngine *e,int limit) {
     e->eventCount=0; e->offset=0; consume(e); e->prepared=true;
     if(e->timelinePlaying) {
         int64_t remaining=e->timelineLength-e->timelineFrame;
+        if(e->timelineLoop && atomic_load(&e->pendingTimeline)) {
+            int64_t bar=(int64_t)llround(CR_RATE*240./e->bpm);
+            int64_t next=bar-e->timelineFrame%bar;
+            if(next>0 && next<remaining)remaining=next;
+        }
         if(remaining>0&&remaining<limit)return (int)remaining;
         return limit;
     }

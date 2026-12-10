@@ -626,8 +626,7 @@ struct FXMenu: View {
             }.padding(.horizontal,5).frame(width:width,height:showTitle ? 40:32)
                 .background(Paint.raised,in:RoundedRectangle(cornerRadius:3))
                 .contentShape(Rectangle())
-        }.menuStyle(.borderlessButton)
-            .buttonStyle(.plain)
+        }.buttonStyle(.plain)
             .accessibilityLabel(title).accessibilityValue(value)
             .disabled(options.isEmpty)
     }

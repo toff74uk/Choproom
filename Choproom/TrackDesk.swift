@@ -1428,6 +1428,30 @@ private struct SongSampleDesk:View{
     }
 }
 // Shared native synth desk, used by the track-first and legacy bank workspaces.
+private struct SynthHardwareKnob:View {
+    let label:String,readout:String
+    @Binding var value:Double
+    @State private var origin:Double?
+    var body:some View {
+        VStack(spacing:4){
+            Text(label).font(.system(size:11,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+            ZStack{
+                Circle().trim(from:0,to:0.75).stroke(Color(white:0.12),lineWidth:3).rotationEffect(.degrees(135))
+                Circle().trim(from:0,to:0.75*max(0,min(1,value))).stroke(Paint.wave,lineWidth:3).rotationEffect(.degrees(135))
+                Circle().fill(Paint.panel).frame(width:29,height:29)
+                Capsule().fill(.white).frame(width:2,height:10).offset(y:-9).rotationEffect(.degrees(-135+270*value))
+            }.frame(width:39,height:39)
+            Text(readout).font(.system(size:12,weight:.medium,design:.monospaced)).lineLimit(1).minimumScaleFactor(0.75)
+        }.frame(maxWidth:.infinity,minHeight:70).padding(4)
+        .background(Paint.raised,in:RoundedRectangle(cornerRadius:4))
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance:0).onChanged{g in
+            if origin==nil{origin=value};value=min(1,max(0,(origin ?? value)-g.translation.height/120))
+        }.onEnded{_ in origin=nil})
+        .accessibilityElement(children:.ignore).accessibilityLabel(label).accessibilityValue(readout)
+        .accessibilityAdjustableAction{d in value=min(1,max(0,value+(d == .increment ? 0.025:-0.025)))}
+    }
+}
 struct LightSynthDesk:View {
     let settings:SynthSettings
     let update:(SynthSettings)->Void
@@ -1440,16 +1464,17 @@ struct LightSynthDesk:View {
     private func binding<T>(_ key:WritableKeyPath<SynthSettings,T>)->Binding<T>{
         Binding(get:{settings[keyPath:key]},set:{v in edit{$0[keyPath:key]=v}})
     }
-    private func dial(_ label:String,_ key:WritableKeyPath<SynthSettings,Double>,_ limits:ClosedRange<Double>,_ format:String,log:Bool=false)->some View{
+    private func dial(_ label:String,_ key:WritableKeyPath<SynthSettings,Double>,_ limits:ClosedRange<Double>,_ format:String,log logarithmic:Bool=false)->some View{
         let value=settings[keyPath:key]
-        return VStack(spacing:3) {
-            Text(label).font(.system(size:11,weight:.medium)).lineLimit(1).minimumScaleFactor(0.8)
-            ParameterKnob(label:label,readout:String(format:format,value),
-                          value:Binding(get:{settings[keyPath:key]},set:{v in
-                activeParameter=label+"  "+String(format:format,v);edit{$0[keyPath:key]=v}
-            }),range:limits,logarithmic:log)
-        }.frame(minWidth:88,maxWidth:.infinity,minHeight:78).padding(4)
-            .background(Paint.raised,in:RoundedRectangle(cornerRadius:4))
+        let low=logarithmic ? log(limits.lowerBound):limits.lowerBound
+        let high=logarithmic ? log(limits.upperBound):limits.upperBound
+        return SynthHardwareKnob(label:label,readout:String(format:format,value),value:Binding(get:{
+            let bounded=min(limits.upperBound,max(limits.lowerBound,settings[keyPath:key]))
+            return ((logarithmic ? log(bounded):bounded)-low)/(high-low)
+        },set:{fraction in
+            let raw=low+fraction*(high-low),v=logarithmic ? exp(raw):raw
+            activeParameter=label+"  "+String(format:format,v);edit{$0[keyPath:key]=v}
+        })).frame(minWidth:88,maxWidth:.infinity)
     }
     private func chooser<T:Hashable>(_ name:String,_ key:WritableKeyPath<SynthSettings,T>,_ choices:[T],_ title:@escaping(T)->String)->some View {
         fxChoice(name,selection:binding(key),values:choices,width:116,label:title)
@@ -1666,8 +1691,10 @@ private struct SynthPerformanceKeyboard:View {
                 Text("C\(octave)").font(.caption2)
                 Button("Oct −"){octave=max(0,octave-1)}.buttonStyle(FXButtonStyle())
             }.frame(width:52)
-            SynthRocker(title:"PITCH",valueText:String(format:"%+.1f st",(bend-0.5)*2*Double(settings.bendRange)),spring:true,center:0.5,value:$bend)
-            SynthRocker(title:settings.rockerTarget.title,valueText:String(format:"%.0f%%",wheel*100),spring:false,center:0,value:$wheel)
+            if track.plugin == nil {
+                SynthRocker(title:"PITCH",valueText:String(format:"%+.1f st",(bend-0.5)*2*Double(settings.bendRange)),spring:true,center:0.5,value:$bend)
+                SynthRocker(title:settings.rockerTarget.title,valueText:String(format:"%.0f%%",wheel*100),spring:false,center:0,value:$wheel)
+            }
             GeometryReader{geo in
                 let keyWidth=geo.size.width/14
                 ZStack(alignment:.topLeading){

@@ -119,10 +119,17 @@ import CoreMIDI
         var p=Session()
         var patch=LightSynthPreset.stab.settings
         patch.setVoices(16);patch.width=0.35;patch.detune=18;patch.filter = .bandPass
+        patch.thirdWave = .triangle;patch.mixC=0.24;patch.tuneC = -12
+        patch.tracking=0.55;patch.lfoAmount=0.2;patch.lfoTarget = .cutoff
+        patch.rockerTarget = .resonance;patch.rockerAmount=0.8;patch.bendRange=7
         p.pads[0]=Pad(synth:patch,synthNote:60,level:0.35,gate:true)
         let restored=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(p)).validated()
         XCTAssertEqual(restored.pads[0].synth,patch)
-        XCTAssertEqual(SoundEngine.native(restored.pads[0],in:restored,number:0).synth.voiceLimit,16)
+        let native=SoundEngine.native(restored.pads[0],in:restored,number:0).synth
+        XCTAssertEqual(native.voiceLimit,16)
+        XCTAssertEqual(native.waveC,2);XCTAssertEqual(native.oscMixC,Float(0.24))
+        XCTAssertEqual(native.wheelTarget,Int32(SynthModTarget.resonance.rawValue))
+        XCTAssertEqual(restored.pads[0].synth?.bendRange,7)
     }
 
     func testJamExplicitEmptyCellsPersistWithoutChangingArrange() async throws {
@@ -205,9 +212,27 @@ import CoreMIDI
             try await Task.sleep(for:.milliseconds(150))
             let renderer=UIGraphicsImageRenderer(bounds:host.view.bounds)
             let attachment=XCTAttachment(image:renderer.image{_ in host.view.drawHierarchy(in:host.view.bounds,afterScreenUpdates:true)})
-            attachment.name="Light Synth controls left waveform right-"+String(Int(size.width))
+            attachment.name="Light Synth hardware-style controls-"+String(Int(size.width))
             attachment.lifetime = .keepAlways;add(attachment)
         }
+    }
+
+    func testDelayAndLimiterAdvancedRecall() throws {
+        var p=Session()
+        var echo=DelaySettings();echo.pingPong=true;echo.sync=false;echo.time=725;echo.feedback=0.76;echo.highCut=3200
+        p.rack.echo=echo;p.rack.delay=0.45
+        var limiter=MasterLimit();limiter.character = .punch;limiter.hold=42;limiter.link=0.6;limiter.dcFilter=true
+        p.limiter=limiter
+        let restored=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(p)).validated()
+        XCTAssertEqual(restored.rack.echo,echo)
+        XCTAssertEqual(restored.rack.native.echo.timeMS,725)
+        XCTAssertTrue(restored.rack.native.echo.pingPong)
+        XCTAssertEqual(restored.limiter?.character,.punch)
+        XCTAssertEqual(restored.limiter?.hold,42)
+        XCTAssertEqual(restored.limiter?.link,0.6)
+        XCTAssertEqual(restored.limiter?.dcFilter,true)
+        XCTAssertNil(Rack().echo)
+        XCTAssertEqual(MasterLimit().character,.legacy)
     }
 
     func testCreativeEffectsRestore() throws {

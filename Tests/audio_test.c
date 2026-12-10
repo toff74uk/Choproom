@@ -630,7 +630,123 @@ static void timeline_event_controls_tests(void) {
     assert(ons==1 && offs==1);
     cr_destroy(e);puts("Per-event gate, velocity, 0/50/100% chance, repeatable seed and safe skipped MIDI release passed.");
 }
+static void live_jam_switch_tests(void) {
+    CREngine *e=cr_create();assert(e);
+    float wave[1024];for(int i=0;i<1024;i++)wave[i]=.4f;
+    assert(cr_load(e,0,wave,512));
+    assert(cr_pad(e,0,(CRPad){.clip=0,.end=512,.level=.5f}));
+    assert(cr_pad(e,1,(CRPad){.clip=0,.end=512,.level=.25f}));
+    assert(cr_clock(e,120,0,0));
+    CRTrackEvent first={.frame=0,.strip=0,.token=1,.clip=0,.start=0,.end=512,.velocity=1,.durationRatio=1,.chancePlusOne=101};
+    CRTrackEvent next=first;next.strip=1;
+    int64_t bar=CR_RATE*2;
+    assert(cr_timeline_set(e,&first,1,2*bar,true));
+    assert(cr_timeline_play(e));cr_render(e,left,right,1024);
+    assert(fabsf(left[64]-.2f)<.0001f);
+    assert(cr_timeline_queue(e,&first,1,bar));
+    assert(cr_timeline_queue(e,&next,1,bar)); // most recent request wins
+    assert(cr_timeline_pending(e));
+    cr_render(e,left,right,(int)bar-1024);
+    assert(cr_timeline_pending(e));
+    cr_render(e,left,right,512);
+    assert(!cr_timeline_pending(e));assert(fabsf(left[64]-.1f)<.0001f);
+    assert(cr_timeline_frame(e)==512);
+    assert(cr_timeline_queue(e,&first,1,bar));
+    // Stop must not depend on spare space in the ordinary control queue.
+    int queued=0;while(cr_output_level(e,1))queued++;
+    assert(queued>100);
+    cr_timeline_stop(e);cr_render(e,left,right,256);
+    assert(!cr_timeline_pending(e));assert(cr_timeline_frame(e)==-1);
+    cr_destroy(e);
+    puts("Jam live bar switch, latest selection and priority stop passed.");
+}
+static void extended_delay_tests(void) {
+    static float signal[N],a[N],b[N],c[N],d[N];
+    memset(signal,0,sizeof(signal));signal[0]=.5f;
+    CRMix m={.cutoff=18000,.delay=1,.echo={.enabled=true,.timeMS=50,.feedback=.6f,.lowCut=20,.highCut=18000}};
+    effect_signal(m,signal,12000,a,b);
+    assert(energy(a,0,2205)==0);
+    assert(energy(a,2205,2400)>.01 && energy(a,4410,4600)>.001);
+    m.echo.pingPong=true;
+    effect_signal(m,signal,12000,c,d);
+    assert(energy(c,2205,2300)>.001);
+    assert(energy(d,2205,2300)==0);
+    assert(energy(d,4410,4600)>.001);
+    m.echo.sync=true;m.echo.beats=.25f;
+    effect_signal(m,signal,12000,c,d); // 100 BPM default
+    assert(energy(c,0,6615)==0 && energy(c,6615,6800)>.001);
+    m.bypassMask=CR_BYPASS_DELAY;
+    effect_signal(m,signal,12000,c,d);
+    for(int i=0;i<12000;i++)assert(c[i]==signal[i]);
+    puts("Advanced delay time, sync, feedback, ping pong and bypass passed.");
+}
+static void extended_limiter_tests(void) {
+    CREngine *e=cr_create();assert(e);
+    const float ceiling=powf(10,-6.f/20);
+    assert(cr_limiter_advanced(e,true,0,-6,100,0,128,0,0,0,false));
+    cr_begin_block(e,left,right,128);
+    for(int i=0;i<128;i++){left[i]=.8f;right[i]=.2f;}
+    cr_scale_output(e,left,right,128);
+    assert(fabsf(left[100]-ceiling)<.0001f && fabsf(right[100]-.2f)<.0001f);
+    assert(cr_limiter_advanced(e,true,0,-6,100,0,128,2,0,1,false));
+    cr_begin_block(e,left,right,128);
+    for(int i=0;i<128;i++){left[i]=.8f;right[i]=.2f;}
+    cr_scale_output(e,left,right,128);
+    assert(fabsf(right[100]-.2f*ceiling/.8f)<.0001f);
+    assert(cr_limiter_monitor(e,2));cr_begin_block(e,left,right,128);
+    for(int i=0;i<128;i++){left[i]=.8f;right[i]=.2f;}
+    cr_scale_output(e,left,right,128);
+    assert(fabsf(left[100]-(.8f-ceiling))<.0001f);
+    assert(cr_limiter_monitor(e,0));
+    cr_destroy(e);
+    // Every recovery style must preserve the reconstruction-aware peak cap.
+    for(int style=0;style<=4;style++){
+        e=cr_create();assert(e);
+        assert(cr_limiter_advanced(e,true,6,-1,100,4,128,style,20,1,false));
+        for(int at=0;at<8192;at+=512){
+            cr_begin_block(e,left,right,512);
+            for(int i=0;i<512;i++){left[i]=.9f*sinf((float)(at+i)*.31f);right[i]=.65f*cosf((float)(at+i)*.23f);}
+            cr_scale_output(e,left,right,512);
+            for(int i=0;i<512;i++){
+                assert(isfinite(left[i])&&isfinite(right[i]));
+                assert(fabsf(left[i])<=.892f&&fabsf(right[i])<=.892f);
+            }
+        }
+        cr_destroy(e);
+    }
+    puts("Advanced limiter linking, delta monitoring and guarded recovery styles passed.");
+}
+static int positive_crossings(const float *samples,int start,int end){
+    int n=0;for(int i=start+1;i<end;i++)if(samples[i-1]<=0 && samples[i]>0)n++;
+    return n;
+}
+static void synth_performance_tests(void) {
+    CREngine *e=cr_create();assert(e);
+    CRPad p={.clip=-1,.level=.3f,.gate=true,.synth={.enabled=true,.mode=0,.waveA=1,.waveB=3,.waveC=4,
+        .pulseWidth=.5f,.attack=1,.decay=10,.sustain=1,.release=50,.cutoff=15000,.voiceLimit=8,.lfoRate=5,.wheelTarget=3,.wheelAmount=1}};
+    assert(cr_pad(e,0,p));assert(cr_keyboard(e,0,0,69,127));
+    cr_render(e,left,right,8192);
+    int straight=positive_crossings(left,1000,8192);assert(straight>60&&straight<80);
+    cr_synth_perform(e,0,12,0);cr_render(e,left,right,8192);
+    int bent=positive_crossings(left,1000,8192);assert(abs(bent-2*straight)<4);
+    cr_synth_perform(e,0,0,0);cr_render(e,left,right,8192);
+    int centered=positive_crossings(left,1000,8192);assert(abs(centered-straight)<3);
+    double baseEnergy=energy(left,1000,8192);
+    cr_synth_perform(e,0,0,1);cr_render(e,left,right,8192);
+    assert(fabs(energy(left,1000,8192)-baseEnergy)>0.1);
+    cr_synth_perform(e,0,0,0);
+    assert(cr_keyboard(e,0,0,69,0));cr_render(e,left,right,8192);
+    assert(energy(left,7000,8192)<1e-5);
+    p.synth.oscMixC=.5f;p.synth.oscTuneC=-12;
+    assert(cr_pad(e,0,p));assert(cr_keyboard(e,0,0,69,127));cr_render(e,left,right,8192);
+    assert(energy(left,1000,8192)>1);
+    cr_destroy(e);puts("Native synth live pitch bend, assignable rocker and third oscillator passed.");
+}
 int main(void) {
+    live_jam_switch_tests();
+    extended_delay_tests();
+    extended_limiter_tests();
+    synth_performance_tests();
     timeline_event_controls_tests();
     independent_timeline_tests();
     multiband_tests();
