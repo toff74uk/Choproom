@@ -192,7 +192,7 @@ extension Studio {
             guard !key.cc,v>0 else {continue}
             endNote(key)
             if let track=session.trackSong?.tracks.first(where:{$0.strip==pad}) {
-                let note=track.kind == .instrument ? key.number:track.kind == .chops ? key.number-(session.firstMIDINote ?? 36):0
+                let note=track.kind == .instrument ? key.number:(track.kind == .chops || track.kind == .drumRack) ? key.number-(session.firstMIDINote ?? 36):0
                 if let token=auditionSongNote(track:track.id,key:note,velocity:Double(v)/127){midiNotes[key] = .track(track.id,note,token)}
             } else if session.pads[pad].synth != nil {
                 if startAudio(),cr_keyboard(sound.core,Int32(pad),Int32(key.channel),Int32(key.number),Int32(v)) {

@@ -3,13 +3,13 @@ import Foundation
 // Musical time is sixteenth-note ticks, independent of the render strip and audio clock.
 // Tracks and clips have their own identity; strip numbers are implementation-only routing.
 enum SongTrackKind:String,Codable,CaseIterable,Identifiable {
-    case instrument="Instrument",oneShot="One shot",chops="Chops",audio="Audio"
+    case drumRack="Drum Rack",instrument="Instrument",oneShot="One shot",chops="Chops",audio="Audio"
     var id:Self{self}
     var icon:String {
-        switch self{case .instrument:return "pianokeys";case .oneShot:return "square.grid.3x3";case .chops:return "scissors";case .audio:return "waveform"}
+        switch self{case .drumRack:return "square.grid.4x3.fill";case .instrument:return "pianokeys";case .oneShot:return "square.grid.3x3";case .chops:return "scissors";case .audio:return "waveform"}
     }
     var detail:String {
-        switch self{case .instrument:return "Light Synth or an AUv3 instrument";case .oneShot:return "A single drum or sample";case .chops:return "Slice a recording into playable sounds";case .audio:return "Loops, stems and recordings"}
+        switch self{case .drumRack:return "16 independent sample pads, one mixer channel";case .instrument:return "Light Synth or an AUv3 instrument";case .oneShot:return "A single drum or sample";case .chops:return "Slice a recording into playable sounds";case .audio:return "Loops, stems and recordings"}
     }
 }
 struct SongTrack:Codable,Identifiable {
@@ -18,6 +18,18 @@ struct SongTrack:Codable,Identifiable {
     let kind:SongTrackKind
     let strip:Int
     var plugin:PluginState?
+    // The rack owns sixteen physical strips and one dedicated bus.
+    // Existing single-strip tracks decode with nil for these optional fields.
+    var rackStrips:[Int]?
+    var rackBus:UUID?
+    var rackSwing:Double?
+    var padSwing:[Int:Double]?
+    var renderStrips:[Int] { kind == .drumRack ? (rackStrips ?? []) : [strip] }
+    func renderStrip(_ key:Int)->Int? {
+        if kind != .drumRack {return strip}
+        guard let rackStrips,rackStrips.indices.contains(key) else{return nil}
+        return rackStrips[key]
+    }
 }
 struct SongSampleRegion:Codable,Equatable {
     let asset:UUID
@@ -34,6 +46,10 @@ struct SongNote:Codable,Identifiable {
     // Old events retain 100% probability and the original one-shot sample tails.
     var probability:Int?
     var gateSample:Bool?
+    var microShiftMS:Double?
+    var ratchets:Int?
+    var shiftMS:Double {microShiftMS ?? 0}
+    var repeatCount:Int {ratchets ?? 1}
     var chancePercent:Int {probability ?? 100}
     // The audio region is pinned to the clip, not a mutable global chop index.
     var region:SongSampleRegion?
@@ -65,7 +81,18 @@ struct TrackSong:Codable {
         guard tracks.count<=64,clips.count<=Self.maxClips,Set(tracks.map(\.id)).count==tracks.count,
               Set(tracks.map(\.strip)).count==tracks.count,Set(clips.map(\.id)).count==clips.count,
               (40...240).contains(project.tempo),tracks.allSatisfy({(0..<64).contains($0.strip) && !$0.name.isEmpty && $0.name.count<=64}) else{return false}
+        let used=tracks.flatMap(\.renderStrips)
+        guard used.allSatisfy({(0..<64).contains($0)}),Set(used).count==used.count else{return false}
         for track in tracks {
+            if track.kind == .drumRack {
+                guard let strips=track.rackStrips,strips.count==16,strips.first==track.strip,
+                      let busID=track.rackBus,let group=project.groups?.first(where:{$0.id==busID}),
+                      group.members==Set(strips),
+                      strips.allSatisfy({n in project.pads[n].synth == nil && project.pads[n].instrumentNote == nil}),
+                      track.plugin==nil,(50...75).contains(track.rackSwing ?? 50),
+                      (track.padSwing ?? [:]).allSatisfy({(0..<16).contains($0.key) && (50...75).contains($0.value)})
+                else{return false}
+            }
             let p=project.pads[track.strip]
             if track.kind == .instrument {
                 guard (p.synth != nil && track.plugin==nil) || (p.instrumentNote != nil && p.hasInstrumentStrip && track.plugin != nil) else{return false}
@@ -84,8 +111,9 @@ struct TrackSong:Codable {
             for n in c.notes {
                 guard (0..<c.length).contains(n.tick),(1...c.length-n.tick).contains(n.length),
                       (0...127).contains(n.key),(0.01...1).contains(n.velocity),
-                      (0...100).contains(n.chancePercent) else{return false}
-                if tr.kind == .instrument {if n.region != nil{return false}}
+                      (0...100).contains(n.chancePercent),(-60...60).contains(n.shiftMS),(1...8).contains(n.repeatCount) else{return false}
+                if tr.kind == .drumRack {if !(0..<16).contains(n.key) || n.region != nil{return false}}
+                else if tr.kind == .instrument {if n.region != nil{return false}}
                 else {
                     guard let r=n.region,let a=project.samples.first(where:{$0.id==r.asset}),
                           ChopRegion(start:r.start,end:r.end).valid(frames:a.frames),(-24...24).contains(r.pitch) else{return false}
@@ -154,7 +182,7 @@ struct TrackSong:Codable {
         var note=clips[i].notes[j]
         if let length {
             note.length=min(max(1,length),clips[i].length-note.tick)
-            if let kind=track(clips[i].track)?.kind,kind == .oneShot || kind == .chops {note.gateSample=true}
+            if let kind=track(clips[i].track)?.kind,kind == .oneShot || kind == .chops || kind == .drumRack {note.gateSample=true}
         }
         if let velocity {
             guard velocity.isFinite else{throw StudioError("Invalid velocity.")}
@@ -166,10 +194,17 @@ struct TrackSong:Codable {
     }
     func nativeEvent(note:SongNote,track:SongTrack,project:Session,token:Int,frame:Int64=0)throws->CRTrackEvent {
         var v=CRTrackEvent()
-        v.frame=frame;v.strip=Int32(track.strip);v.token=Int32(token);v.note=Int32(note.key);v.clip = -1
+        guard let strip=track.renderStrip(note.key) else{throw StudioError("Invalid drum pad.")}
+        v.frame=frame;v.strip=Int32(strip);v.token=Int32(token);v.note=Int32(note.key);v.clip = -1
         v.velocity=Float(note.velocity);v.durationRatio=1
         v.chancePlusOne=UInt8(min(100,max(0,note.chancePercent))+1)
-        if let r=note.region {
+        if track.kind == .drumRack {
+            let p=project.pads[strip]
+            guard let index=project.samples.firstIndex(where:{$0.id==p.sample}),
+                  let r=p.region(in:project.samples[index]) else{throw StudioError("Load a sample on this drum pad.")}
+            v.clip=Int32(index);v.start=Int32(r.start);v.end=Int32(r.end)
+            v.semitones=Int32(p.semitones);v.reverse=p.reverse
+        } else if let r=note.region {
             guard let index=project.samples.firstIndex(where:{$0.id==r.asset}) else{throw StudioError("An audio source is missing.")}
             v.clip=Int32(index);v.start=Int32(r.start);v.end=Int32(r.end);v.semitones=Int32(r.pitch)
             v.reverse=r.reverse;v.stretch=r.stretch
@@ -203,13 +238,24 @@ struct TrackSong:Codable {
         for (c,start) in placements {
             guard let t=track(c.track) else{continue}
             for n in c.notes {
-                let v=try nativeEvent(note:n,track:t,project:project,token:token,frame:frame(start+n.tick))
-                events.append(v)
-                var off=v;off.release=true;off.clip = -1
-                let fullTail=(t.kind == .oneShot || t.kind == .chops) && n.gateSample != true
-                off.frame=frame(start+(fullTail ? c.length:n.tick+n.length))
-                events.append(off);token+=1
-                guard events.count<=131072 else{throw StudioError("This arrangement exceeds the real-time event budget.")}
+                if t.kind == .drumRack,let strip=t.renderStrip(n.key),project.pads[strip].sample==nil {continue}
+                let swing=t.kind == .drumRack ? (t.padSwing?[n.key] ?? t.rackSwing ?? 50) : 50
+                let swingFrames=n.tick%2 == 1 ? Int64((samplesPerTick*(swing-50)/50).rounded()) : 0
+                let micro=Int64((n.shiftMS*Double(sampleRate)/1000).rounded())+swingFrames
+                let first=max(frame(start),min(frame(start+c.length)-1,frame(start+n.tick)+micro))
+                let end=max(first+1,min(frame(start+c.length),frame(start+n.tick+n.length)+micro))
+                let repeats=t.kind == .audio ? 1 : n.repeatCount
+                for r in 0..<repeats {
+                    let on=first+Int64(r)*(end-first)/Int64(repeats)
+                    let boundary=first+Int64(r+1)*(end-first)/Int64(repeats)
+                    let v=try nativeEvent(note:n,track:t,project:project,token:token,frame:on)
+                    events.append(v)
+                    var off=v;off.release=true;off.clip = -1
+                    let fullTail=(t.kind == .oneShot || t.kind == .chops || t.kind == .drumRack) && n.gateSample != true
+                    off.frame=fullTail ? frame(start+c.length) : max(on+1,boundary)
+                    events.append(off);token+=1
+                    guard events.count<=131072 else{throw StudioError("This arrangement exceeds the real-time event budget.")}
+                }
             }
         }
         events.sort{a,b in a.frame != b.frame ? a.frame<b.frame:a.release != b.release ? a.release:a.token<b.token}
