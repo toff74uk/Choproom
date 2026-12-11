@@ -483,6 +483,7 @@ import SwiftUI
     func release(_ n: Int) { cr_release(sound.core, Int32(n)) }
     func stopChopPreview() {
         previewStretchWork?.cancel();previewStretchWork=nil;preparingPreview=false
+        sampleHitGeneration=UUID()
         cr_stop_audition(sound.core)
     }
 
@@ -1121,6 +1122,7 @@ import SwiftUI
     private let stretchWorker=StretchWorker()
     private var timelineStretchWork:Task<Void,Never>?
     private var previewStretchWork:Task<Void,Never>?
+    private var sampleHitGeneration=UUID()
     @Published private(set) var preparingStretch=false
     @Published private(set) var preparingPreview=false
     private func cancelTimelinePreparation(){
@@ -1182,7 +1184,7 @@ import SwiftUI
     }
     func selectSongTrack(_ id:UUID) {
         guard let tr=song.track(id) else{return}
-        if pad != tr.strip {releaseMIDI();pad=tr.strip}
+        if pad != tr.strip {releaseMIDI();sampleHitGeneration=UUID();pad=tr.strip}
         if let id=session.pads[tr.strip].sample,id != selectedSample {selectSample(id)}
     }
     func renameSongTrack(_ id:UUID,_ name:String){
@@ -1409,7 +1411,22 @@ import SwiftUI
         let token=previewSerial
         do {
             let event=try song.nativeEvent(note:note,track:tr,project:session,token:token)
-            guard cr_track_hit(sound.core,event) else{message="Audio command queue full. Try the pad again.";return nil}
+            let frames=event.fitFrames>0 ? event.fitFrames:Int32((Double(event.end-event.start)*Double(event.durationRatio>0 ? event.durationRatio:1)).rounded())
+            if event.clip>=0,event.stretch,(frames != event.end-event.start || event.semitones != 0) {
+                if let cached=cr_cached_audio(sound.core,event.clip,event.start,event.end,event.semitones,event.reverse,frames) {
+                    guard cr_track_hit_prepared(sound.core,event,cached) else{message="Audio command queue full. Try the pad again.";return nil}
+                }else{
+                    let worker=stretchWorker,engine=sound,generation=sampleHitGeneration
+                    Task { [weak self] in
+                        let rendered=await worker.region(engine,clip:event.clip,start:event.start,end:event.end,pitch:event.semitones,reverse:event.reverse,frames:frames)
+                        guard let self,self.sampleHitGeneration==generation,self.song.track(id)?.strip==tr.strip else{return}
+                        guard let rendered,let audio=rendered.take() else{self.message="Could not prepare the HQ chop.";return}
+                        if !cr_track_hit_prepared(engine.core,event,audio){self.message="Audio command queue full. Try the pad again."}
+                    }
+                }
+            }else {
+                guard cr_track_hit(sound.core,event) else{message="Audio command queue full. Try the pad again.";return nil}
+            }
             if let recording=trackRecording,let clip=song.clip(recording),clip.track==id {
                 let frame=max(0,cr_timeline_frame(sound.core))
                 let tick=Int((Double(frame)*session.tempo*4/(60*Double(sampleRate))).rounded())%clip.length

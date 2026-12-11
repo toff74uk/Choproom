@@ -432,6 +432,11 @@ static CRPreparedAudio *find_audio(CREngine *e,int clip,int start,int end,int se
     }
     return NULL;
 }
+CRPreparedAudio *cr_cached_audio(CREngine *e,int clip,int start,int end,int semitones,bool reverse,int frames) {
+    if(!e)return NULL;
+    stretch_lock(e);CRPreparedAudio *a=find_audio(e,clip,start,end,semitones,reverse,frames);stretch_unlock(e);
+    return a;
+}
 CRPreparedAudio *cr_prepare_audio(CREngine *e,int clip,int start,int end,int semitones,bool reverse,int frames) {
     const size_t limit=128u*1024u*1024u;
     if(!e||clip<0||clip>=CR_CLIPS||start<0||end<=start||frames<=0||

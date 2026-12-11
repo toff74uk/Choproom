@@ -554,6 +554,7 @@ import CoreMIDI
         XCTAssertTrue(studio.jamPlayback)
         var adjusted=region;adjusted.start=1024;adjusted.end=18000;adjusted.fit = .clip
         studio.editClipChop(clipID,key:0,region:adjusted)
+        try await Task.sleep(for:.milliseconds(180))
         for _ in 0..<100 {
             if !studio.preparingStretch && !cr_timeline_pending(studio.sound.core){break}
             try await Task.sleep(for:.milliseconds(50))

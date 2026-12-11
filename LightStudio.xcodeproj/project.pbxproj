@@ -147,6 +147,16 @@ D845754C6B29AB1A25EDD318,
 path = Choproom;
 sourceTree = "<group>";
 };
+D5F101230000000000000003 = {
+isa = PBXFileReference;
+lastKnownFileType = text;
+path = ThirdPartyNotices.txt;
+sourceTree = "<group>";
+};
+D5F101230000000000000004 = {
+isa = PBXBuildFile;
+fileRef = D5F101230000000000000003;
+};
 D5F101230000000000000001 = {
 isa = PBXFileReference;
 lastKnownFileType = sourcecode.cpp.cpp;
@@ -175,6 +185,7 @@ isa = PBXGroup;
 children = (
 AA50C6CC0BE5CAF6C480A1A1,
 D5F101230000000000000001,
+D5F101230000000000000003,
 54F3D3324A78097BA1C8FE63,
 );
 path = AudioCore;
@@ -485,6 +496,7 @@ buildActionMask = 2147483647;
 files = (
 28B098E38C7BDFF7CE0F5627,
 237095F60943F7FD9A016F79,
+D5F101230000000000000004,
 );
 runOnlyForDeploymentPostprocessing = 0;
 };

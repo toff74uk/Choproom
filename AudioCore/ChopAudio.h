@@ -200,6 +200,8 @@ bool cr_release(CREngine *e, int pad);
 // Prepare an exact-duration selected region outside the renderer. The caller
 // may discard it or pass it to one prepared audition/hit, which consumes it.
 CRPreparedAudio *cr_prepare_audio(CREngine *e,int clip,int start,int end,int semitones,bool reverse,int frames);
+// Cache-only lookup: never performs spectral rendering.
+CRPreparedAudio *cr_cached_audio(CREngine *e,int clip,int start,int end,int semitones,bool reverse,int frames);
 void cr_discard_audio(CRPreparedAudio *audio);
 bool cr_audition_prepared(CREngine *e,CRPad region,CRPreparedAudio *audio);
 bool cr_track_hit_prepared(CREngine *e,CRTrackEvent event,CRPreparedAudio *audio);
