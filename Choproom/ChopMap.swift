@@ -59,6 +59,25 @@ struct ChopRegion: Codable, Equatable {
     func valid(frames: Int) -> Bool { start >= 0 && end > start && end <= frames }
 }
 
+// Editor preferences affect future edits only. Visibility never creates cuts.
+struct ChopAssistSettings:Equatable {
+    var zeroCross=true,showTransients=true,snapTransients=false
+    var thresholdDB=8.0
+    static let zeroRadius=220 // ±5 ms at 44.1 kHz
+    static let transientRadius=1323 // ±30 ms
+    static let free=Self(zeroCross:false,showTransients:false,snapTransients:false)
+    func target(_ frame:Int,in bounds:ClosedRange<Int>,sample:Sample,radius:Int=Self.transientRadius)->Int {
+        let clamped=min(bounds.upperBound,max(bounds.lowerBound,frame))
+        guard snapTransients else{return clamped}
+        let candidates=sample.transients(threshold:thresholdDB).filter{
+            bounds.contains($0.frame) && abs($0.frame-clamped)<=radius
+        }
+        return candidates.min{a,b in
+            let da=abs(a.frame-clamped),db=abs(b.frame-clamped)
+            return da==db ? a.strengthDB>b.strengthDB:da<db
+        }?.frame ?? clamped
+    }
+}
 struct ChopOptions: Codable, Equatable {
     var method = ChopMethod.manual
     var sensitivity = 60
@@ -87,7 +106,7 @@ struct ChopMap: Equatable {
 
     func region(_ part: Int) -> ChopRegion { ChopRegion(start: cuts[part], end: cuts[part+1]) }
 
-    mutating func regenerate(_ method: ChopMethod, sample: Sample, tempo: Double) throws {
+    mutating func regenerate(_ method: ChopMethod, sample: Sample, tempo: Double, thresholdDB:Double?=nil) throws {
         let start = cuts[0], end = cuts[count], length = end - start
         var points: [Int]
         switch method {
@@ -104,9 +123,15 @@ struct ChopMap: Equatable {
             }
             points = (0..<divisions).map { start + Int((Double($0) * grid).rounded()) } + [end]
         case .transient:
-            let candidates = sample.rankedAttacks.filter { $0 > start && $0 < end }
-            let take = Int((Double(candidates.count * options.sensitivity) / 100).rounded())
-            points = [start] + candidates.prefix(take).sorted() + [end]
+            if let thresholdDB {
+                let detected=sample.transients(threshold:thresholdDB).filter{$0.frame>start && $0.frame<end}
+                let strongest=detected.sorted{a,b in a.strengthDB==b.strengthDB ? a.frame<b.frame:a.strengthDB>b.strengthDB}
+                points=[start]+strongest.prefix(15).map(\.frame).sorted()+[end]
+            }else{
+                let candidates = sample.rankedAttacks.filter { $0 > start && $0 < end }
+                let take = Int((Double(candidates.count * options.sensitivity) / 100).rounded())
+                points = [start] + candidates.prefix(take).sorted() + [end]
+            }
         }
         let previous = self
         cuts = points
@@ -142,6 +167,14 @@ struct ChopMap: Equatable {
 }
 
 extension Sample {
+    func transients(threshold:Double)->[SampleTransient] {
+        // Old synthetic/test fixtures have ranked markers but not PCM analysis.
+        // Real restored recordings are analysed during open.
+        let all=transientAnalysis ?? rankedAttacks.enumerated().map{index,frame in
+            SampleTransient(frame:frame,strengthDB:max(3,24-Double(index)))
+        }
+        return all.filter{(0..<frames).contains($0.frame) && $0.strengthDB>=threshold}
+    }
     func region(_ part: Int) -> ChopRegion { ChopRegion(start: cuts[part], end: cuts[part+1]) }
     func voice(_ part: Int) -> ChopVoice {
         guard let voices=chopOptions?.voices,voices.indices.contains(part) else{return ChopVoice()}

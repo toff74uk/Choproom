@@ -6,6 +6,7 @@ struct Decoded {
     let peaks: [Float]
     let attacks: [Int]
     let attackOrder: [Int]
+    let transients:[SampleTransient]
     var frames: Int { data.count / 2 }
 }
 
@@ -69,7 +70,20 @@ enum SampleIO {
             if frames-i > 440 && attacks.allSatisfy({ abs($0-i) > 1800 }) { attacks.append(i) }
             if attacks.count == 16 { break }
         }
-        return Decoded(data: data, peaks: peaks, attacks: attacks.sorted() + [frames], attackOrder: Array(attacks.dropFirst()))
+        return Decoded(data: data, peaks: peaks, attacks: attacks.sorted() + [frames],
+                       attackOrder: Array(attacks.dropFirst()),transients:detectTransients(data))
+    }
+    static func detectTransients(_ data:[Float])->[SampleTransient] {
+        let frames=data.count/2
+        guard frames>1 else{return []}
+        let capacity=min(24000,max(1,frames/1323+2))
+        var result=Array(repeating:CRTransient(),count:capacity)
+        let count=data.withUnsafeBufferPointer{pcm in
+            result.withUnsafeMutableBufferPointer{markers in
+                cr_detect_transients(pcm.baseAddress,Int32(frames),markers.baseAddress,Int32(capacity))
+            }
+        }
+        return result.prefix(max(0,Int(count))).map{SampleTransient(frame:Int($0.frame),strengthDB:Double($0.strengthDB))}
     }
 
     static func output(_ url: URL) throws -> AVAudioFile {

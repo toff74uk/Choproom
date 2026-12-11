@@ -9,6 +9,10 @@ let discoVoices = ["Kick", "Snare", "Closed hat", "Open hat", "Handclap", "Tambo
                    "Conga", "Bass pluck", "Disco stab", "Octave bass", "Low tom", "Ride", "Filter riser", "Downsweep"]
 func padName(_ index: Int) -> String { String(format: "%@%02d", bankLetters[index / 16], index % 16 + 1) }
 
+struct SampleTransient:Codable,Equatable {
+    let frame:Int
+    let strengthDB:Double
+}
 struct Sample: Codable, Identifiable {
     let id: UUID
     var name: String
@@ -22,6 +26,8 @@ struct Sample: Codable, Identifiable {
     var chopOptions: ChopOptions?
     // Rebuilt from the immutable audio on load, including for legacy sessions.
     var attackOrder: [Int]?
+    // Recomputed from source PCM at import/open, optional for legacy projects.
+    var transientAnalysis:[SampleTransient]?
     var rankedAttacks: [Int] { attackOrder ?? Array(attacks.dropFirst().dropLast()) }
 
     static func equal(_ count: Int, frames: Int) -> [Int] {

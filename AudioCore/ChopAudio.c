@@ -414,6 +414,86 @@ bool cr_waveform(const CREngine *e,int slot,int start,int end,int columns,float 
     }
     return true;
 }
+// A cut is a boundary between two frames. Prefer a nearby crossing which is
+// quiet on BOTH stereo channels; a zero in L+R alone can hide loud antiphase audio.
+static bool sign_cross(float a,float b) {
+    return (a<=0 && b>=0)||(a>=0 && b<=0);
+}
+int cr_zero_crossing(const CREngine *e,int slot,int frame,int minimum,int maximum,int radius) {
+    if(!e||slot<0||slot>=CR_CLIPS||!e->clips[slot].data)return frame;
+    const Clip *c=&e->clips[slot];
+    int lo=minimum<0?0:minimum,hi=maximum>c->frames?c->frames:maximum;
+    if(lo>hi)return frame;
+    int target=frame<lo?lo:frame>hi?hi:frame;
+    if(target==0||target==c->frames||radius<=0)return target;
+    if(radius>CR_RATE/20)radius=CR_RATE/20;
+    int first=target-radius;if(first<lo)first=lo;if(first<1)first=1;
+    int last=target+radius;if(last>hi)last=hi;if(last>=c->frames)last=c->frames-1;
+    if(first>last)return target;
+    float localPeak=0;
+    for(int i=first-1;i<=last;i++)
+        localPeak=fmaxf(localPeak,fmaxf(fabsf(c->data[2*i]),fabsf(c->data[2*i+1])));
+    if(localPeak<1e-7f)return target;
+    float best=INFINITY;int chosen=target;
+    for(int i=first;i<=last;i++){
+        float l0=c->data[2*(i-1)],r0=c->data[2*(i-1)+1],l1=c->data[2*i],r1=c->data[2*i+1];
+        bool lc=sign_cross(l0,l1),rc=sign_cross(r0,r1);
+        if(!lc&&!rc)continue;
+        float edge=fmaxf(fmaxf(fabsf(l0),fabsf(l1)),fmaxf(fabsf(r0),fabsf(r1)))/localPeak;
+        // Keep rhythmic alignment: nearby quiet boundaries beat distant ones.
+        float cost=edge+.28f*(float)abs(i-target)/radius;
+        if(cost<best){best=cost;chosen=i;}
+    }
+    return chosen;
+}
+// A short broadband + first-difference envelope picks both drums and sharper
+// musical attacks. The slow reference adapts to the local recording level.
+// Markers are clustered within 30 ms, but do not rewrite any existing chops.
+int cr_detect_transients(const float *samples,int frames,CRTransient *out,int capacity) {
+    if(!samples||frames<2||!out||capacity<=0)return 0;
+    enum { HOP=220, GAP=1323 };
+    float slow=.002f,slowHF=.0008f,previous=.002f,previousHF=.0008f;
+    float pl=0,pr=0;int count=0;
+    for(int start=0;start<frames;start+=HOP){
+        int end=start+HOP;if(end>frames)end=frames;
+        double energy=0,high=0;float peak=0;
+        for(int i=start;i<end;i++){
+            float l=samples[2*i],r=samples[2*i+1];
+            if(!isfinite(l))l=0;
+            if(!isfinite(r))r=0;
+            float dl=l-pl,dr=r-pr;pl=l;pr=r;
+            energy+=(double)l*l+(double)r*r;high+=(double)dl*dl+(double)dr*dr;
+            peak=fmaxf(peak,fmaxf(fabsf(l),fabsf(r)));
+        }
+        float rms=sqrtf((float)(energy/(2*(end-start))));
+        float hf=sqrtf((float)(high/(2*(end-start))));
+        float contrast=20*log10f((rms+.002f)/(slow+.002f));
+        float hfContrast=20*log10f((hf+.001f)/(slowHF+.001f));
+        float rise=20*log10f((rms+.002f)/(previous+.002f));
+        float hfRise=20*log10f((hf+.001f)/(previousHF+.001f));
+        float ampScore=fminf(contrast,rise+6),hfScore=fminf(hfContrast,hfRise+6);
+        float strength=fminf(36,fmaxf(ampScore,hfScore));
+        if(rms>.003f && (rise>2 || hfRise>3) && strength>=3){
+            // Refine the onset within this short analysis block. Do not read
+            // beyond the region or seek backwards into unrelated material.
+            float threshold=fmaxf(.003f,fmaxf(peak*.12f,previous*1.25f));
+            int at=start;
+            for(int i=start;i<end;i++){
+                if(fmaxf(fabsf(samples[2*i]),fabsf(samples[2*i+1]))>=threshold){at=i;break;}
+            }
+            if(at>0 && at<frames){
+                if(count>0 && at-out[count-1].frame<GAP){
+                    if(strength>out[count-1].strengthDB)out[count-1].strengthDB=strength;
+                }else if(count<capacity){
+                    out[count++]=(CRTransient){.frame=at,.strengthDB=strength};
+                }else break;
+            }
+        }
+        slow+=.13f*(rms-slow);slowHF+=.13f*(hf-slowHF);
+        previous=rms;previousHF=hf;
+    }
+    return count;
+}
 void cr_share_clips(CREngine *borrower, const CREngine *owner) {
     for (int i = 0; i < CR_CLIPS; i++) {
         borrower->clips[i] = owner->clips[i]; borrower->clips[i].owned = false;

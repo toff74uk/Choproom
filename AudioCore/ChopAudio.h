@@ -119,6 +119,13 @@ void cr_destroy(CREngine *e);
 bool cr_load(CREngine *e, int slot, const float *samples, int frames);
 // Signed stereo extrema for the visible source frames, including at single-frame zoom.
 bool cr_waveform(const CREngine *e,int slot,int start,int end,int columns,float *low,float *high);
+// Search actual stereo PCM at an edit boundary, bounded by neighboring cuts.
+// Returns the requested (clamped) frame if there is no crossing nearby.
+int cr_zero_crossing(const CREngine *e,int slot,int frame,int minimum,int maximum,int radius);
+typedef struct { int32_t frame; float strengthDB; } CRTransient;
+// Offline onset analysis of interleaved stereo audio. Markers are chronological;
+// strength is the level rise relative to the preceding envelope, in dB.
+int cr_detect_transients(const float *samples,int frames,CRTransient *out,int capacity);
 // The owner must outlive the borrower. Only immutable clip data is shared.
 void cr_share_clips(CREngine *borrower, const CREngine *owner);
 // Controls have one producer; cr_render has one consumer per engine.

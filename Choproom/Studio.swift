@@ -176,6 +176,7 @@ import SwiftUI
                     guard decoded.frames == asset.frames else { throw StudioError("The saved sample length has changed.") }
                     try sound.install(decoded, slot: slot); budget -= decoded.frames
                     stored.samples[slot].attackOrder = decoded.attackOrder
+                    stored.samples[slot].transientAnalysis = decoded.transients
                 }
                 session = stored
             } else {
@@ -410,7 +411,8 @@ import SwiftUI
         do { try sound.install(decoded, slot: session.samples.count) }
         catch { try? FileManager.default.removeItem(at: target); throw error }
         let added = Sample(id: id, name: name, file: file, frames: decoded.frames, peaks: decoded.peaks, attacks: decoded.attacks,
-                           cuts: Sample.equal(demo ? 16 : 1, frames: decoded.frames), demo: demo, attackOrder: decoded.attackOrder)
+                           cuts: Sample.equal(demo ? 16 : 1, frames: decoded.frames), demo: demo, attackOrder: decoded.attackOrder,
+                           transientAnalysis:decoded.transients)
         session.samples.append(added)
         return added
     }
@@ -560,9 +562,46 @@ import SwiftUI
         changed()
     }
 
-    func move(_ boundary: Int, to frame: Int) {
-        guard let frames = sample?.frames else { return }
-        editChops { $0.move(boundary, to: frame, frames: frames) }
+    // Raw frame nudges and undo remain exact. Only explicitly assisted edits snap.
+    func snapChopBoundary(_ frame:Int,source:Sample,bounds:ClosedRange<Int>,assist:ChopAssistSettings)->Int {
+        let target=assist.target(frame,in:bounds,sample:source)
+        return zeroChopBoundary(target,source:source,bounds:bounds,enabled:assist.zeroCross)
+    }
+    func zeroChopBoundary(_ frame:Int,source:Sample,bounds:ClosedRange<Int>,enabled:Bool)->Int {
+        let target=min(bounds.upperBound,max(bounds.lowerBound,frame))
+        guard enabled,let slot=session.samples.firstIndex(where:{$0.id==source.id}) else{return target}
+        return Int(cr_zero_crossing(sound.core,Int32(slot),Int32(target),Int32(bounds.lowerBound),Int32(bounds.upperBound),Int32(ChopAssistSettings.zeroRadius)))
+    }
+    func move(_ boundary:Int,to frame:Int,assist:ChopAssistSettings = .free) {
+        guard let source=sample,source.cuts.indices.contains(boundary) else{return}
+        let snapped=snapChopBoundary(frame,source:source,bounds:source.bounds(for:boundary),assist:assist)
+        editChops{$0.move(boundary,to:snapped,frames:source.frames)}
+    }
+    func insertChop(at frame:Int,assist:ChopAssistSettings) {
+        guard let source=sample,source.count<16,frame>source.cuts[0],frame<source.cuts[source.count],
+              let next=source.cuts.firstIndex(where:{$0>frame}),
+              !source.cuts.contains(frame) else{return}
+        let bounds=(source.cuts[next-1]+1)...(source.cuts[next]-1)
+        let snapped=snapChopBoundary(frame,source:source,bounds:bounds,assist:assist)
+        editChops{$0.insert(at:snapped)}
+    }
+    func regenerateChops(_ method:ChopMethod,assist:ChopAssistSettings,changing:(inout ChopOptions)->Void={_ in}) {
+        guard let source=sample else{return}
+        editChops{map in
+            changing(&map.options)
+            if method == .grid && map.options.method != .grid {
+                let beats=Double(map.cuts[map.count]-map.cuts[0])*session.tempo/(60*Double(sampleRate))
+                while beats>Double(16*map.options.gridBeats) && map.options.gridBeats<4{map.options.gridBeats*=2}
+            }
+            try map.regenerate(method,sample:source,tempo:session.tempo,thresholdDB:assist.thresholdDB)
+            // Keep the selected outer extent and the order of all interior cuts.
+            if method != .manual && assist.zeroCross && map.count>1 {
+                for i in 1..<map.count {
+                    let bounds=(map.cuts[i-1]+1)...(map.cuts[i+1]-1)
+                    map.cuts[i]=zeroChopBoundary(map.cuts[i],source:source,bounds:bounds,enabled:true)
+                }
+            }
+        }
     }
     func assign(all: Bool, to destination: Int? = nil, selected: Int? = nil) {
         guard let s = sample else { return }
