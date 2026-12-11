@@ -96,7 +96,7 @@ struct Console: View {
                     } else if page == .mixer {
                         StripMixer(studio: studio, landscape: landscape)
                     } else if page == .fx {
-                        EffectsView(studio: studio, masteringDesk: true)
+                        EffectsView(studio: studio)
                     } else {
                         ScrollView {
                             padBoard

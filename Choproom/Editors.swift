@@ -695,21 +695,60 @@ struct FXButtonStyle: ButtonStyle {
     }
 }
 
+// Track, pad, bus and master FX all share this workspace. Selection changes
+// the displayed editor, not the rack order or the audio routing.
+enum FXDisplayMode:String,CaseIterable {
+    case spectrum="Spectrum",waveform="Waveform",curve="Curve"
+    static func choices(for effect:RackEffect)->[Self] {
+        if effect == .graphic || effect == .cutoff || effect == .shape{return [.spectrum]}
+        if effect == .drive || effect == .crush{return [.spectrum,.waveform,.curve]}
+        return [.spectrum,.waveform]
+    }
+}
 struct EffectsView: View {
     @ObservedObject var studio: Studio
     var pad: Int? = nil
     var busID: UUID? = nil
-    var masteringDesk = false
-    @State private var selectedEffect = RackEffect.graphic
+    @State private var selectedEffect: RackEffect
     @State private var satBand=1
-    @State private var showLimiter = false
+    @State private var showLimiter:Bool
     @State private var editingOrder = false
-    @State private var showResponse = false
+    @State private var displayMode=FXDisplayMode.spectrum
     @State private var eqNode = EQNode.one
     @State private var scopeOwner = UUID()
-    init(studio: Studio, pad: Int? = nil, busID: UUID? = nil, masteringDesk: Bool = false, initialEffect: RackEffect = .graphic, initialLimiter: Bool = false) {
-        self.studio = studio; self.pad = pad; self.busID = busID; self.masteringDesk = masteringDesk
-        _selectedEffect = State(initialValue: initialEffect); _showLimiter = State(initialValue: initialLimiter)
+    init(studio: Studio, pad: Int? = nil, busID: UUID? = nil, initialEffect: RackEffect? = nil, initialLimiter: Bool = false) {
+        self.studio=studio;self.pad=pad;self.busID=busID
+        let source: Rack
+        if let busID {source=studio.session.groups?.first{$0.id==busID}?.fx ?? Rack()}
+        else if let pad{source=studio.session.pads[pad].fx ?? Rack()}
+        else{source=studio.session.rack}
+        _selectedEffect=State(initialValue:initialEffect ?? source.activeEffects.first ?? .graphic)
+        _showLimiter=State(initialValue:initialLimiter && pad==nil && busID==nil)
+    }
+    private var isMaster:Bool{pad==nil && busID==nil}
+    private var targetTitle:String {
+        if busID != nil{return bus?.name ?? "Bus"}
+        if let pad {
+            return studio.song.tracks.first{$0.strip==pad && $0.kind != .drumRack}?.name ?? studio.padTitle(pad)
+        }
+        return "Master"
+    }
+    private var chainEffects:[RackEffect] {
+        let active=rack.activeEffects
+        if showLimiter || active.contains(selectedEffect){return active}
+        return active+[selectedEffect]
+    }
+    private func selectEffect(_ effect:RackEffect) {
+        if selectedEffect != effect || showLimiter {displayMode = .spectrum;eqNode = .one;satBand=1}
+        selectedEffect=effect;showLimiter=false
+    }
+    private func removeEffect(_ effect:RackEffect) {
+        let index=rack.activeEffects.firstIndex(of:effect) ?? 0
+        enable(effect,false)
+        if !showLimiter && selectedEffect==effect {
+            let remaining=rack.activeEffects
+            selectEffect(remaining.isEmpty ? .graphic:remaining[min(index,remaining.count-1)])
+        }
     }
     private var bus:MixerGroup? {studio.session.groups?.first {$0.id==busID}}
     @State private var plugins = false
@@ -725,7 +764,11 @@ struct EffectsView: View {
         return studio.session.insert
     }
     private func setRack(_ updated: Rack) {
-        if var group=bus {group.fx=updated;studio.setGroup(group)} else if let pad { studio.setPadRack(pad,updated) } else { studio.setMasterRack(updated) }
+        if busID != nil {
+            guard var group=bus else{return}
+            group.fx=updated;studio.setGroup(group)
+        } else if let pad {studio.setPadRack(pad,updated)}
+        else {studio.setMasterRack(updated)}
     }
     private func change(_ key: WritableKeyPath<Rack,Double>, _ value: Double) {
         var next = rack; next[keyPath:key] = value; setRack(next)
@@ -774,7 +817,17 @@ struct EffectsView: View {
     }
     var body: some View {
         Group {
-            if masteringDesk { masterWorkspace } else { inlineRack }
+            if busID != nil && bus==nil {
+                VStack(spacing:6){
+                    Image(systemName:"slider.horizontal.3").font(.title2)
+                    Text("This bus is no longer available").font(.caption)
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            }else if let pad,studio.session.pads[pad].instrumentNote != nil && studio.sound.chain.padInstruments[pad]==nil {
+                VStack(spacing:8){
+                    Text(targetTitle).font(.headline)
+                    Button("Enable instrument channel"){Task{await studio.prepareInstrumentStrip(pad)}}.buttonStyle(FXButtonStyle())
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            }else{rackWorkspace}
         }
         .controlSize(.small)
         .font(.system(size: 12))
@@ -786,41 +839,21 @@ struct EffectsView: View {
             PluginDesk(pad:pad,masterOnly:pad == nil,studio:studio)
         }
     }
-    private var inlineRack: some View {
-        VStack(alignment:.leading,spacing:12) {
-            Text(busID != nil ? "Bus FX" : (pad == nil ? "Mastering" : "Pad FX")).font(.title2.bold())
-            if busID==nil && pad==nil {
-                ParameterKnob(label:"Master output",readout:AutoControl.volume.display(studio.session.outputLevel ?? 1),
-                            value:Binding(get:{studio.session.outputLevel ?? 1},set:studio.setOutputLevel),range:0...1)
-            }
-            if busID==nil {Toggle("Write automation",isOn:$studio.writeAutomation)}
-            if let pad, studio.session.pads[pad].instrumentNote != nil && studio.sound.chain.padInstruments[pad] == nil {
-                Button("Enable instrument channel") { Task { await studio.prepareInstrumentStrip(pad) } }
-            } else {
-                HStack(spacing: 6) { addMenu; orderButton; Spacer(minLength: 0) }
-                ForEach(rack.activeEffects, id: \.self) { effect in effectCard(effect) }
-                if let insert {
-                    Button { plugins = true } label: { Label(insert.name,systemImage:"puzzlepiece.extension") }
-                }
-                if pad==nil && busID==nil,let settings=studio.session.limiter {LimiterPanel(studio:studio,settings:settings)}
-            }
-        }
-    }
     private var addMenu: some View {
         Menu {
             ForEach(RackEffect.allCases.filter { !$0.active(rack) }, id: \.self) { effect in
                 Button(effect.title) {
                     enable(effect, true)
-                    selectedEffect = effect
-                    showLimiter = false
+                    selectEffect(effect)
                 }
             }
-            if pad == nil && busID == nil && studio.session.limiter == nil {
+            if isMaster && studio.session.limiter == nil {
                 Button("Master limiter") { studio.setLimiter(MasterLimit()); showLimiter = true }
             }
             if busID == nil { Button("AUv3 effect…") { plugins = true } }
-        } label: { Label("Add FX", systemImage: "plus.circle.fill").font(.system(size: 11, weight: .semibold)).lineLimit(1) }
+        } label: { Label("Add FX", systemImage: "plus").font(.system(size: 11, weight: .semibold)).lineLimit(1) }
             .buttonStyle(FXButtonStyle())
+            .disabled(busID != nil && rack.activeEffects.count==RackEffect.allCases.count)
     }
     private func response(_ effect: RackEffect, height: CGFloat) -> some View {
         TimelineView(.animation(minimumInterval: 0.08, paused: !studio.playing || studio.session.automation?.isEmpty != false)) { _ in
@@ -1106,7 +1139,7 @@ struct EffectsView: View {
     }
     private var orderButton: some View {
         Button { editingOrder = true } label: {
-            Label("Order", systemImage: "arrow.up.arrow.down").lineLimit(1)
+            Image(systemName:"arrow.up.arrow.down").frame(minWidth:16)
         }.buttonStyle(FXButtonStyle())
             .disabled(rack.activeEffects.count < 2)
             .accessibilityLabel("Change effect order")
@@ -1117,7 +1150,7 @@ struct EffectsView: View {
                 Section {
                     ForEach(rack.activeEffects, id: \.self) { effect in
                         HStack {
-                            Text(effect.title).font(.system(size: 13, weight: .semibold))
+                            Text(effect.title).font(.system(size:13,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.75)
                             Spacer()
                             if rack.isBypassed(effect.rawValue) {
                                 Text("Bypassed").font(.caption2).foregroundStyle(.secondary)
@@ -1153,7 +1186,7 @@ struct EffectsView: View {
             if i > 0 { options.append(FXMenuOption(title: "Move earlier") { moveEffect(effect, by: -1) }) }
             if i + 1 < effects.count { options.append(FXMenuOption(title: "Move later") { moveEffect(effect, by: 1) }) }
         }
-        options.append(FXMenuOption(title: "Remove "+effect.title, destructive: true) { enable(effect, false) })
+        options.append(FXMenuOption(title: "Remove "+effect.title, destructive: true) { removeEffect(effect) })
         return options
     }
     private func effectTitle(_ effect: RackEffect) -> some View {
@@ -1167,13 +1200,14 @@ struct EffectsView: View {
                 Button(rack.eqSlotB == true ? "B ⇄ A" : "A ⇄ B") { var next = rack; next.compareEQ(); setEQ(next) }
                     .buttonStyle(FXButtonStyle())
                     .accessibilityLabel("Compare EQ settings, slot " + (rack.eqSlotB == true ? "B" : "A"))
-            } else if !masteringDesk && (effect == .drive || effect == .crush) {
-                Button(showResponse ? "LIVE" : "CURVE") { showResponse.toggle() }
-                    .buttonStyle(FXButtonStyle())
-                    .accessibilityLabel(showResponse ? "Show live before and after waveforms" : "Show response curve")
+            } else if FXDisplayMode.choices(for:effect).count>1 {
+                FXMenu(title:"Display",value:displayMode.rawValue,width:75,showTitle:false,
+                       options:FXDisplayMode.choices(for:effect).map{mode in
+                           FXMenuOption(title:mode.rawValue,selected:displayMode==mode){displayMode=mode}
+                       })
             }
             if effect.active(rack) {
-                power(effect)
+                power(effect,compact:true)
                 FXMenu(title: "Options for "+effect.title, value: "", width: 32, icon: "ellipsis", showTitle: false,
                        options: effectOptions(effect))
             } else {
@@ -1181,96 +1215,131 @@ struct EffectsView: View {
             }
         }
     }
-    private func effectDisplay(_ effect: RackEffect, height: CGFloat) -> some View {
-        Group {
+    private func effectDisplay(_ effect:RackEffect,height:CGFloat)->some View {
+        let mode=FXDisplayMode.choices(for:effect).contains(displayMode) ? displayMode:.spectrum
+        return Group {
             if effect == .shape {shapeEditor}
-            else if masteringDesk || effect == .graphic || effect == .cutoff || effect == .compression || (effect == .drive && satSettings.multiband == true) {
-                TimelineView(.animation(minimumInterval: 0.08, paused: !studio.playing || studio.session.automation?.isEmpty != false)) { _ in
-                    MasteringSpectrum(studio: studio, target: scopeTarget, stage: effect.scopeStage,
-                                      rack: busID != nil ? rack : studio.displayRack(rack, target: pad ?? 64),
-                                      node: $eqNode, move: moveEQ)
+            else if mode == .waveform {
+                EffectWaveforms(studio:studio,target:scopeTarget,stage:effect.scopeStage,height:height)
+            }else if mode == .curve {
+                response(effect,height:max(32,height-20))
+            }else{
+                TimelineView(.animation(minimumInterval:0.08,paused:!studio.playing || studio.session.automation?.isEmpty != false)){_ in
+                    MasteringSpectrum(studio:studio,target:scopeTarget,stage:effect.scopeStage,
+                        rack:busID != nil ? rack:studio.displayRack(rack,target:pad ?? 64),
+                        node:$eqNode,move:moveEQ)
                 }
-            } else if showResponse && effect != .reverb && effect != .delay && effect != .chorus && effect != .flanger && effect != .phaser && effect != .shape {
-                response(effect, height: max(40, height - 20))
-            } else {
-                EffectWaveforms(studio: studio, target: scopeTarget, stage: effect.scopeStage, height: height)
             }
-        }.frame(height: height)
+        }.frame(height:height)
     }
-    private func effectCard(_ effect: RackEffect) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            effectTitle(effect)
-            effectDisplay(effect, height: 114)
-            if effect == .graphic { eqInspector } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), spacing: 4)], spacing: 5) {
-                    controls(effect)
-                }.disabled(!effect.active(rack))
-            }
-        }.deskPanel(8)
-    }
-    private var masterWorkspace: some View {
-        GeometryReader { geo in
-            HStack(alignment: .top, spacing: 6) {
-                ScrollView { chain }.frame(width: geo.size.width < 700 ? 108 : 128)
-                VStack(alignment: .leading, spacing: 4) {
-                    if showLimiter {
-                        if let settings = studio.session.limiter {
-                            LimiterPanel(studio: studio, settings: settings, compact: true, displayHeight: geo.size.height < 300 ? 90 : min(180, geo.size.height * 0.44))
-                        } else {
-                            Button("Add master limiter") { studio.setLimiter(MasterLimit()) }.buttonStyle(FXButtonStyle())
-                        }
-                    } else {
-                        effectTitle(selectedEffect)
-                        effectDisplay(selectedEffect, height: min(290, max(96, geo.size.height * 0.49)))
-                        ScrollView {
-                            if selectedEffect == .graphic { eqInspector } else {
-                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), spacing: 4)], spacing: 4) {
-                                    controls(selectedEffect)
-                                }.disabled(!selectedEffect.active(rack))
-                            }
-                        }
+    private func selectedEditor(height:CGFloat)->some View {
+        VStack(alignment:.leading,spacing:4) {
+            if isMaster && showLimiter {
+                if let settings=studio.session.limiter {
+                    LimiterPanel(studio:studio,settings:settings,compact:true,
+                                 displayHeight:min(180,max(70,height*0.38)))
+                }else{
+                    VStack(spacing:8){
+                        Text("Master limiter").font(.headline)
+                        Text("Final true-peak and loudness control").font(.caption).foregroundStyle(.secondary)
+                        Button("Add master limiter",systemImage:"plus"){studio.setLimiter(MasterLimit())}
+                            .buttonStyle(FXButtonStyle())
+                    }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                }
+            }else{
+                effectTitle(selectedEffect)
+                // Keep the graph and effect selection fixed; only the selected
+                // processor's extended controls can scroll if space is tight.
+                effectDisplay(selectedEffect,height:min(290,max(66,height*0.42)))
+                ScrollView(.vertical) {
+                    if selectedEffect == .graphic{eqInspector}
+                    else{
+                        LazyVGrid(columns:[GridItem(.adaptive(minimum:88),spacing:4)],spacing:3){
+                            controls(selectedEffect)
+                        }.disabled(!selectedEffect.active(rack))
                     }
-                }.padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(Paint.panel)
-                outputPanel.frame(width: geo.size.width < 700 ? 140 : (geo.size.width < 1000 ? 170 : 205))
+                }.frame(maxHeight:.infinity)
             }
+        }.padding(6).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+            .background(Paint.panel)
+    }
+    private var rackWorkspace:some View {
+        GeometryReader{geo in
+            HStack(alignment:.top,spacing:5){
+                chain.frame(width:geo.size.width<700 ? 122:144)
+                selectedEditor(height:geo.size.height)
+                if isMaster {
+                    // Preserve the larger mastering meters; channel faders
+                    // remain on Mix, not duplicated inside the effect editor.
+                    outputPanel.frame(width:geo.size.width<700 ? 140:(geo.size.width<1000 ? 170:205))
+                }
+            }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
         }
     }
-    private var chain: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            DeskCaption("Master chain")
-            ForEach(rack.activeEffects + rack.orderedEffects.filter { !$0.active(rack) && ($0 == .graphic || $0 == selectedEffect) }, id: \.self) { effect in
-                HStack(spacing:2) {
-                    if effect.active(rack) {power(effect,compact:true)}
-                    Button { selectedEffect = effect; showLimiter = false } label: {
-                        chainLabel(effect == .reverb ? "Reverb" : effect.title, enabled: effect.active(rack) && !rack.isBypassed(effect.rawValue), selected: !showLimiter && selectedEffect == effect)
-                    }.buttonStyle(.plain)
+    private var chain:some View {
+        VStack(alignment:.leading,spacing:3){
+            VStack(alignment:.leading,spacing:1){
+                DeskCaption("FX CHAIN")
+                Text(targetTitle).font(.system(size:12,weight:.semibold))
+                    .lineLimit(1).minimumScaleFactor(0.7)
+            }
+            HStack(spacing:3){addMenu;orderButton}
+            ScrollView(.vertical){
+                LazyVStack(alignment:.leading,spacing:3){
+                    ForEach(chainEffects,id:\.self){effect in
+                        let active=effect.active(rack)
+                        HStack(spacing:2){
+                            if active{power(effect,compact:true)}
+                            Button{selectEffect(effect)}label:{
+                                chainLabel(effect == .reverb ? "Reverb":effect.title,
+                                           enabled:active && !rack.isBypassed(effect.rawValue),
+                                           selected:!showLimiter && selectedEffect==effect)
+                            }.buttonStyle(.plain)
+                                .accessibilityLabel("Select "+effect.title)
+                                .contextMenu{
+                                    if active {
+                                        Button(rack.isBypassed(effect.rawValue) ? "Enable":"Bypass",systemImage:"power"){toggleBypass(effect)}
+                                        ForEach(effectOptions(effect).indices,id:\.self){i in
+                                            let option=effectOptions(effect)[i]
+                                            Button(role:option.destructive ? .destructive:nil,action:option.action){Text(option.title)}
+                                        }
+                                    }else{Button("Add "+effect.title){enable(effect,true);selectEffect(effect)}}
+                                }
+                        }
+                    }
+                    if let insert{
+                        Button{plugins=true}label:{
+                            chainLabel(insert.name,enabled:true,selected:false)
+                        }.buttonStyle(.plain).accessibilityLabel("Open AUv3 effect "+insert.name)
+                    }
+                    if isMaster{
+                        Button{showLimiter=true}label:{
+                            chainLabel("Limiter · last",enabled:studio.session.limiter != nil && studio.session.limiter?.bypassed != true,selected:showLimiter)
+                        }.buttonStyle(.plain).accessibilityLabel("Master limiter, fixed final position")
+                    }
+                }
+            }.frame(maxHeight:.infinity)
+            if busID==nil {
+                HStack(spacing:3){
+                    Button{studio.writeAutomation.toggle()}label:{
+                        Text(studio.writeAutomation ? "AUTO ON":"AUTO OFF").frame(maxWidth:.infinity)
+                    }.buttonStyle(FXButtonStyle(active:studio.writeAutomation))
+                        .accessibilityLabel("Write automation").accessibilityValue(studio.writeAutomation ? "On":"Off")
+                    if isMaster {
+                        Button{Task{await studio.bounce(resample:false)}}label:{
+                            Image(systemName:"square.and.arrow.up")
+                        }.buttonStyle(FXButtonStyle()).accessibilityLabel("Bounce WAV")
+                    }
                 }
             }
-            if let insert {
-                Button(insert.name, systemImage: "lock") { plugins = true }.font(.caption).lineLimit(2)
-            }
-            Button { showLimiter = true } label: {
-                chainLabel("Limiter · last", enabled: studio.session.limiter != nil && studio.session.limiter?.bypassed != true, selected: showLimiter)
-            }.buttonStyle(.plain).accessibilityLabel("Master limiter, fixed final position")
-            addMenu.font(.caption)
-            orderButton
-            Button {
-                studio.writeAutomation.toggle()
-            } label: {
-                Text(studio.writeAutomation ? "AUTO ON" : "AUTO OFF").frame(maxWidth: .infinity)
-            }.buttonStyle(FXButtonStyle(active: studio.writeAutomation))
-                .accessibilityLabel("Write automation").accessibilityValue(studio.writeAutomation ? "On" : "Off")
-            Button { Task { await studio.bounce(resample: false) } } label: {
-                Label("Bounce WAV", systemImage: "square.and.arrow.up").font(.system(size: 10, weight: .medium)).lineLimit(1).minimumScaleFactor(0.7).frame(maxWidth: .infinity)
-            }.buttonStyle(FXButtonStyle())
-        }.deskPanel()
+        }.padding(4).frame(maxHeight:.infinity,alignment:.topLeading).background(Paint.panel)
     }
     private func chainLabel(_ title: String, enabled: Bool, selected: Bool) -> some View {
         HStack(spacing: 5) {
             Circle().fill(enabled ? Paint.mint : Color.secondary.opacity(0.4)).frame(width: 6, height: 6)
             Text(title).font(.system(size: 11, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.65)
             Spacer()
-        }.padding(7).background(selected ? Paint.accent.opacity(0.12) : Paint.raised, in: RoundedRectangle(cornerRadius: 2))
+        }.padding(.horizontal,5).frame(minHeight:30).background(selected ? Paint.accent.opacity(0.12) : Paint.raised, in: RoundedRectangle(cornerRadius: 2))
             .overlay { RoundedRectangle(cornerRadius: 2).strokeBorder(selected ? Paint.accent : Paint.line) }
             .accessibilityValue(enabled ? "Processing" : "Inactive").accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -1515,7 +1584,7 @@ private struct GroupMixer: View {
             GroupEditor(studio:studio,group:group)
         }.sheet(item:$fx) {g in
             NavigationStack {
-                ScrollView {EffectsView(studio:studio,busID:g.id).padding()}
+                EffectsView(studio:studio,busID:g.id).padding(5)
                     .navigationTitle(g.name+" → Master").navigationBarTitleDisplayMode(.inline)
                     .toolbar {Button("Done") {studio.flush();fx=nil}}
             }
@@ -1815,13 +1884,13 @@ struct StripMixer:View {
         .onDisappear {studio.midiLearning=false}
         .sheet(item:$effects) {strip in
             NavigationStack {
-                ScrollView {
+                Group {
                     switch strip {
                     case .pad(let n):EffectsView(studio:studio,pad:n)
                     case .bus(let id):EffectsView(studio:studio,busID:id)
                     case .master:EffectsView(studio:studio)
                     }
-                }.padding(.horizontal).navigationTitle("Effects").navigationBarTitleDisplayMode(.inline)
+                }.padding(5).navigationTitle("Effects").navigationBarTitleDisplayMode(.inline)
                 .toolbar {Button("Done") {effects=nil}}
             }
         }

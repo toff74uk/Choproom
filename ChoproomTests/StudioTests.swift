@@ -806,6 +806,15 @@ import CoreMIDI
         XCTAssertEqual(rack.activeEffects, [.graphic, .drive, .compression])
     }
 
+    func testSharedEffectsDisplayChoices() {
+        XCTAssertEqual(FXDisplayMode.choices(for:.graphic),[.spectrum])
+        XCTAssertEqual(FXDisplayMode.choices(for:.cutoff),[.spectrum])
+        XCTAssertEqual(FXDisplayMode.choices(for:.shape),[.spectrum])
+        XCTAssertEqual(FXDisplayMode.choices(for:.drive),[.spectrum,.waveform,.curve])
+        XCTAssertEqual(FXDisplayMode.choices(for:.crush),[.spectrum,.waveform,.curve])
+        XCTAssertEqual(FXDisplayMode.choices(for:.delay),[.spectrum,.waveform])
+    }
+
     func testMasteringControlsAndLiveWaveformCaptures() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -829,15 +838,16 @@ import CoreMIDI
         filter.lowOn = true; filter.lowSlope = 24
         filterRack.dualFilter = filter
         studio.setPadRack(0, filterRack)
+        var bus=MixerGroup(name:"FX test bus",members:[0])
+        bus.fx=rack;studio.setGroup(bus)
         studio.transport()
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 820, height: 315))
         defer { window.isHidden = true }
         for size in [CGSize(width: 580, height: 260), CGSize(width: 820, height: 315), CGSize(width: 1194, height: 680)] {
-            // The same FX cards are used on the track Edit page. Capture the
-            // reported compact landscape filter as well as the master desk.
-            let inline = UIHostingController(rootView: ScrollView {
-                EffectsView(studio: studio, pad: 0).padding(4)
-            }.preferredColorScheme(.dark))
+            // Track and bus FX must receive the same selected-effect desk
+            // as the master, with no outer scrolling editor.
+            let inline = UIHostingController(rootView:
+                EffectsView(studio:studio,pad:0,initialEffect:.cutoff).padding(4).preferredColorScheme(.dark))
             window.frame = CGRect(origin: .zero, size: size); window.rootViewController = inline; window.isHidden = false
             inline.view.frame = window.bounds; window.layoutIfNeeded()
             try await Task.sleep(nanoseconds: 150_000_000)
@@ -846,9 +856,19 @@ import CoreMIDI
             })
             inlineAttachment.name = "Track-FX-Filter-\(Int(size.width))"
             inlineAttachment.lifetime = .keepAlways; add(inlineAttachment)
+            for effect in [RackEffect.graphic,.compression,.reverb] {
+                let busHost=UIHostingController(rootView:EffectsView(studio:studio,busID:bus.id,initialEffect:effect).preferredColorScheme(.dark))
+                window.rootViewController=busHost;busHost.view.frame=window.bounds;window.layoutIfNeeded()
+                try await Task.sleep(for:.milliseconds(200))
+                let attachment=XCTAttachment(image:UIGraphicsImageRenderer(bounds:busHost.view.bounds).image{_ in
+                    busHost.view.drawHierarchy(in:busHost.view.bounds,afterScreenUpdates:true)
+                })
+                attachment.name="Bus-FX-\(effect.title)-\(Int(size.width))"
+                attachment.lifetime = .keepAlways;add(attachment)
+            }
             for index in 0..<6 {
                 let effect = [RackEffect.graphic, .compression, .crush, .reverb, .graphic, .cutoff][index]
-                let host = UIHostingController(rootView: EffectsView(studio: studio, masteringDesk: true, initialEffect: effect, initialLimiter: index == 4).preferredColorScheme(.dark))
+                let host = UIHostingController(rootView: EffectsView(studio:studio,initialEffect:effect,initialLimiter:index==4).preferredColorScheme(.dark))
                 window.frame = CGRect(origin: .zero, size: size); window.rootViewController = host; window.isHidden = false
                 host.view.frame = window.bounds; window.layoutIfNeeded()
                 try await Task.sleep(nanoseconds: 500_000_000)

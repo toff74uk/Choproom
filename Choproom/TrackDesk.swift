@@ -68,7 +68,7 @@ struct TrackDesk:View {
                 case .clips:clipsPage
                 case .edit:editPage
                 case .mix:mixer
-                case .master:EffectsView(studio:studio,masteringDesk:true)
+                case .master:EffectsView(studio:studio)
                 }
             }.padding(5).frame(maxWidth:.infinity,maxHeight:.infinity)
             Divider()
@@ -116,7 +116,7 @@ struct TrackDesk:View {
         }
         .sheet(item:$rackFX){choice in
             NavigationStack {
-                ScrollView {EffectsView(studio:studio,pad:choice.id).padding(6)}
+                EffectsView(studio:studio,pad:choice.id).padding(5)
                     .navigationTitle(studio.padTitle(choice.id)).navigationBarTitleDisplayMode(.inline)
                     .toolbar{Button("Done"){rackFX=nil}}
             }
@@ -125,9 +125,7 @@ struct TrackDesk:View {
     private func busEffectsSheet(_ choice: BusChoice) -> some View {
         let name = studio.session.groups?.first(where: { $0.id == choice.id })?.name ?? "Bus effects"
         return NavigationStack {
-            ScrollView {
-                EffectsView(studio:studio,busID:choice.id).padding(8)
-            }
+            EffectsView(studio:studio,busID:choice.id).padding(5)
             .navigationTitle(name)
             .toolbar { Button("Done") { busFX = nil } }
         }
@@ -538,8 +536,8 @@ struct TrackDesk:View {
                 switch editor{
                 case .effects:
                     if tr.kind == .drumRack,let bus=tr.rackBus {
-                        ScrollView{EffectsView(studio:studio,busID:bus).padding(4)}.id(tr.id)
-                    } else {ScrollView{EffectsView(studio:studio,pad:tr.strip).padding(4)}.id(tr.id)}
+                        EffectsView(studio:studio,busID:bus).id(tr.id)
+                    } else {EffectsView(studio:studio,pad:tr.strip).id(tr.id)}
                 case .source:
                     if tr.kind == .drumRack {rackDesk(tr).id(tr.id)}
                     else if tr.kind == .instrument{SongInstrumentDesk(studio:studio,track:tr).id(tr.id)}
