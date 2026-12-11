@@ -537,21 +537,49 @@ import CoreMIDI
         let studio=Studio(folder:root,trackFirst:true);await studio.open()
         defer{studio.suspend()}
         let url=root.appendingPathComponent("Test tone.wav")
-        let buffer=try XCTUnwrap(AVAudioPCMBuffer(pcmFormat:SampleIO.format,frameCapacity:22050))
-        buffer.frameLength=22050
-        for ch in 0..<2 {
-            for i in 0..<22050 {buffer.floatChannelData![ch][i]=Float(0.2*sin(Double(i)*440*2*Double.pi/44100))}
+        // Write a complete PCM WAV fixture atomically. AVAudioFile(forWriting:)
+        // may leave its RIFF lengths unfinalized until the writer is released.
+        // Do not import a recording that still has a live file writer.
+        let frames=22050,channels=2,bits=16
+        let bytes=frames*channels*(bits/8)
+        var wav=Data()
+        func fourCC(_ name:String){wav.append(contentsOf:name.utf8)}
+        func u16(_ value:UInt16){
+            var little=value.littleEndian
+            withUnsafeBytes(of:&little){wav.append(contentsOf:$0)}
         }
-        let file=try SampleIO.output(url);try file.write(from:buffer)
+        func u32(_ value:UInt32){
+            var little=value.littleEndian
+            withUnsafeBytes(of:&little){wav.append(contentsOf:$0)}
+        }
+        fourCC("RIFF");u32(UInt32(36+bytes));fourCC("WAVE")
+        fourCC("fmt ");u32(16);u16(1);u16(UInt16(channels))
+        u32(UInt32(sampleRate));u32(UInt32(sampleRate*channels*(bits/8)))
+        u16(UInt16(channels*(bits/8)));u16(UInt16(bits))
+        fourCC("data");u32(UInt32(bytes))
+        for i in 0..<frames {
+            let value=Int16((0.2*32767*sin(Double(i)*440*2*Double.pi/Double(sampleRate))).rounded())
+            u16(UInt16(bitPattern:value));u16(UInt16(bitPattern:value))
+        }
+        try wav.write(to:url,options:.atomic)
+        XCTAssertEqual(try SampleIO.read(url,budget:frames).frames,frames,"The import fixture must contain a finalized WAV")
         let id=try XCTUnwrap(studio.addSongTrack(.chops))
         await studio.importSongSample(url,to:id)
+        XCTAssertNil(studio.message,"Sample import must succeed before testing live edits")
         let tr=try XCTUnwrap(studio.song.track(id))
+        let asset=try XCTUnwrap(studio.session.pads[tr.strip].sample,studio.message ?? "Imported sample must be assigned to its track")
+        XCTAssertEqual(studio.session.samples.first(where:{$0.id==asset})?.frames,frames)
         let clipID=try XCTUnwrap(studio.createSongClip(track:id,length:16,library:true))
-        XCTAssertNotNil(studio.toggleSongNote(clip:clipID,key:0,tick:0))
-        let region=try XCTUnwrap(studio.song.clip(clipID)?.notes.first?.region)
+        let noteID=try XCTUnwrap(studio.toggleSongNote(clip:clipID,key:0,tick:0),studio.message ?? "Chop note creation must succeed")
+        let region=try XCTUnwrap(studio.song.clip(clipID)?.notes.first(where:{$0.id==noteID})?.region)
+        XCTAssertEqual(region.asset,asset)
         studio.playTrackSong(launch:[clipID])
-        try await Task.sleep(for:.milliseconds(100))
+        for _ in 0..<100 {
+            if studio.jamPlayback && cr_timeline_frame(studio.sound.core)>=0 {break}
+            try await Task.sleep(for:.milliseconds(50))
+        }
         XCTAssertTrue(studio.jamPlayback)
+        XCTAssertGreaterThanOrEqual(cr_timeline_frame(studio.sound.core),0)
         var adjusted=region;adjusted.start=1024;adjusted.end=18000;adjusted.fit = .clip
         studio.editClipChop(clipID,key:0,region:adjusted)
         try await Task.sleep(for:.milliseconds(180))
@@ -560,6 +588,9 @@ import CoreMIDI
             try await Task.sleep(for:.milliseconds(50))
         }
         XCTAssertTrue(studio.playing)
+        XCTAssertFalse(studio.preparingStretch,"HQ preparation must complete")
+        XCTAssertFalse(cr_timeline_pending(studio.sound.core),"The prepared loop must be consumed at its musical boundary")
+        XCTAssertNil(studio.message,"The live HQ edit must not report an audio preparation failure")
         XCTAssertEqual(studio.song.clip(clipID)?.notes.first?.region,adjusted)
         XCTAssertEqual(studio.song.clip(clipID)?.notes.first?.length,16)
         let future=try XCTUnwrap(studio.makeSongNote(track:tr,key:0,tick:8,length:1,velocity:0.8,clip:studio.song.clip(clipID)))
