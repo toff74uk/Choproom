@@ -1624,14 +1624,21 @@ private struct SongSampleDesk:View{
     }
     var body:some View{
         VStack(spacing:4){
-            HStack{
+            HStack(spacing:4){
                 Text(source?.name ?? "No sample loaded").font(.caption.bold()).lineLimit(1)
                 Spacer(minLength:0)
-                Button("Import",systemImage:"folder",action:importFile)
-                Button("Library",systemImage:"books.vertical",action:library)
-            }.font(.caption).buttonStyle(.bordered).disabled(studio.playing)
+                if let s=source{
+                    ChopAssistBar(preferences:assists,count:s.transients(threshold:assists.settings.thresholdDB).count,compact:true)
+                        .fixedSize(horizontal:true,vertical:false)
+                }
+                Menu {
+                    Button("Import",systemImage:"folder",action:importFile)
+                    Button("Library",systemImage:"books.vertical",action:library)
+                }label:{
+                    Label("Sample",systemImage:"folder").font(.caption).lineLimit(1)
+                }.disabled(studio.playing)
+            }.frame(height:32)
             if let s=source{
-                ChopAssistBar(preferences:assists,count:s.transients(threshold:assists.settings.thresholdDB).count)
                 if track.kind == .chops{
                     HStack(spacing:5){
                         if currentClip != nil {
@@ -1645,6 +1652,12 @@ private struct SongSampleDesk:View{
                         Text(editingClip ? "Editing \(currentClip?.name ?? "clip") · this clip only":"Editing source · future clips")
                             .font(.system(size:10,weight:.medium)).lineLimit(1).foregroundStyle(.secondary)
                         Spacer(minLength:0)
+                        if !editingClip {
+                            Button(addMarker ? "Marker ON":"Add marker",systemImage:"plus"){addMarker.toggle()}
+                                .buttonStyle(FXButtonStyle(active:addMarker)).disabled(!canEdit)
+                            Button("Auto chop",systemImage:"scissors"){studio.regenerateChops(.transient,assist:assists.settings)}
+                                .buttonStyle(FXButtonStyle()).disabled(!canEdit)
+                        }
                         if editingClip,studio.playing {
                             TimelineView(.periodic(from:.now,by:0.25)){_ in
                                 Text(studio.preparingStretch ? "Preparing HQ audio" : cr_timeline_pending(studio.sound.core) ? "Queued for next bar":"Live clip edits")
@@ -1691,7 +1704,9 @@ private struct SongSampleDesk:View{
                 }else{
                     let r=clipRegion ?? SongSampleRegion(asset:s.id,start:pad.region(in:s)?.start ?? 0,end:pad.region(in:s)?.end ?? s.frames,pitch:pad.semitones,reverse:pad.reverse,stretch:pad.playbackMode == .stretch)
                     ChopWave(studio:studio,source:s,span:$span,origin:$origin,touched:{_ in
-                        studio.previewSongRegion(r,noteTicks:currentClip?.notes.first?.length,clipTicks:currentClip?.length)
+                        var audition=r
+                        if track.kind == .audio && audition.stretch && currentClip != nil{audition.fit = .note}
+                        studio.previewSongRegion(audition,noteTicks:currentClip?.notes.first?.length,clipTicks:currentClip?.length)
                     },regionOverride:ChopRegion(start:r.start,end:r.end),moveOverride:{side,frame in
                         updateRegion{region in
                             if side==0{region.start=min(region.end-1,max(0,frame))}
@@ -1739,6 +1754,15 @@ private struct SongSampleDesk:View{
                               setProbability:{studio.editSongNote(clip:c.id,note:n.id,probability:$0)})
         }.frame(height:42).background(Paint.panel).disabled(studio.playing)
     }
+    private func cleanChopEdges() {
+        guard canEdit,let s=source,let r=selectedChop else{return}
+        let key=part
+        let lower = !editingClip && key>0 && key<s.count ? s.cuts[key-1]+1:0
+        let upper = !editingClip && key+1<s.count ? s.cuts[key+2]-1:s.frames
+        let start=studio.zeroChopBoundary(r.start,source:s,bounds:lower...(r.end-1),enabled:true)
+        let end=studio.zeroChopBoundary(r.end,source:s,bounds:(start+1)...upper,enabled:true)
+        editSelectedChop(assist:.free){$0.start=start;$0.end=end}
+    }
     private func nudgeChop(_ frames:Int) {
         guard let s=source,let r=selectedChop else{return}
         let length=r.end-r.start
@@ -1763,6 +1787,7 @@ private struct SongSampleDesk:View{
                 }.buttonStyle(FXButtonStyle())
                 Button("Fit"){span=1;origin=0}.buttonStyle(FXButtonStyle())
                 Menu("Trim",systemImage:"scissors"){
+                    Button("Clean both edges · zero crossing"){cleanChopEdges()}
                     Button("Snap start to transient"){
                         if let r=selectedChop,let nearest=s.transients(threshold:assists.settings.thresholdDB).filter({$0.frame<r.end}).min(by:{abs($0.frame-r.start)<abs($1.frame-r.start)}) {
                             var options=assists.settings;options.snapTransients=false

@@ -63,6 +63,59 @@ import CoreMIDI
         XCTAssertEqual(map.count, 4)
     }
 
+    func testChopAssistThresholdAndNonDestructiveSnapping() throws {
+        var source=Sample(id:UUID(),name:"Loop",file:"loop.wav",frames:44100,peaks:[0.2],
+                          attacks:[0,44100],cuts:[0,44100])
+        source.transientAnalysis=[
+            SampleTransient(frame:4400,strengthDB:10),
+            SampleTransient(frame:8800,strengthDB:22),
+            SampleTransient(frame:13200,strengthDB:31)
+        ]
+        XCTAssertEqual(source.transients(threshold:8).map(\.frame),[4400,8800,13200])
+        XCTAssertEqual(source.transients(threshold:24).map(\.frame),[13200])
+        var assist=ChopAssistSettings(zeroCross:false,showTransients:true,snapTransients:true,thresholdDB:8)
+        XCTAssertEqual(assist.target(4500,in:1...44099,sample:source),4400)
+        assist.showTransients=false // visibility is independent of editing
+        XCTAssertEqual(assist.target(4500,in:1...44099,sample:source),4400)
+        assist.thresholdDB=24
+        XCTAssertEqual(assist.target(4500,in:1...44099,sample:source),4500)
+        XCTAssertEqual(assist.target(13100,in:1...13150,sample:source),13100)
+        XCTAssertEqual(assist.target(13100,in:1...44099,sample:source),13200)
+        assist.snapTransients=false
+        XCTAssertEqual(assist.target(13100,in:1...44099,sample:source),13100)
+        XCTAssertEqual(source.cuts,[0,44100])
+        var map=ChopMap(source,selected:0)
+        try map.regenerate(.transient,sample:source,tempo:120,thresholdDB:24)
+        XCTAssertEqual(map.cuts,[0,13200,44100])
+        try map.regenerate(.transient,sample:source,tempo:120,thresholdDB:8)
+        XCTAssertEqual(map.cuts,[0,4400,8800,13200,44100])
+        // A complete transient display is not limited by the 16-pad auto-chop budget.
+        source.transientAnalysis=(1...20).map{SampleTransient(frame:$0*1500,strengthDB:12)}
+        XCTAssertEqual(source.transients(threshold:8).count,20)
+        try map.regenerate(.transient,sample:source,tempo:120,thresholdDB:8)
+        XCTAssertEqual(map.count,16)
+        XCTAssertTrue(zip(map.cuts,map.cuts.dropFirst()).allSatisfy{$0.0<$0.1})
+        var project=Session();project.samples=[source]
+        let restored=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(project)).validated()
+        XCTAssertEqual(restored.samples.first?.transientAnalysis,source.transientAnalysis)
+    }
+
+    func testChopAssistUsesActualPCM() throws {
+        let core=try XCTUnwrap(cr_create())
+        defer{cr_destroy(core)}
+        var pcm:[Float]=[]
+        for i in 0..<2048{
+            let x=Float(0.5*sin(Double(i)*2*Double.pi/100))
+            pcm.append(x);pcm.append(-x)
+        }
+        XCTAssertTrue(pcm.withUnsafeBufferPointer{cr_load(core,0,$0.baseAddress,2048)})
+        let boundary=Int(cr_zero_crossing(core,0,127,1,2047,40))
+        XCTAssertNotEqual(boundary,127)
+        XCTAssertLessThan(abs(pcm[boundary*2]),0.04)
+        XCTAssertEqual(cr_zero_crossing(core,0,127,117,140,40),127)
+        XCTAssertTrue(SampleIO.detectTransients(Array(repeating:Float(0),count:4096)).isEmpty)
+    }
+
     func testMultibandSaturationRecall() throws {
         var session=Session()
         var sat=SaturationSettings();sat.multiband=true;sat.lowCrossover=200;sat.highCrossover=3500

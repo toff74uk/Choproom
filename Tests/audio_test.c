@@ -830,7 +830,57 @@ static void hq_polyphonic_stretch_tests(void) {
     }
     puts("HQ spectral stretching, modest polyphonic stretch quality, stereo and cache reuse passed.");
 }
+static void chop_assist_tests(void) {
+    CREngine *e=cr_create();assert(e);
+    enum { F=1024 };
+    float pcm[F*2];
+    for(int i=0;i<F;i++){
+        float x=.7f*sinf((float)(2*3.141592653589793*i/100.));
+        pcm[2*i]=x;pcm[2*i+1]=-x;
+    }
+    assert(cr_load(e,0,pcm,F));
+    int z=cr_zero_crossing(e,0,127,1,F-1,40);
+    assert(z!=127 && z>=87 && z<=167);
+    assert(fabsf(pcm[2*z])<.05f && fabsf(pcm[2*(z-1)])<.05f);
+    // Antiphase cancellation is not a zero crossing on the actual channels.
+    assert(cr_zero_crossing(e,0,127,117,140,40)==127);
+    assert(cr_zero_crossing(e,0,0,0,F,220)==0);
+    assert(cr_zero_crossing(e,0,F,0,F,220)==F);
+    assert(cr_zero_crossing(e,0,127,1,F-1,0)==127);
+    for(int i=0;i<F;i++){pcm[2*i]=.3f;pcm[2*i+1]=-.2f;}
+    assert(cr_load(e,1,pcm,F));
+    assert(cr_zero_crossing(e,1,127,1,F-1,220)==127);
+    memset(pcm,0,sizeof(pcm));assert(cr_load(e,2,pcm,F));
+    assert(cr_zero_crossing(e,2,127,1,F-1,220)==127);
+    cr_destroy(e);
+
+    enum { T=33000, WEAK=8800, STRONG=22000 };
+    static float data[T*2];
+    // Equal background, differently sized attacks. Both are more energetic
+    // than the preceding steady tone, but only one exceeds a high threshold.
+    for(int i=0;i<T;i++){
+        float amplitude=i>=STRONG && i<STRONG+660?.8f:i>=WEAK && i<WEAK+660?.1f:.015f;
+        float x=amplitude*sinf((float)(i*2*3.141592653589793*440/CR_RATE));
+        data[2*i]=x;data[2*i+1]=-x;
+    }
+    CRTransient markers[64];
+    int count=cr_detect_transients(data,T,markers,64);
+    float weak=0,strong=0;
+    for(int i=0;i<count;i++){
+        assert(markers[i].frame>0&&markers[i].frame<T);
+        assert(markers[i].strengthDB>=3&&markers[i].strengthDB<=36);
+        if(i)assert(markers[i].frame-markers[i-1].frame>=1323);
+        if(abs(markers[i].frame-WEAK)<220)weak=markers[i].strengthDB;
+        if(abs(markers[i].frame-STRONG)<220)strong=markers[i].strengthDB;
+    }
+    printf("Transient strengths: weak %.1f dB, strong %.1f dB\n",weak,strong);
+    assert(weak>=8&&weak<24&&strong>=24);
+    assert(cr_detect_transients(data,T,markers,1)==1);
+    memset(data,0,sizeof(data));assert(cr_detect_transients(data,T,markers,64)==0);
+    puts("Stereo zero crossings, cut bounds, silent/DC behavior and thresholded transient detection passed.");
+}
 int main(void) {
+    chop_assist_tests();
     hq_polyphonic_stretch_tests();
     selected_chop_fit_tests();
     live_jam_switch_tests();

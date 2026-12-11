@@ -651,6 +651,15 @@ struct Session: Codable {
                   return samples.contains { $0.id == id && (0..<16).contains(p.slice) && p.region(in: $0)?.valid(frames: $0.frames) == true }
               })
         else { throw StudioError("The saved session could not be read.") }
+        for sample in samples {
+            if let markers=sample.transientAnalysis {
+                guard markers.count<=24000,
+                      markers.allSatisfy({(0..<sample.frames).contains($0.frame) && (3...36).contains($0.strengthDB)}),
+                      zip(markers,markers.dropFirst()).allSatisfy({$0.0.frame<$0.1.frame}) else {
+                    throw StudioError("Invalid sample transient analysis.")
+                }
+            }
+        }
         if let song=trackSong,!song.valid(in:self) {throw StudioError("Invalid independent track project.")}
         return self
     }

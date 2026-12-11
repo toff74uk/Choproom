@@ -68,7 +68,7 @@ struct ChopAssistSettings:Equatable {
     static let free=Self(zeroCross:false,showTransients:false,snapTransients:false)
     func target(_ frame:Int,in bounds:ClosedRange<Int>,sample:Sample,radius:Int=Self.transientRadius)->Int {
         let clamped=min(bounds.upperBound,max(bounds.lowerBound,frame))
-        guard snapTransients else{return clamped}
+        guard snapTransients,clamped>0,clamped<sample.frames else{return clamped}
         let candidates=sample.transients(threshold:thresholdDB).filter{
             bounds.contains($0.frame) && abs($0.frame-clamped)<=radius
         }
@@ -168,12 +168,9 @@ struct ChopMap: Equatable {
 
 extension Sample {
     func transients(threshold:Double)->[SampleTransient] {
-        // Old synthetic/test fixtures have ranked markers but not PCM analysis.
-        // Real restored recordings are analysed during open.
-        let all=transientAnalysis ?? rankedAttacks.enumerated().map{index,frame in
-            SampleTransient(frame:frame,strengthDB:max(3,24-Double(index)))
-        }
-        return all.filter{(0..<frames).contains($0.frame) && $0.strengthDB>=threshold}
+        // Saved audio is analysed during open. Do not invent a dB strength
+        // for the older unscored, rank-only marker list.
+        return (transientAnalysis ?? []).filter{(0..<frames).contains($0.frame) && $0.strengthDB>=threshold}
     }
     func region(_ part: Int) -> ChopRegion { ChopRegion(start: cuts[part], end: cuts[part+1]) }
     func voice(_ part: Int) -> ChopVoice {

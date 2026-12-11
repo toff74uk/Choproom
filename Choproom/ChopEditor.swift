@@ -15,10 +15,11 @@ struct ChopAssistPreferences:DynamicProperty {
 struct ChopAssistBar:View {
     var preferences:ChopAssistPreferences
     let count:Int
+    var compact=false
     var body:some View {
-        HStack(spacing:5) {
+        HStack(spacing:4) {
             Button{preferences.zeroCross.toggle()}label:{
-                Label("Zero crossing",systemImage:preferences.zeroCross ? "checkmark.circle.fill":"circle")
+                Label(compact ? "Zero":"Zero crossing",systemImage:preferences.zeroCross ? "checkmark.circle.fill":"circle")
             }.buttonStyle(FXButtonStyle(active:preferences.zeroCross))
                 .accessibilityLabel("Snap to zero crossings").accessibilityValue(preferences.zeroCross ? "On":"Off")
             Button{preferences.showTransients.toggle()}label:{
@@ -31,13 +32,14 @@ struct ChopAssistBar:View {
                 .accessibilityLabel("Snap to transient markers").accessibilityValue(preferences.snapTransients ? "On":"Off")
             DeskDial(label:"Threshold",valueText:String(format:"%.0f dB",preferences.settings.thresholdDB),
                      value:Binding(get:{(preferences.settings.thresholdDB-3)/27},set:{preferences.thresholdDB=(3+27*$0).rounded()}),
-                     compact:true).frame(width:102)
+                     compact:true).frame(width:compact ? 92:102)
             if preferences.showTransients {
-                Text("\(count) attacks").font(.system(size:10,weight:.medium,design:.monospaced))
+                Text(compact ? String(count):"\(count) attacks").font(.system(size:10,weight:.medium,design:.monospaced))
                     .foregroundStyle(Paint.gold).lineLimit(1).minimumScaleFactor(0.7)
+                    .accessibilityLabel("\(count) detected transients")
             }
-            Spacer(minLength:0)
-        }.font(.system(size:10,weight:.medium)).frame(height:31).padding(.horizontal,3)
+            if !compact{Spacer(minLength:0)}
+        }.font(.system(size:10,weight:.medium)).frame(height:32).padding(.horizontal,3)
             .background(Paint.panel)
     }
 }
@@ -103,7 +105,6 @@ private struct ChopDesk: View {
                     tab(inspector ? "Show pads":"Hide pads",active:!inspector){inspector.toggle()}
                     bankMenu
                 }.frame(height:controlHeight)
-                ChopAssistBar(preferences:assists,count:source.transients(threshold:assists.settings.thresholdDB).count)
                 HStack(spacing:5){
                     ChopWave(studio:studio,source:source,span:$span,origin:$origin,touched:waveTap,assist:assists.settings)
                     if !inspector {padGrid.frame(width:min(230,max(140,geo.size.width*0.26)))}
@@ -159,7 +160,9 @@ private struct ChopDesk: View {
                     Image(systemName: "chevron.down").font(.caption2)
                 }
             }.accessibilityLabel("Sample library, " + source.name)
-            Spacer(minLength: 2)
+            Spacer(minLength:2)
+            ChopAssistBar(preferences:assists,count:source.transients(threshold:assists.settings.thresholdDB).count,compact:true)
+                .fixedSize(horizontal:true,vertical:false)
             key("Undo", "arrow.uturn.backward", disabled: studio.undoChops.isEmpty) { studio.recallChops(redo: false) }
             key("Redo", "arrow.uturn.forward", disabled: studio.redoChops.isEmpty) { studio.recallChops(redo: true) }
         }
@@ -453,7 +456,8 @@ struct ChopWave: View {
             }.frame(height: 12).background(Paint.ground).accessibilityHidden(true)
             GeometryReader { geo in
                 let w=max(1,geo.size.width), h=geo.size.height
-                let start=Int(origin*Double(s.frames)), end=min(s.frames,max(start+1,Int((origin+span)*Double(s.frames))))
+                let start=min(s.frames-1,max(0,Int(origin*Double(s.frames))))
+                let end=min(s.frames,max(start+1,Int((origin+span)*Double(s.frames))))
                 let slot=studio.session.samples.firstIndex { $0.id == s.id } ?? -1
                 let core=studio.sound.core, part=min(max(0, studio.slice), s.count-1)
                 let selected=regionOverride ?? s.region(part)
@@ -528,8 +532,8 @@ struct ChopWave: View {
                             let px=w*Double(frame-start)/Double(end-start)
                             Text(side==0 ? "START" : "END").font(.caption2.bold()).padding(4)
                                 .background(side==0 ? Paint.mint : Paint.gold,in:Capsule()).foregroundStyle(Paint.ground)
-                                .frame(width:52,height:44).contentShape(Rectangle())
-                                .position(x:min(w-26,max(26,px)),y:side==0 ? 22 : h-22)
+                                .frame(width:52,height:min(44,max(22,h/2))).contentShape(Rectangle())
+                                .position(x:min(w-26,max(26,px)),y:side==0 ? min(22,h/4) : h-min(22,h/4))
                                 .gesture(DragGesture(minimumDistance:0).onChanged { g in
                                     if dragFrame==nil {dragFrame=frame;if moveOverride==nil{studio.beginChopGesture()}}
                                     let next=(dragFrame ?? frame)+Int(g.translation.width/w*Double(end-start))
