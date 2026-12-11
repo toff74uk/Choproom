@@ -11,6 +11,8 @@ static inline uint32_t cr_packet_word(const MIDIEventPacket *packet, unsigned i)
 
 enum { CR_RATE = 44100, CR_PADS = 64, CR_CLIPS = 32, CR_PATTERNS = 4, CR_BLOCK = 1024 };
 typedef struct CREngine CREngine;
+typedef struct CRPreparedAudio CRPreparedAudio;
+typedef struct CRPreparedTimeline CRPreparedTimeline;
 typedef struct {
     bool enabled;
     int32_t note,mode;
@@ -169,6 +171,12 @@ typedef struct {
     // 0 = legacy/default 100%, 1 = 0%, 101 = 100%.
     uint8_t chancePlusOne;
 } CRTrackEvent;
+// Preparation is worker-safe: immutable sample data, no audio callback work.
+// A successful prepare returns an owned plan. Install/queue consume ownership.
+CRPreparedTimeline *cr_prepare_timeline(CREngine *e,const CRTrackEvent *events,int count,int64_t length,bool loop);
+void cr_discard_timeline(CRPreparedTimeline *plan);
+bool cr_install_timeline(CREngine *e,CRPreparedTimeline *plan); // suspended graph only
+bool cr_queue_prepared_timeline(CREngine *e,CRPreparedTimeline *plan);
 bool cr_timeline_set(CREngine *e,const CRTrackEvent *events,int count,int64_t length,bool loop);
 bool cr_timeline_play(CREngine *e);
 // Producer submits a copy; the render thread adopts it at a bar or loop boundary.
@@ -189,6 +197,12 @@ bool cr_keyboard(CREngine *e, int pad, int channel, int note, int velocity);
 void cr_synth_perform(CREngine *e,int pad,float bendSemitones,float wheel);
 bool cr_hit(CREngine *e, int pad, float velocity);
 bool cr_release(CREngine *e, int pad);
+// Prepare an exact-duration selected region outside the renderer. The caller
+// may discard it or pass it to one prepared audition/hit, which consumes it.
+CRPreparedAudio *cr_prepare_audio(CREngine *e,int clip,int start,int end,int semitones,bool reverse,int frames);
+void cr_discard_audio(CRPreparedAudio *audio);
+bool cr_audition_prepared(CREngine *e,CRPad region,CRPreparedAudio *audio);
+bool cr_track_hit_prepared(CREngine *e,CRTrackEvent event,CRPreparedAudio *audio);
 bool cr_audition(CREngine *e, CRPad region);
 bool cr_stop_audition(CREngine *e);
 int cr_audition_frame(const CREngine *e);

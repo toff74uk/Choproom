@@ -7,10 +7,26 @@
 enum { VOICES = 32, QUEUE = 4096, ECHO = 88201, COMB = 2000, DIFF = 600, PREDELAY = 8821 };
 enum { PEAK_STRIDE = 64 };
 typedef struct { float *data; int frames; bool owned; float *extrema; } Clip;
+extern bool cr_hq_stretch(const float *source,int inputFrames,float *dest,int outputFrames,int semitones,bool reverse);
+struct CRPreparedAudio {
+    atomic_uint references; // plans, queued auditions and sounding voices
+    int clip,start,end,semitones,frames;
+    bool reverse;
+    float *data;
+};
+typedef struct {CRTrackEvent event;CRPreparedAudio *audio;} PreparedEvent;
+static void retain_audio(CRPreparedAudio *a) {if(a)atomic_fetch_add_explicit(&a->references,1,memory_order_relaxed);}
+void cr_discard_audio(CRPreparedAudio *a) {if(a)atomic_fetch_sub_explicit(&a->references,1,memory_order_release);}
+static void free_events(PreparedEvent *events,int count) {
+    for(int i=0;i<count;i++)cr_discard_audio(events[i].audio);
+    free(events);
+}
+enum { STRETCH_CACHE_ENTRIES=192 };
 typedef struct {
     CRPad pad; double cursor, rate; float left, right, envelope;
     int number, age, token; bool active, releasing;
     int outputFrames, hop, phase;
+    CRPreparedAudio *preparedAudio;
     double pitch, grain, previousGrain,oscPhase,modPhase,frequency;
     float attackFrames,decayFrames,sustain,releaseCoeff,svfA,svfG,ic1,ic2,oscNorm;
     double oscBPhase,subPhase,oscBRate,driftRate;
@@ -24,6 +40,7 @@ typedef struct {
     union { float points[128]; CRStepDetail details[128]; };
     uint16_t pages[8];
     Kind kind; int index, bank; double a, b; CRPad pad; CRMix mix; CRTrackEvent track;
+    CRPreparedAudio *preparedAudio;
 } Command;
 #include "Equalizer.inc"
 static float clampf(float x, float lo, float hi) { return fminf(hi, fmaxf(lo, x)); }
@@ -179,12 +196,14 @@ typedef struct {
 } Submix;
 #include "EffectScope.inc"
 #include "MasterLimiter.inc"
-typedef struct TimelineSwap {
-    CRTrackEvent *events;
+struct CRPreparedTimeline {
+    PreparedEvent *events;
     int count;
     int64_t length;
-    struct TimelineSwap *next;
-} TimelineSwap;
+    bool loop;
+    struct CRPreparedTimeline *next;
+};
+typedef CRPreparedTimeline TimelineSwap;
 struct CREngine {
     MasterLimiter limiter;
     float sine[2049];
@@ -195,6 +214,9 @@ struct CREngine {
     CRPeak pendingPeaks[129];
     _Atomic uint64_t publishedPeaks[129];
     Clip clips[CR_CLIPS];
+    atomic_flag stretchLock;
+    CRPreparedAudio *stretchCache[STRETCH_CACHE_ENTRIES];
+    size_t stretchBytes;
     CRPad pads[CR_PADS];
     uint16_t rows[CR_PATTERNS][CR_PADS][8];
     int patternBeats[CR_PATTERNS], laneBeats[CR_PATTERNS][CR_PADS];
@@ -229,7 +251,7 @@ struct CREngine {
     RackDSP master, strips[CR_PADS];
     float bus[CR_PADS][2][CR_BLOCK];
     uint64_t active, wet, solos;
-    CRTrackEvent *timeline;
+    PreparedEvent *timeline;
     _Atomic(TimelineSwap *) pendingTimeline, retiredTimeline;
     atomic_bool timelineStop;
     int timelineCount,timelineIndex;
@@ -316,6 +338,7 @@ CREngine *cr_create(void) {
     CREngine *e = calloc(1, sizeof(*e));
     if (!e) return NULL;
     atomic_init(&e->head, 0); atomic_init(&e->tail, 0);
+    atomic_flag_clear(&e->stretchLock);
     atomic_init(&e->pendingTimeline,NULL);atomic_init(&e->retiredTimeline,NULL);atomic_init(&e->timelineStop,false);
     atomic_init(&e->auditionFrame, -1); atomic_init(&e->visibleStep, -1);atomic_init(&e->visibleTimeline,-1); atomic_init(&e->nearest, 0);atomic_init(&e->visibleSection,-1);
     for (int i = 0; i < CR_PADS; i++) {
@@ -333,7 +356,7 @@ CREngine *cr_create(void) {
     return e;
 }
 static void free_timeline_swaps(TimelineSwap *p) {
-    while(p){TimelineSwap *next=p->next;free(p->events);free(p);p=next;}
+    while(p){TimelineSwap *next=p->next;free_events(p->events,p->count);free(p);p=next;}
 }
 static void reap_timeline_swaps(CREngine *e) {
     free_timeline_swaps(atomic_exchange(&e->retiredTimeline,NULL));
@@ -346,7 +369,11 @@ void cr_destroy(CREngine *e) {
     if (!e) return;
     for (int i = 0; i < CR_CLIPS; i++) if (e->clips[i].owned) { free(e->clips[i].data); free(e->clips[i].extrema); }
     for(int i=0;i<64;i++) free(e->allocatedGroups[i]);
-    cancel_timeline_swap(e);free(e->timeline);free(e);
+    cancel_timeline_swap(e);free_events(e->timeline,e->timelineCount);
+    for(int i=0;i<STRETCH_CACHE_ENTRIES;i++)if(e->stretchCache[i]){
+        free(e->stretchCache[i]->data);free(e->stretchCache[i]);
+    }
+    free(e);
 }
 bool cr_load(CREngine *e, int slot, const float *samples, int frames) {
     if (!samples || slot < 0 || slot >= CR_CLIPS || e->clips[slot].data || frames <= 0 || frames > CR_RATE * 600) return false;
@@ -391,6 +418,76 @@ void cr_share_clips(CREngine *borrower, const CREngine *owner) {
     for (int i = 0; i < CR_CLIPS; i++) {
         borrower->clips[i] = owner->clips[i]; borrower->clips[i].owned = false;
     }
+}
+// Cache access is producer/worker-only. Rendering holds an immutable reference
+// supplied by its plan/command, and never locks, allocates or performs FFTs.
+static void stretch_lock(CREngine *e){while(atomic_flag_test_and_set_explicit(&e->stretchLock,memory_order_acquire)){}}
+static void stretch_unlock(CREngine *e){atomic_flag_clear_explicit(&e->stretchLock,memory_order_release);}
+static CRPreparedAudio *find_audio(CREngine *e,int clip,int start,int end,int semitones,bool reverse,int frames) {
+    for(int i=0;i<STRETCH_CACHE_ENTRIES;i++){
+        CRPreparedAudio *a=e->stretchCache[i];
+        if(a && a->clip==clip && a->start==start && a->end==end && a->semitones==semitones && a->reverse==reverse && a->frames==frames){
+            retain_audio(a);return a;
+        }
+    }
+    return NULL;
+}
+CRPreparedAudio *cr_prepare_audio(CREngine *e,int clip,int start,int end,int semitones,bool reverse,int frames) {
+    const size_t limit=128u*1024u*1024u;
+    if(!e||clip<0||clip>=CR_CLIPS||start<0||end<=start||frames<=0||
+       semitones< -24||semitones>24||(size_t)frames>limit/(2*sizeof(float)))return NULL;
+    const Clip source=e->clips[clip];
+    if(!source.data||end>source.frames)return NULL;
+    stretch_lock(e);
+    CRPreparedAudio *found=find_audio(e,clip,start,end,semitones,reverse,frames);
+    stretch_unlock(e);
+    if(found)return found;
+    // Expensive work happens outside the cache lock. Concurrent identical
+    // requests are deduplicated when published.
+    CRPreparedAudio *a=calloc(1,sizeof(*a));
+    size_t bytes=(size_t)frames*2*sizeof(float);
+    if(!a)return NULL;
+    a->data=malloc(bytes);
+    if(!a->data){free(a);return NULL;}
+    if(!cr_hq_stretch(source.data+2*(size_t)start,end-start,a->data,frames,semitones,reverse)){
+        free(a->data);free(a);return NULL;
+    }
+    a->clip=clip;a->start=start;a->end=end;a->semitones=semitones;a->reverse=reverse;a->frames=frames;
+    atomic_init(&a->references,1);
+    stretch_lock(e);
+    found=find_audio(e,clip,start,end,semitones,reverse,frames);
+    if(found){stretch_unlock(e);free(a->data);free(a);return found;}
+    int slot=-1;
+    for(int i=0;i<STRETCH_CACHE_ENTRIES;i++)if(!e->stretchCache[i]){slot=i;break;}
+    // Only reclaim entries whose plans, voices and queued commands are all done.
+    for(int i=0;i<STRETCH_CACHE_ENTRIES&&(slot<0||e->stretchBytes+bytes>limit);i++){
+        CRPreparedAudio *old=e->stretchCache[i];
+        if(old && atomic_load_explicit(&old->references,memory_order_acquire)==0){
+            e->stretchBytes-=(size_t)old->frames*2*sizeof(float);
+            free(old->data);free(old);e->stretchCache[i]=NULL;
+            if(slot<0)slot=i;
+        }
+    }
+    if(slot<0||e->stretchBytes+bytes>limit){
+        stretch_unlock(e);free(a->data);free(a);return NULL;
+    }
+    e->stretchCache[slot]=a;e->stretchBytes+=bytes;
+    stretch_unlock(e);return a;
+}
+static int stretch_frames(int start,int end,int explicitFrames,float ratio) {
+    if(end<=start)return 0;
+    if(explicitFrames>0)return explicitFrames;
+    return (int)fmax(1,round((end-start)*clampf(ratio>0?ratio:1,.25f,4)));
+}
+static bool needs_audio(int clip,int start,int end,bool stretch,int pitch,int frames) {
+    return clip>=0 && stretch && frames>0 && (frames!=end-start||pitch!=0);
+}
+static CRPreparedAudio *prepare_event(CREngine *e,CRTrackEvent v,bool *ok) {
+    int frames=stretch_frames(v.start,v.end,v.fitFrames,v.durationRatio);
+    if(v.release||!needs_audio(v.clip,v.start,v.end,v.stretch,v.semitones,frames))return NULL;
+    CRPreparedAudio *a=cr_prepare_audio(e,v.clip,v.start,v.end,v.semitones,v.reverse,frames);
+    if(!a)*ok=false;
+    return a;
 }
 static bool send(CREngine *e, Command c) {
     unsigned head = atomic_load_explicit(&e->head, memory_order_relaxed);
@@ -587,16 +684,29 @@ static bool timeline_valid(const CREngine *e,const CRTrackEvent *events,int coun
     }
     return true;
 }
-bool cr_timeline_queue(CREngine *e,const CRTrackEvent *events,int count,int64_t length) {
-    if(!timeline_valid(e,events,count,length))return false;
-    TimelineSwap *p=calloc(1,sizeof(*p));if(!p)return false;
-    p->events=count?malloc((size_t)count*sizeof(*p->events)):NULL;
-    if(count&&!p->events){free(p);return false;}
-    if(count)memcpy(p->events,events,(size_t)count*sizeof(*events));
-    p->count=count;p->length=length;
-    // Replace only an unconsumed request; the consumer owns a request after exchange.
+CRPreparedTimeline *cr_prepare_timeline(CREngine *e,const CRTrackEvent *events,int count,int64_t length,bool loop) {
+    if(!timeline_valid(e,events,count,length))return NULL;
+    TimelineSwap *p=calloc(1,sizeof(*p));if(!p)return NULL;
+    p->events=count?calloc((size_t)count,sizeof(*p->events)):NULL;
+    if(count&&!p->events){free(p);return NULL;}
+    p->count=count;p->length=length;p->loop=loop;
+    bool ok=true;
+    for(int i=0;i<count;i++){
+        p->events[i].event=events[i];
+        p->events[i].audio=prepare_event(e,events[i],&ok);
+        if(!ok){free_timeline_swaps(p);return NULL;}
+    }
+    return p;
+}
+void cr_discard_timeline(CRPreparedTimeline *plan){free_timeline_swaps(plan);}
+bool cr_queue_prepared_timeline(CREngine *e,CRPreparedTimeline *p) {
+    if(!p)return false;
+    if(!e||!p->loop){free_timeline_swaps(p);return false;}
     free_timeline_swaps(atomic_exchange(&e->pendingTimeline,p));reap_timeline_swaps(e);
     return true;
+}
+bool cr_timeline_queue(CREngine *e,const CRTrackEvent *events,int count,int64_t length) {
+    return cr_queue_prepared_timeline(e,cr_prepare_timeline(e,events,count,length,true));
 }
 bool cr_timeline_pending(const CREngine *e){return e && atomic_load(&e->pendingTimeline)!=NULL;}
 void cr_timeline_stop(CREngine *e) {
@@ -604,26 +714,34 @@ void cr_timeline_stop(CREngine *e) {
     cancel_timeline_swap(e);
     atomic_store(&e->timelineStop,true);
 }
-bool cr_timeline_set(CREngine *e,const CRTrackEvent *events,int count,int64_t length,bool loop) {
-    if(!timeline_valid(e,events,count,length))return false;
-    // This initial setup API is used only while the audio graph is suspended.
+bool cr_install_timeline(CREngine *e,CRPreparedTimeline *p) {
+    if(!p)return false;
+    if(!e){free_timeline_swaps(p);return false;}
     cancel_timeline_swap(e);atomic_store(&e->timelineStop,false);
-    CRTrackEvent *copy=count?malloc((size_t)count*sizeof(*copy)):NULL;
-    if(count&&!copy)return false;
-    if(count)memcpy(copy,events,(size_t)count*sizeof(*copy));
-    free(e->timeline);e->timeline=copy;e->timelineCount=count;e->timelineLength=length;e->timelineLoop=loop;
-    e->timelineIndex=0;e->timelineFrame=0;e->timelinePlaying=false;
-    atomic_store(&e->visibleTimeline,-1);
-    return true;
+    free_events(e->timeline,e->timelineCount);
+    e->timeline=p->events;e->timelineCount=p->count;e->timelineLength=p->length;e->timelineLoop=p->loop;
+    free(p);e->timelineIndex=0;e->timelineFrame=0;e->timelinePlaying=false;
+    atomic_store(&e->visibleTimeline,-1);return true;
+}
+bool cr_timeline_set(CREngine *e,const CRTrackEvent *events,int count,int64_t length,bool loop) {
+    return cr_install_timeline(e,cr_prepare_timeline(e,events,count,length,loop));
 }
 bool cr_timeline_play_seeded(CREngine *e,uint32_t seed){
     return send(e,(Command){.kind=TIMELINE_PLAY,.a=seed?seed:0x51f15e5du});
 }
 bool cr_timeline_play(CREngine *e){return cr_timeline_play_seeded(e,0x51f15e5du);}
 int64_t cr_timeline_frame(const CREngine *e){return atomic_load(&e->visibleTimeline);}
+bool cr_track_hit_prepared(CREngine *e,CRTrackEvent v,CRPreparedAudio *a) {
+    if(!e||v.strip<0||v.strip>=CR_PADS||v.note<0||v.note>127||v.clip< -1||v.clip>=CR_CLIPS||v.fitFrames<0||
+       !send(e,(Command){.kind=TRACK_HIT,.track=v,.preparedAudio=a})){
+        cr_discard_audio(a);return false;
+    }
+    return true;
+}
 bool cr_track_hit(CREngine *e,CRTrackEvent v){
-    if(v.strip<0||v.strip>=CR_PADS||v.note<0||v.note>127||v.clip< -1||v.clip>=CR_CLIPS||v.fitFrames<0)return false;
-    return send(e,(Command){.kind=TRACK_HIT,.track=v});
+    if(!e||v.strip<0||v.strip>=CR_PADS||v.note<0||v.note>127||v.clip< -1||v.clip>=CR_CLIPS||v.fitFrames<0)return false;
+    bool ok=true;CRPreparedAudio *a=prepare_event(e,v,&ok);
+    return ok && cr_track_hit_prepared(e,v,a);
 }
 bool cr_track_release(CREngine *e,int strip,int token,int note){
     if(strip<0||strip>=CR_PADS||note<0||note>127)return false;
@@ -640,7 +758,19 @@ bool cr_keyboard(CREngine *e,int pad,int channel,int note,int velocity) {
 }
 bool cr_hit(CREngine *e,int n,float v) { return n>=0 && n<CR_PADS && send(e,(Command){.kind=HIT,.index=n,.a=v}); }
 bool cr_release(CREngine *e,int n) { return n>=0 && n<CR_PADS && send(e,(Command){.kind=RELEASE,.index=n}); }
-bool cr_audition(CREngine *e,CRPad p) { return send(e,(Command){.kind=AUDITION,.pad=p}); }
+bool cr_audition_prepared(CREngine *e,CRPad p,CRPreparedAudio *a) {
+    if(!e||!send(e,(Command){.kind=AUDITION,.pad=p,.preparedAudio=a})){cr_discard_audio(a);return false;}
+    return true;
+}
+bool cr_audition(CREngine *e,CRPad p) {
+    int frames=stretch_frames(p.start,p.end,p.fitFrames,p.durationRatio);
+    CRPreparedAudio *a=NULL;
+    if(p.fitBeats==0 && needs_audio(p.clip,p.start,p.end,p.stretch,p.semitones,frames)){
+        a=cr_prepare_audio(e,p.clip,p.start,p.end,p.semitones,p.reverse,frames);
+        if(!a)return false;
+    }
+    return cr_audition_prepared(e,p,a);
+}
 bool cr_stop_audition(CREngine *e) { return send(e,(Command){.kind=STOP_AUDITION}); }
 int cr_audition_frame(const CREngine *e) { return atomic_load_explicit(&e->auditionFrame,memory_order_relaxed); }
 int cr_step(const CREngine *e) { return atomic_load_explicit(&e->visibleStep,memory_order_relaxed); }
@@ -836,7 +966,7 @@ static float synth_sample(CREngine *e,Voice *v) {
     if(v->releasing && v->envelope<.0001f)v->active=false;
     return filtered*v->envelope;
 }
-static Voice *trigger(CREngine *e,int number,CRPad p,float velocity) {
+static Voice *trigger_prepared(CREngine *e,int number,CRPad p,float velocity,CRPreparedAudio *audio) {
     if (p.muted || (number>=0 && !audible(e,number))) return NULL;
     if (number>=0 && p.midiNotePlusOne>0 && p.midiNotePlusOne<=128) {
         note_off(e,number);
@@ -872,6 +1002,7 @@ static Voice *trigger(CREngine *e,int number,CRPad p,float velocity) {
         Voice *v=&e->voices[slot];
         float voiceGain=clampf(velocity,0,1);
         if(limit>1)voiceGain*=sqrtf(2.f/fmaxf(2,limit));
+        cr_discard_audio(v->preparedAudio);
         *v=(Voice){.pad=p,.number=number,.active=true,.left=voiceGain,.right=voiceGain};
         v->frequency=440*pow(2,(clampf(p.synth.note+p.semitones,0,127)-69)/12.);
         v->attackFrames=fmaxf(1,clampf(p.synth.attack,.5f,5000)*CR_RATE/1000);
@@ -902,10 +1033,12 @@ static Voice *trigger(CREngine *e,int number,CRPad p,float velocity) {
     for (int i=0;i<VOICES;i++) { slot=(e->nextVoice+i)%VOICES; if (!e->voices[slot].active) break; }
     e->nextVoice=(slot+1)%VOICES;
     float gain=clampf((number<0?p.level:1.f)*velocity,0,1.5f);
-    e->voices[slot]=(Voice){.pad=p,.number=number,.active=true,.envelope=1,
+    cr_discard_audio(e->voices[slot].preparedAudio);
+    retain_audio(audio);
+    e->voices[slot]=(Voice){.pad=p,.number=number,.active=true,.envelope=1,.preparedAudio=audio,
         .cursor=p.reverse?p.end-1:p.start,.rate=pow(2.,p.semitones/12.)*(p.reverse?-1:1),
         .left=gain*(number<0?sqrtf(1-clampf(p.pan,0,1)):1),.right=gain*(number<0?sqrtf(1+clampf(p.pan,-1,0)):1)};
-    if (p.stretch) {
+    if (p.stretch && !audio) {
         Voice *v=&e->voices[slot];
         int length=p.end-p.start;
         double duration=p.fitFrames>0 ? p.fitFrames : p.fitBeats>0 ? clampf(p.fitBeats,1,32)*60.*CR_RATE/e->bpm :
@@ -919,9 +1052,12 @@ static Voice *trigger(CREngine *e,int number,CRPad p,float velocity) {
     }
     return &e->voices[slot];
 }
+static Voice *trigger(CREngine *e,int number,CRPad p,float velocity) {
+    return trigger_prepared(e,number,p,velocity,NULL);
+}
 // The track event overrides the region or note, not the mixer strip. This
 // allows multiple independent clip instances to share a source without sharing edits.
-static void track_event(CREngine *e,CRTrackEvent v) {
+static void track_event(CREngine *e,CRTrackEvent v,CRPreparedAudio *audio) {
     int n=v.strip;CRPad p=e->pads[n];
     if(v.release) {
         if(p.midiNotePlusOne>0 && e->timelineNotes[n][v.note] && e->timelineNotes[n][v.note]==v.token){
@@ -938,7 +1074,7 @@ static void track_event(CREngine *e,CRTrackEvent v) {
     if(p.synth.enabled)p.synth.note=v.note;
     else if(v.clip>=0){p.clip=v.clip;p.start=v.start;p.end=v.end;p.semitones=v.semitones;p.reverse=v.reverse;
         p.stretch=v.stretch;p.durationRatio=v.durationRatio>0?v.durationRatio:1;p.fitBeats=0;p.fitFrames=v.fitFrames;p.loop=false;p.polySample=true;}
-    Voice *voice=trigger(e,n,p,v.velocity);
+    Voice *voice=trigger_prepared(e,n,p,v.velocity,audio);
     if(voice)voice->token=v.token;
 }
 static void timeline_notes_off(CREngine *e) {
@@ -962,9 +1098,9 @@ static void timeline_tick(CREngine *e) {
             TimelineSwap *p=atomic_exchange(&e->pendingTimeline,NULL);
             if(p) {
                 timeline_notes_off(e);
-                CRTrackEvent *old=e->timeline;
+                PreparedEvent *old=e->timeline;int oldCount=e->timelineCount;
                 e->timeline=p->events;e->timelineCount=p->count;e->timelineLength=p->length;
-                e->timelineFrame=0;e->timelineIndex=0;p->events=old;
+                e->timelineFrame=0;e->timelineIndex=0;p->events=old;p->count=oldCount;
                 // No malloc/free in the render callback. Producer reclaims replaced plans.
                 TimelineSwap *retired=atomic_load(&e->retiredTimeline);
                 do {p->next=retired;} while(!atomic_compare_exchange_weak(&e->retiredTimeline,&retired,p));
@@ -976,11 +1112,12 @@ static void timeline_tick(CREngine *e) {
         if(!e->timelineLoop){e->timelinePlaying=false;atomic_store(&e->visibleTimeline,-1);return;}
         e->timelineFrame=0;e->timelineIndex=0;
     }
-    while(e->timelineIndex<e->timelineCount&&e->timeline[e->timelineIndex].frame<=e->timelineFrame) {
-        CRTrackEvent event=e->timeline[e->timelineIndex++];
+    while(e->timelineIndex<e->timelineCount&&e->timeline[e->timelineIndex].event.frame<=e->timelineFrame) {
+        PreparedEvent prepared=e->timeline[e->timelineIndex++];
+        CRTrackEvent event=prepared.event;
         // Decide exactly once per note-on, per pass. Release always uses the original
         // event token, so a skipped note cannot release another playing voice.
-        if(event.release||timeline_chance(e,event.chancePlusOne))track_event(e,event);
+        if(event.release||timeline_chance(e,event.chancePlusOne))track_event(e,event,prepared.audio);
     }
 }
 static double step_length(const CREngine *e) {
@@ -1217,8 +1354,8 @@ static void consume(CREngine *e) {
                     atomic_store(&e->visibleTimeline,0);
                 }
                 break;
-            case TRACK_HIT:track_event(e,c.track);break;
-            case TRACK_RELEASE:track_event(e,c.track);break;
+            case TRACK_HIT:track_event(e,c.track,c.preparedAudio);cr_discard_audio(c.preparedAudio);break;
+            case TRACK_RELEASE:track_event(e,c.track,NULL);break;
             case TRANSPORT:
                 if(e->timelinePlaying){e->timelinePlaying=false;timeline_notes_off(e);atomic_store(&e->visibleTimeline,-1);}
                 e->random=0x51f15e5du;memset(e->admitted,0,sizeof(e->admitted));
@@ -1246,7 +1383,7 @@ static void consume(CREngine *e) {
                 break;
             }
             case HIT: e->remainingGate[c.index]=0;trigger(e,c.index,e->pads[c.index],c.a); break;
-            case AUDITION: trigger(e,-1,c.pad,1); break;
+            case AUDITION: trigger_prepared(e,-1,c.pad,1,c.preparedAudio);cr_discard_audio(c.preparedAudio);break;
             case STOP_AUDITION:
                 for (int i=0;i<VOICES;i++)
                     if (e->voices[i].number<0) e->voices[i].releasing=true;
@@ -1402,7 +1539,11 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
             double position=v->cursor, previous=position;
             float blend=1;
             double remaining;
-            if (v->hop) {
+            if (v->preparedAudio) {
+                remaining=v->preparedAudio->frames-v->age;
+                double sourceOffset=(double)v->age*(v->pad.end-v->pad.start)/v->preparedAudio->frames;
+                position=source_position(v,sourceOffset);
+            } else if (v->hop) {
                 if (v->phase==v->hop) next_grain(v,src);
                 double delta=v->phase*v->pitch;
                 position=source_position(v,v->grain+delta);
@@ -1417,7 +1558,7 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
             }
             float edge=fminf(1,fminf((v->age+1)/32.f,(float)remaining/32.f));
             for (int ch=0;ch<2;ch++) {
-                float sample=interp(src,v->pad.end,position,ch);
+                float sample=v->preparedAudio ? v->preparedAudio->data[2*(size_t)v->age+ch] : interp(src,v->pad.end,position,ch);
                 if (blend<1) {
                     float old=interp(src,v->pad.end,previous,ch);
                     sample=old+(sample-old)*blend;
@@ -1431,12 +1572,12 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
             }
             v->cursor+=v->rate; v->age++;
             if (v->releasing) v->envelope*=.96f;
-            bool finished=v->hop ? v->age>=v->outputFrames : (v->cursor<v->pad.start || v->cursor>=v->pad.end);
+            bool finished=v->preparedAudio ? v->age>=v->preparedAudio->frames : v->hop ? v->age>=v->outputFrames : (v->cursor<v->pad.start || v->cursor>=v->pad.end);
             if (finished && v->pad.loop && !v->releasing) {
                 v->cursor=v->pad.reverse ? v->pad.end-1 : v->pad.start;
                 v->age=0; v->phase=0; v->grain=0; v->previousGrain=0;
             } else if (finished || v->envelope<.0001f) {
-                v->active=false;
+                v->active=false;cr_discard_audio(v->preparedAudio);v->preparedAudio=NULL;
             }
             if (f==frames-1 && v->number<0 && v->active && !v->releasing) auditionFrame=(int)position;
         }
