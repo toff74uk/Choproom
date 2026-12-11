@@ -1502,6 +1502,7 @@ private struct SongSampleDesk:View{
     @State private var chopKey=0
     @State private var livePreview=false
     @State private var auditionWork:Task<Void,Never>?
+    private var assists=ChopAssistPreferences()
     private var pad:Pad{studio.session.pads[slot]}
     private var currentClip:SongClip? {
         guard let id=clip?.id,let c=studio.song.clip(id),c.track==track.id else{return nil}
@@ -1543,11 +1544,32 @@ private struct SongSampleDesk:View{
         guard let r=selectedChop else{return}
         studio.previewSongRegion(r,noteTicks:clipNote?.length,clipTicks:remainingTicks,repeatPreview:repeatPreview)
     }
-    private func editSelectedChop(_ change:(inout SongSampleRegion)->Void) {
+    private func snappedRegion(_ region:SongSampleRegion,original:SongSampleRegion,source:Sample,
+                               limits:ClosedRange<Int>,assist:ChopAssistSettings)->SongSampleRegion {
+        var r=region
+        r.start=min(limits.upperBound-1,max(limits.lowerBound,r.start))
+        r.end=min(limits.upperBound,max(r.start+1,r.end))
+        if r.start != original.start{
+            r.start=studio.snapChopBoundary(r.start,source:source,bounds:limits.lowerBound...(r.end-1),assist:assist)
+        }
+        if r.end != original.end{
+            r.end=studio.snapChopBoundary(r.end,source:source,bounds:(r.start+1)...limits.upperBound,assist:assist)
+        }
+        return r
+    }
+    private func editSelectedChop(assist override:ChopAssistSettings?=nil,_ change:(inout SongSampleRegion)->Void) {
         guard canEdit,var region=selectedChop,let s=source else{return}
+        let original=region
         change(&region)
-        region.start=min(max(0,region.start),s.frames-1)
-        region.end=min(s.frames,max(region.start+1,region.end))
+        let key=part
+        let limits:ClosedRange<Int>
+        if !editingClip,(0..<s.count).contains(key){
+            let lower=key==0 ? 0:s.cuts[key-1]+1
+            let upper=key+1==s.count ? s.frames:s.cuts[key+2]-1
+            limits=lower...upper
+        }else{limits=0...s.frames}
+        region=snappedRegion(region,original:original,source:s,limits:limits,assist:override ?? assists.settings)
+        guard region != original else{return}
         if editingClip,let c=currentClip {
             studio.editClipChop(c.id,key:chopKey,region:region)
         }else{
@@ -1580,19 +1602,24 @@ private struct SongSampleDesk:View{
         }
     }
     private func updateRegion(_ change:(inout SongSampleRegion)->Void){
-        if let c=clip,track.kind == .audio,clipRegion != nil{
+        guard !studio.playing,let source else{return}
+        if let c=clip,track.kind == .audio,let old=clipRegion {
+            var r=old;change(&r)
+            let next=snappedRegion(r,original:old,source:source,limits:0...source.frames,assist:assists.settings)
+            guard next != old else{return}
             studio.changeSong{draft in
-                guard let i=draft.clips.firstIndex(where:{$0.id==c.id}),var r=draft.clips[i].notes.first?.region else{return}
-                change(&r);draft.clips[i].notes[0].region=r
+                guard let i=draft.clips.firstIndex(where:{$0.id==c.id}),!draft.clips[i].notes.isEmpty else{return}
+                draft.clips[i].notes[0].region=next
             }
-        }else if let source{
+        }else{
             let b=pad.region(in:source) ?? ChopRegion(start:0,end:source.frames)
-            var r=SongSampleRegion(asset:source.id,start:b.start,end:b.end,pitch:pad.semitones,reverse:pad.reverse,stretch:pad.playbackMode == .stretch)
-            change(&r)
-            studio.mixPad(slot,\.chopRegion,ChopRegion(start:r.start,end:r.end))
-            studio.mixPad(slot,\.semitones,r.pitch)
-            studio.mixPad(slot,\.reverse,r.reverse)
-            studio.mixPad(slot,\.sampleMode,r.stretch ? .stretch:.repitch)
+            let old=SongSampleRegion(asset:source.id,start:b.start,end:b.end,pitch:pad.semitones,reverse:pad.reverse,stretch:pad.playbackMode == .stretch)
+            var r=old;change(&r)
+            r=snappedRegion(r,original:old,source:source,limits:0...source.frames,assist:assists.settings)
+            if r.start != old.start || r.end != old.end{studio.mixPad(slot,\.chopRegion,ChopRegion(start:r.start,end:r.end))}
+            if r.pitch != old.pitch{studio.mixPad(slot,\.semitones,r.pitch)}
+            if r.reverse != old.reverse{studio.mixPad(slot,\.reverse,r.reverse)}
+            if r.stretch != old.stretch{studio.mixPad(slot,\.sampleMode,r.stretch ? .stretch:.repitch)}
         }
     }
     var body:some View{
@@ -1604,6 +1631,7 @@ private struct SongSampleDesk:View{
                 Button("Library",systemImage:"books.vertical",action:library)
             }.font(.caption).buttonStyle(.bordered).disabled(studio.playing)
             if let s=source{
+                ChopAssistBar(preferences:assists,count:s.transients(threshold:assists.settings.thresholdDB).count)
                 if track.kind == .chops{
                     HStack(spacing:5){
                         if currentClip != nil {
@@ -1630,7 +1658,7 @@ private struct SongSampleDesk:View{
                     }
                     ChopWave(studio:studio,source:s,span:$span,origin:$origin,touched:{frame in
                         if editingClip {previewSelected()}
-                        else if addMarker && canEdit{studio.editChops{$0.insert(at:frame)}}
+                        else if addMarker && canEdit{studio.insertChop(at:frame,assist:assists.settings)}
                         else{
                             let key=min(s.count-1,max(0,s.cuts.lastIndex{$0<=frame} ?? 0))
                             studio.slice=key;chopKey=key
@@ -1642,7 +1670,7 @@ private struct SongSampleDesk:View{
                             if side==0{r.start=min(r.end-1,max(0,frame))}
                             else{r.end=max(r.start+1,min(s.frames,frame))}
                         }
-                    }:nil).disabled(!canEdit && !editingClip)
+                    }:nil,assist:assists.settings,handlesEnabled:canEdit).disabled(!canEdit && !editingClip)
                     chopControls(s)
                     ScrollView(.horizontal,showsIndicators:false){
                         HStack(spacing:3){
@@ -1662,20 +1690,14 @@ private struct SongSampleDesk:View{
 
                 }else{
                     let r=clipRegion ?? SongSampleRegion(asset:s.id,start:pad.region(in:s)?.start ?? 0,end:pad.region(in:s)?.end ?? s.frames,pitch:pad.semitones,reverse:pad.reverse,stretch:pad.playbackMode == .stretch)
-                    Canvas{ctx,size in
-                        guard let slot=studio.session.samples.firstIndex(where:{$0.id==s.id}) else{return}
-                        let count=max(2,Int(size.width)),w=size.width,h=size.height
-                        var lo=Array(repeating:Float(0),count:count),hi=lo
-                        guard cr_waveform(studio.sound.core,Int32(slot),0,Int32(s.frames),Int32(count),&lo,&hi) else{return}
-                        let x1=w*Double(r.start)/Double(s.frames),x2=w*Double(r.end)/Double(s.frames)
-                        ctx.fill(Path(CGRect(x:x1,y:0,width:x2-x1,height:h)),with:.color(Paint.wave.opacity(0.1)))
-                        var p=Path()
-                        for i in 0..<count{
-                            let x=Double(i)*w/Double(count)
-                            p.move(to:CGPoint(x:x,y:h*(0.5-0.45*Double(hi[i]))));p.addLine(to:CGPoint(x:x,y:h*(0.5-0.45*Double(lo[i]))+0.5))
+                    ChopWave(studio:studio,source:s,span:$span,origin:$origin,touched:{_ in
+                        studio.previewSongRegion(r,noteTicks:currentClip?.notes.first?.length,clipTicks:currentClip?.length)
+                    },regionOverride:ChopRegion(start:r.start,end:r.end),moveOverride:{side,frame in
+                        updateRegion{region in
+                            if side==0{region.start=min(region.end-1,max(0,frame))}
+                            else{region.end=min(s.frames,max(region.start+1,frame))}
                         }
-                        ctx.stroke(p,with:.color(Paint.wave),lineWidth:1)
-                    }.background(Paint.ground)
+                    },assist:assists.settings,handlesEnabled:!studio.playing)
                     HStack(spacing:5){
                         ParameterKnob(label:"Start",readout:String(format:"%.3fs",Double(r.start)/Double(sampleRate)),value:Binding(get:{Double(r.start)},set:{v in updateRegion{$0.start=min($0.end-1,max(0,Int(v)))}}),range:0...Double(max(1,s.frames-1)))
                         ParameterKnob(label:"End",readout:String(format:"%.3fs",Double(r.end)/Double(sampleRate)),value:Binding(get:{Double(r.end)},set:{v in updateRegion{$0.end=min(s.frames,max($0.start+1,Int(v)))}}),range:1...Double(max(2,s.frames)))
@@ -1721,7 +1743,8 @@ private struct SongSampleDesk:View{
         guard let s=source,let r=selectedChop else{return}
         let length=r.end-r.start
         let start=min(s.frames-length,max(0,r.start+frames))
-        editSelectedChop{$0.start=start;$0.end=start+length}
+        // Exact nudges deliberately bypass snapping; they preserve the length.
+        editSelectedChop(assist:.free){$0.start=start;$0.end=start+length}
     }
     private func chopControls(_ s:Sample)->some View{
         VStack(spacing:3){
@@ -1741,13 +1764,15 @@ private struct SongSampleDesk:View{
                 Button("Fit"){span=1;origin=0}.buttonStyle(FXButtonStyle())
                 Menu("Trim",systemImage:"scissors"){
                     Button("Snap start to transient"){
-                        if let r=selectedChop,let nearest=s.attacks.filter({$0<r.end}).min(by:{abs($0-r.start)<abs($1-r.start)}) {
-                            editSelectedChop{$0.start=nearest}
+                        if let r=selectedChop,let nearest=s.transients(threshold:assists.settings.thresholdDB).filter({$0.frame<r.end}).min(by:{abs($0.frame-r.start)<abs($1.frame-r.start)}) {
+                            var options=assists.settings;options.snapTransients=false
+                            editSelectedChop(assist:options){$0.start=nearest.frame}
                         }
                     }
                     Button("Snap end to transient"){
-                        if let r=selectedChop,let nearest=s.attacks.filter({$0>r.start}).min(by:{abs($0-r.end)<abs($1-r.end)}) {
-                            editSelectedChop{$0.end=nearest}
+                        if let r=selectedChop,let nearest=s.transients(threshold:assists.settings.thresholdDB).filter({$0.frame>r.start}).min(by:{abs($0.frame-r.end)<abs($1.frame-r.end)}) {
+                            var options=assists.settings;options.snapTransients=false
+                            editSelectedChop(assist:options){$0.end=nearest.frame}
                         }
                     }
                     Button("Nudge earlier 1 ms"){nudgeChop(-44)}
@@ -1756,8 +1781,8 @@ private struct SongSampleDesk:View{
                 if !editingClip {
                     Menu{
                         Button("Add marker"){addMarker.toggle()}
-                        Button("Transients"){studio.editChops{try $0.regenerate(.transient,sample:s,tempo:studio.session.tempo)}}
-                        ForEach([4,8,16],id:\.self){n in Button("\(n) equal"){studio.editChops{$0.options.equalCount=n;try $0.regenerate(.equal,sample:s,tempo:studio.session.tempo)}}}
+                        Button("Auto chop transients"){studio.regenerateChops(.transient,assist:assists.settings)}
+                        ForEach([4,8,16],id:\.self){n in Button("\(n) equal"){studio.regenerateChops(.equal,assist:assists.settings,changing:{$0.equalCount=n})}}
                         Button("Merge"){studio.editChops{$0.remove(boundary:part+1)}}.disabled(part+1>=s.count)
                         Button("Undo"){studio.recallChops(redo:false)}.disabled(studio.undoChops.isEmpty)
                     }label:{Label(addMarker ? "Add marker ON":"Chop tools",systemImage:"scissors")}

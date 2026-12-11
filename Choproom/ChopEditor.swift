@@ -1,6 +1,47 @@
 import SwiftUI
 import UIKit
 
+// Shared, persistent editing preferences; they do not alter saved audio regions.
+struct ChopAssistPreferences:DynamicProperty {
+    @AppStorage("chop.assist.zeroCross") var zeroCross=true
+    @AppStorage("chop.assist.showTransients") var showTransients=true
+    @AppStorage("chop.assist.snapTransients") var snapTransients=false
+    @AppStorage("chop.assist.thresholdDB") var thresholdDB=8.0
+    var settings:ChopAssistSettings {
+        ChopAssistSettings(zeroCross:zeroCross,showTransients:showTransients,
+                           snapTransients:snapTransients,thresholdDB:min(30,max(3,thresholdDB)))
+    }
+}
+struct ChopAssistBar:View {
+    var preferences:ChopAssistPreferences
+    let count:Int
+    var body:some View {
+        HStack(spacing:5) {
+            Button{preferences.zeroCross.toggle()}label:{
+                Label("Zero crossing",systemImage:preferences.zeroCross ? "checkmark.circle.fill":"circle")
+            }.buttonStyle(FXButtonStyle(active:preferences.zeroCross))
+                .accessibilityLabel("Snap to zero crossings").accessibilityValue(preferences.zeroCross ? "On":"Off")
+            Button{preferences.showTransients.toggle()}label:{
+                Label("Transients",systemImage:preferences.showTransients ? "eye":"eye.slash")
+            }.buttonStyle(FXButtonStyle(active:preferences.showTransients))
+                .accessibilityLabel("Show transient markers").accessibilityValue(preferences.showTransients ? "On":"Off")
+            Button{preferences.snapTransients.toggle()}label:{
+                Label("Snap",systemImage:preferences.snapTransients ? "checkmark.circle.fill":"circle")
+            }.buttonStyle(FXButtonStyle(active:preferences.snapTransients))
+                .accessibilityLabel("Snap to transient markers").accessibilityValue(preferences.snapTransients ? "On":"Off")
+            DeskDial(label:"Threshold",valueText:String(format:"%.0f dB",preferences.settings.thresholdDB),
+                     value:Binding(get:{(preferences.settings.thresholdDB-3)/27},set:{preferences.thresholdDB=(3+27*$0).rounded()}),
+                     compact:true).frame(width:102)
+            if preferences.showTransients {
+                Text("\(count) attacks").font(.system(size:10,weight:.medium,design:.monospaced))
+                    .foregroundStyle(Paint.gold).lineLimit(1).minimumScaleFactor(0.7)
+            }
+            Spacer(minLength:0)
+        }.font(.system(size:10,weight:.medium)).frame(height:31).padding(.horizontal,3)
+            .background(Paint.panel)
+    }
+}
+
 struct ChopEditor: View {
     @ObservedObject var studio: Studio
     let library: () -> Void, importFile: () -> Void, record: () -> Void
@@ -40,6 +81,7 @@ private struct ChopDesk: View {
     @State private var origin = 0.0
     @ScaledMetric private var controlHeight: CGFloat = 34
 
+    private var assists=ChopAssistPreferences()
     private var options: ChopOptions { source.chopOptions ?? ChopOptions() }
     private var part: Int { min(max(0, studio.slice), source.count-1) }
     private var region: ChopRegion { source.region(part) }
@@ -61,8 +103,9 @@ private struct ChopDesk: View {
                     tab(inspector ? "Show pads":"Hide pads",active:!inspector){inspector.toggle()}
                     bankMenu
                 }.frame(height:controlHeight)
+                ChopAssistBar(preferences:assists,count:source.transients(threshold:assists.settings.thresholdDB).count)
                 HStack(spacing:5){
-                    ChopWave(studio:studio,source:source,span:$span,origin:$origin,touched:waveTap)
+                    ChopWave(studio:studio,source:source,span:$span,origin:$origin,touched:waveTap,assist:assists.settings)
                     if !inspector {padGrid.frame(width:min(230,max(140,geo.size.width*0.26)))}
                 }
                 HStack(spacing:5){
@@ -166,25 +209,14 @@ private struct ChopDesk: View {
     }
 
     private func choose(_ method: ChopMethod, changing: (inout ChopOptions) -> Void = { _ in }) {
-        studio.editChops { map in
-            changing(&map.options)
-            if method == .grid && map.options.method != .grid {
-                let beats = Double(map.cuts[map.count]-map.cuts[0]) * studio.session.tempo / (60*Double(sampleRate))
-                while beats > Double(16*map.options.gridBeats) && map.options.gridBeats < 4 { map.options.gridBeats *= 2 }
-            }
-            try map.regenerate(method, sample: source, tempo: studio.session.tempo)
-        }
+        studio.regenerateChops(method,assist:assists.settings,changing:changing)
     }
 
     @ViewBuilder private var modeTools: some View {
         switch options.method {
         case .transient:
-            DeskDial(label: "Sensitivity", valueText: "\(options.sensitivity)%", value: Binding(get: {
-                Double(options.sensitivity) / 100
-            }, set: { fraction in
-                let sensitivity = Int((fraction * 100).rounded())
-                if sensitivity != options.sensitivity { choose(.transient) { $0.sensitivity = sensitivity } }
-            }), compact: true, onEditingChanged: chopGesture)
+            Button("Auto chop",systemImage:"scissors"){choose(.transient)}
+                .buttonStyle(FXButtonStyle())
         case .equal:
             HStack(spacing: 3) {
                 key("Fewer slices", "minus", disabled: options.equalCount == 1) { choose(.equal) { $0.equalCount -= 1 } }
@@ -222,7 +254,7 @@ private struct ChopDesk: View {
     }
 
     private func split() {
-        studio.editChops { $0.insert(at: (region.start + region.end) / 2) }
+        studio.insertChop(at:(region.start+region.end)/2,assist:assists.settings)
     }
     private var cannotSplit: Bool { source.count == 16 || region.end - region.start < 2 }
     private var editTools: some View {
@@ -261,9 +293,10 @@ private struct ChopDesk: View {
             let step = Double(sampleRate)*15/studio.session.tempo
             let start = source.cuts[0]
             let snapped = start + Int(((Double(frame-start)/step).rounded()*step).rounded())
-            let cut = options.snap ? snapped : frame
+            // Transient snapping takes priority over beat grid snapping.
+            let cut = options.snap && !assists.settings.snapTransients ? snapped : frame
             if source.count < 16, cut > start, cut < source.cuts[source.count], !source.cuts.contains(cut) {
-                studio.editChops { $0.insert(at: cut) }
+                studio.insertChop(at:cut,assist:assists.settings)
                 return
             }
         }
@@ -348,7 +381,7 @@ private struct ChopDesk: View {
         let travel = Double(bounds.upperBound - bounds.lowerBound)
         return DeskDial(label: title, valueText: String(format: "%.4f s", Double(frame)/Double(sampleRate)),
                         value: Binding(get: { Double(frame - bounds.lowerBound) / max(1, travel) }, set: { fraction in
-                            studio.move(index, to: bounds.lowerBound + Int((fraction * travel).rounded()))
+                            studio.move(index,to:bounds.lowerBound+Int((fraction*travel).rounded()),assist:assists.settings)
                         }), compact: true, onEditingChanged: chopGesture)
             .frame(minWidth: 70, maxWidth: 100, maxHeight: .infinity).layoutPriority(1).disabled(travel == 0)
     }
@@ -387,6 +420,8 @@ struct ChopWave: View {
     let touched: (Int) -> Void
     var regionOverride:ChopRegion?=nil
     var moveOverride:((Int,Int)->Void)?=nil
+    var assist:ChopAssistSettings = .free
+    var handlesEnabled=true
     private var s: Sample { source }
     @State private var pinchSpan: Double?
     @State private var anchor = 0.0
@@ -443,12 +478,25 @@ struct ChopWave: View {
                         }
                         ctx.stroke(wave,with:.color(.secondary),lineWidth:1)
                         ctx.stroke(selectedWave,with:.color(Paint.wave),lineWidth:1)
+                        // The centre line represents the actual zero-amplitude axis.
+                        var zero=Path();zero.move(to:CGPoint(x:0,y:h/2));zero.addLine(to:CGPoint(x:w,y:h/2))
+                        ctx.stroke(zero,with:.color(Color.white.opacity(0.16)),lineWidth:0.6)
+                        if assist.showTransients {
+                            var markers=Path(),tips=Path()
+                            for attack in s.transients(threshold:assist.thresholdDB) where attack.frame>=start && attack.frame<=end {
+                                let x=w*Double(attack.frame-start)/Double(end-start)
+                                markers.move(to:CGPoint(x:x,y:0));markers.addLine(to:CGPoint(x:x,y:h))
+                                tips.move(to:CGPoint(x:x-2,y:0));tips.addLine(to:CGPoint(x:x+2,y:0));tips.addLine(to:CGPoint(x:x,y:6));tips.closeSubpath()
+                            }
+                            ctx.stroke(markers,with:.color(Paint.gold.opacity(0.58)),style:StrokeStyle(lineWidth:0.8,dash:[3,3]))
+                            ctx.fill(tips,with:.color(Paint.gold))
+                        }
                         for (index, cut) in s.cuts.enumerated() where cut>=start && cut<=end {
                             let x=w*Double(cut-start)/Double(end-start)
                             var line=Path();line.move(to:.init(x:x,y:0));line.addLine(to:.init(x:x,y:h))
                             let tint: Color = regionOverride == nil && index == part ? Paint.accent : .secondary
                             ctx.stroke(line, with:.color(tint), lineWidth:1)
-                            if index < s.count {
+                            if regionOverride == nil && index < s.count {
                                 ctx.draw(Text(String(index+1)).font(.caption2.bold()).foregroundStyle(tint), at: CGPoint(x:x+3,y:2), anchor:.topLeading)
                             }
                         }
@@ -485,8 +533,8 @@ struct ChopWave: View {
                                 .gesture(DragGesture(minimumDistance:0).onChanged { g in
                                     if dragFrame==nil {dragFrame=frame;if moveOverride==nil{studio.beginChopGesture()}}
                                     let next=(dragFrame ?? frame)+Int(g.translation.width/w*Double(end-start))
-                                    if let moveOverride{moveOverride(side,next)}else{studio.move(boundary,to:next)}
-                                }.onEnded { _ in dragFrame=nil;if moveOverride==nil{studio.endChopGesture()} })
+                                    if let moveOverride{moveOverride(side,next)}else{studio.move(boundary,to:next,assist:assist)}
+                                }.onEnded { _ in dragFrame=nil;if moveOverride==nil{studio.endChopGesture()} },including:handlesEnabled ? .all:.none)
                         }
                     }
                 }.background(Paint.panel).clipped()
