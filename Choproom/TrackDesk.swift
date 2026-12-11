@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import AVFoundation
+import UIKit
 
 struct TrackProjectEntry:Codable,Identifiable {
     let id:String
@@ -2139,21 +2140,183 @@ struct LightSynthDesk:View {
         }
     }
 }
-// Actual white and black piano keys. Each touch owns an independent note token.
-private struct PianoPerformanceKey:View {
-    let studio:Studio,track:SongTrack,key:Int,black:Bool
-    @State private var token:Int?
-    var body:some View {
-        ZStack(alignment:.bottom) {
-            RoundedRectangle(cornerRadius:3).fill(token != nil ? Paint.wave : black ? Color(white:0.09):Color(white:0.86))
-            RoundedRectangle(cornerRadius:3).strokeBorder(Color(white:0.22),lineWidth:0.8)
-            if !black {
-                Text(Studio.noteName(key)).font(.system(size:9,weight:.semibold)).foregroundStyle(.black).padding(.bottom,5)
+// One shared hit-test geometry for drawing and playing the entire keybed.
+struct SynthPianoLayout {
+    struct Key {
+        let note:Int
+        let rect:CGRect
+        let black:Bool
+    }
+    let size:CGSize
+    let octave:Int
+    private let whites=[0,2,4,5,7,9,11]
+    private let blacks=[(1,1),(3,2),(6,4),(8,5),(10,6)]
+    var keys:[Key] {
+        let width=size.width/14
+        let base=(min(7,max(0,octave))+1)*12
+        let white=(0..<14).map{i in
+            Key(note:base+(i/7)*12+whites[i%7],
+                rect:CGRect(x:CGFloat(i)*width,y:0,width:width,height:size.height),black:false)
+        }
+        let black=(0..<10).map{i in
+            let item=blacks[i%5]
+            return Key(note:base+(i/5)*12+item.0,
+                       rect:CGRect(x:width*(CGFloat((i/5)*7+item.1)-0.31),y:0,
+                                   width:width*0.62,height:size.height*0.64),black:true)
+        }
+        return white+black
+    }
+    func note(at point:CGPoint)->Int? {
+        guard size.width>0,size.height>0,CGRect(origin:.zero,size:size).contains(point) else{return nil}
+        // Black keys sit above white keys and must win overlapping hit tests.
+        return keys.reversed().first{$0.rect.contains(point)}?.note
+    }
+}
+
+// Track each finger independently, including two fingers sharing one key.
+// Retain the engine token until the LAST finger leaves that note.
+struct PianoTouchState<Contact:Hashable> {
+    private struct Held {var count:Int;let token:Int}
+    private var contacts:[Contact:Int]=[:]
+    private var held:[Int:Held]=[:]
+    var activeNotes:Set<Int>{Set(held.keys)}
+    mutating func move(_ contact:Contact,to note:Int?,on:(Int)->Int?,off:(Int,Int)->Void) {
+        if contacts[contact]==note{return}
+        if let old=contacts.removeValue(forKey:contact),var voice=held[old] {
+            voice.count-=1
+            if voice.count==0{held.removeValue(forKey:old);off(old,voice.token)}
+            else{held[old]=voice}
+        }
+        guard let note else{return}
+        if var voice=held[note]{
+            voice.count+=1;held[note]=voice;contacts[contact]=note
+        }else if let token=on(note) {
+            held[note]=Held(count:1,token:token);contacts[contact]=note
+        }
+    }
+    mutating func releaseAll(off:(Int,Int)->Void) {
+        let voices=held
+        held.removeAll();contacts.removeAll()
+        for (note,voice) in voices{off(note,voice.token)}
+    }
+}
+
+private final class PianoAccessibleKey:UIAccessibilityElement {
+    var play:()->Bool={false}
+    override func accessibilityActivate()->Bool{play()}
+}
+
+// Unlike a row of independent UIControls, this single surface continues to
+// receive every finger's movement after it leaves the original piano key.
+final class SynthPianoTouchView:UIView {
+    private enum Contact:Hashable {
+        case finger(ObjectIdentifier)
+        case accessibility(UUID)
+    }
+    private var touchState=PianoTouchState<Contact>()
+    private var target:UUID?
+    private var octave=4
+    private var noteOn:(Int)->Int?={_ in nil}
+    private var noteOff:(Int,Int)->Void={_,_ in}
+    private var pianoLayout:SynthPianoLayout{SynthPianoLayout(size:bounds.size,octave:octave)}
+    override init(frame:CGRect){
+        super.init(frame:frame)
+        isMultipleTouchEnabled=true
+        isExclusiveTouch=false
+        isOpaque=true
+        backgroundColor=UIColor(white:0.12,alpha:1)
+        contentMode = .redraw
+        isAccessibilityElement=false
+    }
+    required init?(coder:NSCoder){fatalError("init(coder:) has not been implemented")}
+    func configure(target:UUID,octave:Int,on:@escaping(Int)->Int?,off:@escaping(Int,Int)->Void){
+        let changed=self.target != target || self.octave != octave
+        // Release through the old target before changing its callbacks.
+        if changed{releaseAll()}
+        self.target=target;self.octave=octave;noteOn=on;noteOff=off
+        if changed{setNeedsDisplay();updateAccessibleKeys()}
+    }
+    override func layoutSubviews(){
+        super.layoutSubviews()
+        updateAccessibleKeys()
+    }
+    override func didMoveToWindow(){
+        super.didMoveToWindow()
+        if window==nil{releaseAll()}
+    }
+    private func change(_ contact:Contact,to note:Int?){
+        let old=touchState.activeNotes
+        touchState.move(contact,to:note,on:noteOn,off:noteOff)
+        if old != touchState.activeNotes{setNeedsDisplay()}
+    }
+    func releaseAll(){
+        touchState.releaseAll(off:noteOff)
+        setNeedsDisplay()
+    }
+    override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent?){
+        for touch in touches{change(.finger(ObjectIdentifier(touch)),to:pianoLayout.note(at:touch.location(in:self)))}
+    }
+    override func touchesMoved(_ touches:Set<UITouch>,with event:UIEvent?){
+        let layout=pianoLayout
+        for touch in touches {
+            let contact=Contact.finger(ObjectIdentifier(touch))
+            // Coalesced touch samples preserve fast sweeps without guessing
+            // at notes between the actual touch positions.
+            for sample in event?.coalescedTouches(for:touch) ?? [touch] {
+                change(contact,to:layout.note(at:sample.location(in:self)))
             }
-            PadTouch(label:Studio.noteName(key),press:{token=studio.auditionSongNote(track:track.id,key:key)},release:{
-                if let token{studio.releaseSongNote(track:track.id,key:key,token:token)};token=nil
-            })
-        }.onDisappear{if let token{studio.releaseSongNote(track:track.id,key:key,token:token)}}
+        }
+    }
+    override func touchesEnded(_ touches:Set<UITouch>,with event:UIEvent?){
+        for touch in touches{change(.finger(ObjectIdentifier(touch)),to:nil)}
+    }
+    override func touchesCancelled(_ touches:Set<UITouch>,with event:UIEvent?){
+        for touch in touches{change(.finger(ObjectIdentifier(touch)),to:nil)}
+    }
+    private func updateAccessibleKeys(){
+        accessibilityElements=pianoLayout.keys.sorted{$0.note<$1.note}.map{key in
+            let element=PianoAccessibleKey(accessibilityContainer:self)
+            element.accessibilityLabel=Studio.noteName(key.note)
+            element.accessibilityTraits = .button
+            element.accessibilityFrameInContainerSpace=key.rect
+            element.play={ [weak self] in
+                guard let self else{return false}
+                let contact=Contact.accessibility(UUID())
+                self.change(contact,to:key.note)
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.15){[weak self] in self?.change(contact,to:nil)}
+                return true
+            }
+            return element
+        }
+    }
+    override func draw(_ rect:CGRect){
+        let active=touchState.activeNotes
+        for key in pianoLayout.keys{
+            let path=UIBezierPath(roundedRect:key.rect.insetBy(dx:0.45,dy:0.45),cornerRadius:3)
+            let fill=active.contains(key.note) ? UIColor(Paint.wave):UIColor(white:key.black ? 0.09:0.86,alpha:1)
+            fill.setFill();path.fill()
+            UIColor(white:0.22,alpha:1).setStroke();path.lineWidth=0.8;path.stroke()
+            if !key.black{
+                let name=Studio.noteName(key.note) as NSString
+                let attrs:[NSAttributedString.Key:Any]=[.font:UIFont.systemFont(ofSize:9,weight:.semibold),.foregroundColor:UIColor.black]
+                let text=name.size(withAttributes:attrs)
+                name.draw(at:CGPoint(x:key.rect.midX-text.width/2,y:max(0,key.rect.maxY-text.height-4)),withAttributes:attrs)
+            }
+        }
+    }
+}
+private struct SynthPianoSurface:UIViewRepresentable {
+    let studio:Studio,track:SongTrack,octave:Int
+    func makeUIView(context:Context)->SynthPianoTouchView{SynthPianoTouchView(frame:.zero)}
+    func updateUIView(_ view:SynthPianoTouchView,context:Context){
+        view.configure(target:track.id,octave:octave,on:{note in
+            studio.auditionSongNote(track:track.id,key:note)
+        },off:{note,token in
+            studio.releaseSongNote(track:track.id,key:note,token:token)
+        })
+    }
+    static func dismantleUIView(_ view:SynthPianoTouchView,coordinator:()){
+        view.releaseAll()
     }
 }
 private struct SynthRocker:View {
@@ -2187,8 +2350,6 @@ private struct SynthPerformanceKeyboard:View {
     @State private var octave=4
     @State private var bend=0.5
     @State private var wheel=0.0
-    private let whites=[0,2,4,5,7,9,11]
-    private let blacks=[(1,1),(3,2),(6,4),(8,5),(10,6)]
     private func send() {
         cr_synth_perform(studio.sound.core,Int32(track.strip),Float((bend-0.5)*2*Double(settings.bendRange)),Float(wheel))
     }
@@ -2203,23 +2364,8 @@ private struct SynthPerformanceKeyboard:View {
                 SynthRocker(title:"PITCH",valueText:String(format:"%+.1f st",(bend-0.5)*2*Double(settings.bendRange)),spring:true,center:0.5,value:$bend)
                 SynthRocker(title:settings.rockerTarget.title,valueText:String(format:"%.0f%%",wheel*100),spring:false,center:0,value:$wheel)
             }
-            GeometryReader{geo in
-                let keyWidth=geo.size.width/14
-                ZStack(alignment:.topLeading){
-                    HStack(spacing:0){
-                        ForEach(0..<14,id:\.self){i in
-                            PianoPerformanceKey(studio:studio,track:track,key:octave*12+12+(i/7)*12+whites[i%7],black:false)
-                                .frame(width:keyWidth,height:geo.size.height)
-                        }
-                    }
-                    ForEach(0..<10,id:\.self){i in
-                        let item=blacks[i%5],oct=i/5
-                        PianoPerformanceKey(studio:studio,track:track,key:octave*12+12+oct*12+item.0,black:true)
-                            .frame(width:keyWidth*0.62,height:geo.size.height*0.64)
-                            .position(x:keyWidth*Double(oct*7+item.1),y:geo.size.height*0.32)
-                    }
-                }
-            }.id(octave)
+            SynthPianoSurface(studio:studio,track:track,octave:octave)
+                .frame(maxWidth:.infinity,maxHeight:.infinity)
         }.frame(height:height)
             .onChange(of:bend){_,_ in send()}
             .onChange(of:wheel){_,_ in send()}

@@ -255,6 +255,48 @@ import CoreMIDI
         attachment.name="Landscape scrollable synth options";attachment.lifetime = .keepAlways;add(attachment)
     }
 
+    func testSynthPianoRunHitTesting() {
+        let piano=SynthPianoLayout(size:CGSize(width:700,height:100),octave:4)
+        XCTAssertEqual(piano.keys.count,24)
+        XCTAssertEqual(piano.note(at:CGPoint(x:25,y:85)),60)
+        XCTAssertEqual(piano.note(at:CGPoint(x:50,y:20)),61)
+        XCTAssertEqual(piano.note(at:CGPoint(x:75,y:85)),62)
+        XCTAssertEqual(piano.note(at:CGPoint(x:100,y:20)),63)
+        XCTAssertEqual(piano.note(at:CGPoint(x:125,y:85)),64)
+        XCTAssertEqual(piano.note(at:CGPoint(x:150,y:20)),65) // no black key between E/F
+        XCTAssertEqual(piano.note(at:CGPoint(x:375,y:85)),72)
+        XCTAssertNil(piano.note(at:CGPoint(x:701,y:85)))
+        XCTAssertNil(piano.note(at:CGPoint(x:25,y:-1)))
+        XCTAssertEqual(SynthPianoLayout(size:piano.size,octave:5).note(at:CGPoint(x:25,y:85)),72)
+        let run=(0..<14).compactMap{piano.note(at:CGPoint(x:25+50*$0,y:85))}
+        XCTAssertEqual(run,[60,62,64,65,67,69,71,72,74,76,77,79,81,83])
+    }
+
+    func testSynthPianoSlideAndMultiTouchTokens() {
+        var keys=PianoTouchState<Int>(),events:[String]=[]
+        var serial=0
+        func on(_ note:Int)->Int?{serial+=1;events.append("on \(note) \(serial)");return serial}
+        func off(_ note:Int,_ token:Int){events.append("off \(note) \(token)")}
+        keys.move(1,to:60,on:on,off:off)
+        keys.move(1,to:60,on:on,off:off) // no repeat while stationary
+        keys.move(1,to:62,on:on,off:off)
+        keys.move(2,to:64,on:on,off:off) // independent held chord note
+        keys.move(1,to:64,on:on,off:off) // two fingers share E
+        keys.move(2,to:nil,on:on,off:off) // E remains sounding
+        XCTAssertEqual(keys.activeNotes,[64])
+        keys.move(1,to:65,on:on,off:off)
+        keys.move(1,to:nil,on:on,off:off)
+        XCTAssertEqual(events,["on 60 1","off 60 1","on 62 2","on 64 3","off 62 2","off 64 3","on 65 4","off 65 4"])
+        XCTAssertTrue(keys.activeNotes.isEmpty)
+        keys.move(1,to:67,on:on,off:off)
+        keys.move(2,to:71,on:on,off:off)
+        keys.releaseAll(off:off)
+        XCTAssertTrue(keys.activeNotes.isEmpty)
+        XCTAssertEqual(Set(events.suffix(2)),["off 67 5","off 71 6"])
+        keys.move(3,to:72,on:{_ in nil},off:off)
+        XCTAssertTrue(keys.activeNotes.isEmpty)
+    }
+
     func testLightSynthLandscape() async throws {
         let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer{try? FileManager.default.removeItem(at:root)}
