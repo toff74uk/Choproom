@@ -9,7 +9,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Exercise the audio engine
         run: |
-          cc -std=c11 -Wall -Wextra -Werror -O2 Tests/audio_test.c AudioCore/ChopAudio.c -lm -o /tmp/audio-test
+          cc -std=c11 -Wall -Wextra -Werror -O2 -c Tests/audio_test.c -o /tmp/audio-test.o
+          cc -std=c11 -Wall -Wextra -Werror -O2 -c AudioCore/ChopAudio.c -o /tmp/chop-audio.o
+          c++ -std=c++17 -O3 -c AudioCore/StretchBridge.cpp -o /tmp/stretch.o
+          c++ /tmp/audio-test.o /tmp/chop-audio.o /tmp/stretch.o -lm -o /tmp/audio-test
           /tmp/audio-test
   simulator:
     runs-on: xcode-27

@@ -147,6 +147,17 @@ D845754C6B29AB1A25EDD318,
 path = Choproom;
 sourceTree = "<group>";
 };
+D5F101230000000000000001 = {
+isa = PBXFileReference;
+lastKnownFileType = sourcecode.cpp.cpp;
+path = StretchBridge.cpp;
+sourceTree = "<group>";
+};
+D5F101230000000000000002 = {
+isa = PBXBuildFile;
+fileRef = D5F101230000000000000001;
+settings = { COMPILER_FLAGS = "-O3 -std=c++17"; };
+};
 AA50C6CC0BE5CAF6C480A1A1 = {
 isa = PBXFileReference;
 lastKnownFileType = sourcecode.c.c;
@@ -163,6 +174,7 @@ sourceTree = "<group>";
 isa = PBXGroup;
 children = (
 AA50C6CC0BE5CAF6C480A1A1,
+D5F101230000000000000001,
 54F3D3324A78097BA1C8FE63,
 );
 path = AudioCore;
@@ -455,6 +467,7 @@ AACCAACC0011223344556688,
 E79B9FCF2338396A315C8C6B,
 41CB86F7A688AFD30ACD9F7B,
 2504816BA3CA0DC93EDC947F,
+D5F101230000000000000002,
 );
 runOnlyForDeploymentPostprocessing = 0;
 };
