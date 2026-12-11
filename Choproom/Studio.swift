@@ -481,7 +481,10 @@ import SwiftUI
         }
     }
     func release(_ n: Int) { cr_release(sound.core, Int32(n)) }
-    func stopChopPreview() { cr_stop_audition(sound.core) }
+    func stopChopPreview() {
+        previewStretchWork?.cancel();previewStretchWork=nil;preparingPreview=false
+        cr_stop_audition(sound.core)
+    }
 
     func previewChop(_ source: Sample, part: Int, whole: Bool = false, repeatPreview: Bool = false) {
         guard (0..<source.count).contains(part) else{return}
@@ -499,7 +502,18 @@ import SwiftUI
             voice.stretch=true;voice.fitFrames=region.fittedFrames(ticks:ticks,tempo:session.tempo)
         }
         stopChopPreview()
-        if !cr_audition(sound.core,voice){message="Audio command queue full. Try Preview again."}
+        let frames=voice.fitFrames>0 ? voice.fitFrames:voice.end-voice.start
+        if voice.stretch && (frames != voice.end-voice.start || voice.semitones != 0) {
+            preparingPreview=true
+            let worker=stretchWorker,engine=sound,request=voice
+            previewStretchWork=Task { [weak self] in
+                let rendered=await worker.region(engine,clip:request.clip,start:request.start,end:request.end,pitch:request.semitones,reverse:request.reverse,frames:frames)
+                guard let self,!Task.isCancelled else{return}
+                self.preparingPreview=false;self.previewStretchWork=nil
+                guard let rendered,let audio=rendered.take() else{self.message="Could not prepare the HQ preview. Try a shorter region.";return}
+                if !cr_audition_prepared(engine.core,request,audio){self.message="Audio command queue full. Try Preview again."}
+            }
+        } else if !cr_audition(sound.core,voice){message="Audio command queue full. Try Preview again."}
     }
 
     func beginChopGesture() { gestureRecorded = false }
@@ -912,7 +926,7 @@ import SwiftUI
         return (0..<session.laneSteps(pattern,n)).contains { lane.on($0) }
     }
     func transport() {
-        if session.trackSong != nil {if playing {stopTrackSong()} else {playTrackSong()};return}
+        if session.trackSong != nil {if playing || preparingStretch {stopTrackSong()} else {playTrackSong()};return}
         guard startAudio() else { return }
         if playing {
             playing=false;cr_transport(sound.core,false)
@@ -928,7 +942,8 @@ import SwiftUI
         }
     }
     func suspend() {
-        if trackPlayback {stopTrackSong()}
+        if trackPlayback || preparingStretch {stopTrackSong()}
+        stopChopPreview()
         midiActive=false;releaseMIDI()
         releasePerformance()
         if recording { finishMic() }
@@ -1103,10 +1118,19 @@ import SwiftUI
     private var previewSerial = -1
     private var playingClipIDs:[UUID]=[]
     private var liveChopWork:Task<Void,Never>?
+    private let stretchWorker=StretchWorker()
+    private var timelineStretchWork:Task<Void,Never>?
+    private var previewStretchWork:Task<Void,Never>?
+    @Published private(set) var preparingStretch=false
+    @Published private(set) var preparingPreview=false
+    private func cancelTimelinePreparation(){
+        timelineStretchWork?.cancel();timelineStretchWork=nil;preparingStretch=false
+    }
     var canEditClipChops:Bool {!playing || (jamPlayback && trackRecording==nil)}
     var song:TrackSong {session.trackSong ?? TrackSong()}
     func changeSong(_ change:(inout TrackSong)throws->Void) {
         guard session.trackSong != nil,!trackPlayback else{return}
+        if preparingStretch{cancelTimelinePreparation()}
         do {
             var draft=song;try change(&draft)
             guard draft.valid(in:session) else{throw StudioError("This edit would create invalid clip data.")}
@@ -1132,7 +1156,7 @@ import SwiftUI
         }catch{message=error.localizedDescription}
     }
     @discardableResult func addSongTrack(_ kind:SongTrackKind,name:String?=nil)->UUID? {
-        guard session.trackSong != nil,!trackPlayback else{return nil}
+        guard session.trackSong != nil,!trackPlayback,!preparingStretch else{return nil}
         var draft=song
         let occupied=Set(draft.tracks.flatMap(\.renderStrips))
         let free=(0..<64).filter{!occupied.contains($0)}
@@ -1188,7 +1212,7 @@ import SwiftUI
         changed()
     }
     @discardableResult func createSongClip(track id:UUID,length:Int=16,position:Int?=nil,library:Bool=false,jamSlot:Int?=nil)->UUID? {
-        guard !trackPlayback,let tr=song.track(id),song.clips.count<TrackSong.maxClips else{return nil}
+        guard !trackPlayback,!preparingStretch,let tr=song.track(id),song.clips.count<TrackSong.maxClips else{return nil}
         var ticks=length,notes:[SongNote]=[]
         if tr.kind == .audio {
             guard var note=makeSongNote(track:tr,key:0,tick:0,length:1,velocity:1) else{message="Import audio for this track first.";return nil}
@@ -1272,7 +1296,7 @@ import SwiftUI
         changed()
     }
     func importSongSample(_ url:URL,to trackID:UUID,padKey:Int=0) async {
-        guard !playing,!busy,ready,let tr=song.track(trackID),tr.kind != .instrument else{return}
+        guard !playing,!preparingStretch,!busy,ready,let tr=song.track(trackID),tr.kind != .instrument else{return}
         busy=true;defer{busy=false}
         do{
             let sample=try await addFile(url,name:url.deletingPathExtension().lastPathComponent)
@@ -1400,17 +1424,12 @@ import SwiftUI
         guard let tr=song.track(id),tr.kind == .instrument else{return}
         cr_track_release(sound.core,Int32(tr.strip),Int32(token),Int32(key))
     }
-    func playTrackSong(launch:[UUID]?=nil,record clip:UUID?=nil){
-        guard session.trackSong != nil,!playing,ready,!busy else{return}
+    private func startPreparedSong(_ prepared:OpaquePointer,launch:[UUID]?,record clip:UUID?) {
+        // cr_install_timeline consumes the prepared result.
+        releaseMIDI();sound.suspend()
+        cr_transport(sound.core,false)
+        guard cr_install_timeline(sound.core,prepared) else{message="The audio timeline could not be installed.";return}
         do{
-            let plan=try song.schedule(project:session,launch:launch)
-            for tr in song.tracks where tr.plugin != nil {
-                guard sound.chain.padInstruments[tr.strip] != nil else{throw StudioError("Restore the instrument on "+tr.name+".")}
-            }
-            releaseMIDI();sound.suspend()
-            cr_transport(sound.core,false)
-            let ok=plan.events.withUnsafeBufferPointer{cr_timeline_set(sound.core,$0.baseAddress,Int32($0.count),plan.frames,plan.loop)}
-            guard ok else{throw StudioError("The audio timeline could not be prepared.")}
             cr_clock(sound.core,session.tempo,0,0)
             guard cr_timeline_play_seeded(sound.core,UInt32.random(in:1...UInt32.max)) else{throw StudioError("The timeline could not start.")}
             trackSeen=false;recordedNotes=[];trackRecording=clip
@@ -1422,18 +1441,63 @@ import SwiftUI
             message=error.localizedDescription
         }
     }
+    func playTrackSong(launch:[UUID]?=nil,record clip:UUID?=nil){
+        guard session.trackSong != nil,!playing,ready,!busy else{return}
+        cancelTimelinePreparation()
+        do{
+            let plan=try song.schedule(project:session,launch:launch)
+            for tr in song.tracks where tr.plugin != nil {
+                guard sound.chain.padInstruments[tr.strip] != nil else{throw StudioError("Restore the instrument on "+tr.name+".")}
+            }
+            if plan.needsStretchPreparation {
+                let worker=stretchWorker,engine=sound
+                preparingStretch=true
+                timelineStretchWork=Task { [weak self] in
+                    let rendered=await worker.timeline(engine,plan)
+                    guard let self,!Task.isCancelled else{return}
+                    self.preparingStretch=false;self.timelineStretchWork=nil
+                    guard self.ready,!self.busy,!self.playing else{return}
+                    guard let rendered,let prepared=rendered.take() else{
+                        self.message="HQ stretch could not prepare this timeline. Try a shorter region or fewer stretched clips.";return
+                    }
+                    self.startPreparedSong(prepared,launch:launch,record:clip)
+                }
+            }else{
+                guard let prepared=plan.events.withUnsafeBufferPointer({cr_prepare_timeline(sound.core,$0.baseAddress,Int32($0.count),plan.frames,plan.loop)}) else{
+                    throw StudioError("The audio timeline could not be prepared.")
+                }
+                startPreparedSong(prepared,launch:launch,record:clip)
+            }
+        }catch{message=error.localizedDescription}
+    }
     func launchJam(_ ids:[UUID]) {
         guard ready,!busy,trackRecording==nil else{return}
         liveChopWork?.cancel();liveChopWork=nil
+        cancelTimelinePreparation()
         if ids.isEmpty {if jamPlayback{stopTrackSong()};return}
         if !playing {playTrackSong(launch:ids);return}
         guard jamPlayback else {stopTrackSong();playTrackSong(launch:ids);return}
         do {
             let plan=try song.schedule(project:session,launch:ids)
-            guard plan.events.withUnsafeBufferPointer({cr_timeline_queue(sound.core,$0.baseAddress,Int32($0.count),plan.frames)}) else{
-                throw StudioError("Could not queue the next scene.")
-            }
             playingClipIDs=ids
+            if plan.needsStretchPreparation {
+                preparingStretch=true
+                let worker=stretchWorker,engine=sound
+                timelineStretchWork=Task { [weak self] in
+                    let rendered=await worker.timeline(engine,plan)
+                    guard let self,!Task.isCancelled else{return}
+                    self.preparingStretch=false;self.timelineStretchWork=nil
+                    guard self.playing,self.jamPlayback,self.trackRecording==nil else{return}
+                    guard let rendered,let prepared=rendered.take() else{
+                        self.message="HQ stretch could not prepare the edited loop. The previous loop is still playing.";return
+                    }
+                    if !cr_queue_prepared_timeline(engine.core,prepared){self.message="Could not queue the next scene."}
+                }
+            }else{
+                guard plan.events.withUnsafeBufferPointer({cr_timeline_queue(sound.core,$0.baseAddress,Int32($0.count),plan.frames)}) else{
+                    throw StudioError("Could not queue the next scene.")
+                }
+            }
         } catch {message=error.localizedDescription}
     }
     func refreshTrackPosition(){
@@ -1445,6 +1509,7 @@ import SwiftUI
         }else if trackSeen{stopTrackSong()}
     }
     func stopTrackSong(){
+        cancelTimelinePreparation();stopChopPreview()
         guard trackPlayback else{return}
         liveChopWork?.cancel();liveChopWork=nil;playingClipIDs=[]
         cr_timeline_stop(sound.core);trackPlayback=false;playing=false;jamPlayback=false;trackSeen=false

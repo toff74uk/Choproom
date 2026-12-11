@@ -243,7 +243,7 @@ struct TrackDesk:View {
                 studio.stopTrackSong()
             }label:{
                 Image(systemName:"stop.fill").font(.system(size:18,weight:.semibold))
-                    .foregroundStyle(studio.playing ? Color.red:Color.secondary)
+                    .foregroundStyle(studio.playing || studio.preparingStretch ? Color.red:Color.secondary)
                     .frame(width:48,height:38).background(Paint.raised,in:RoundedRectangle(cornerRadius:4))
             }.buttonStyle(.plain).accessibilityLabel("Stop song")
             Button{
@@ -254,8 +254,8 @@ struct TrackDesk:View {
                 }
             }label:{Image(systemName:"play.fill").foregroundStyle(studio.playing ? Color.white:Color.secondary)}
                 .buttonStyle(ConsoleKey()).accessibilityLabel(page == .clips ? "Launch selected loops" : page == .edit && clip != nil ? "Preview clip" : "Play arrangement")
-                .disabled(page == .clips && launchIDs.isEmpty)
-            Text(page == .clips ? "JAM" : page == .edit && clip != nil ? "CLIP" : "SONG")
+                .disabled(studio.preparingStretch || (page == .clips && launchIDs.isEmpty))
+            Text(studio.preparingStretch ? "HQ…" : page == .clips ? "JAM" : page == .edit && clip != nil ? "CLIP" : "SONG")
                 .font(.system(size:9,weight:.semibold)).foregroundStyle(.secondary)
             TimelineView(.periodic(from:.now,by:0.08)){_ in
                 let tick=Int(studio.trackPlayhead)
@@ -412,9 +412,9 @@ struct TrackDesk:View {
                 DeskCaption("Jam · loop playground")
                 Text("Select loops or a scene").font(.system(size:10)).foregroundStyle(.secondary)
                 Spacer(minLength:0)
-                Button(studio.playing ? "Stop":"Launch",systemImage:studio.playing ? "stop.fill":"play.fill") {
-                    if studio.playing {studio.stopTrackSong()} else {studio.playTrackSong(launch:launchIDs)}
-                }.buttonStyle(FXButtonStyle()).disabled(!studio.playing && launchIDs.isEmpty)
+                Button(studio.playing || studio.preparingStretch ? "Stop":"Launch",systemImage:studio.playing || studio.preparingStretch ? "stop.fill":"play.fill") {
+                    if studio.playing || studio.preparingStretch {studio.stopTrackSong()} else {studio.playTrackSong(launch:launchIDs)}
+                }.buttonStyle(FXButtonStyle()).disabled(!studio.playing && !studio.preparingStretch && launchIDs.isEmpty)
                 Button(clip?.position == nil ? "Place in Arrange":"Show in Arrange",systemImage:"arrow.right") {
                     if let c=clip {
                         if c.position==nil {studio.placeSongClip(c.id)}
@@ -479,7 +479,7 @@ struct TrackDesk:View {
                     } else {Text("Shared clip library · no duplicate needed").font(.caption2).foregroundStyle(.secondary)}
                     Spacer(minLength:0)
                     TimelineView(.periodic(from:.now,by:0.2)){_ in
-                        Text(cr_timeline_pending(studio.sound.core) ? "Queued · next bar" : studio.playing ? "Tap clips to switch":"Jam playback loops")
+                        Text(studio.preparingStretch ? "Preparing HQ audio" : cr_timeline_pending(studio.sound.core) ? "Queued · next bar" : studio.playing ? "Tap clips to switch":"Jam playback loops")
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                 }
@@ -491,7 +491,7 @@ struct TrackDesk:View {
         return Button {
             guard studio.trackRecording==nil else{return}
             select(tr.id,clip:c.id);launcher[tr.id]=active ? nil:c.id
-            if studio.playing {studio.launchJam(launchIDs)}
+            if studio.playing || studio.preparingStretch {studio.launchJam(launchIDs)}
         } label: {
             VStack(alignment:.leading,spacing:2) {
                 HStack(spacing:3) {
@@ -1619,7 +1619,7 @@ private struct SongSampleDesk:View{
                         Spacer(minLength:0)
                         if editingClip,studio.playing {
                             TimelineView(.periodic(from:.now,by:0.25)){_ in
-                                Text(cr_timeline_pending(studio.sound.core) ? "Queued for next bar":"Live clip edits")
+                                Text(studio.preparingStretch ? "Preparing HQ audio" : cr_timeline_pending(studio.sound.core) ? "Queued for next bar":"Live clip edits")
                                     .font(.caption2).foregroundStyle(Paint.wave)
                             }
                         }
@@ -1726,7 +1726,7 @@ private struct SongSampleDesk:View{
     private func chopControls(_ s:Sample)->some View{
         VStack(spacing:3){
             HStack(spacing:4){
-                Button("Preview",systemImage:"play.fill"){previewSelected()}.buttonStyle(FXButtonStyle())
+                Button(studio.preparingPreview ? "Preparing…":"Preview",systemImage:"play.fill"){previewSelected()}.buttonStyle(FXButtonStyle())
                     .disabled(selectedChop==nil)
                 Button("Stop",systemImage:"stop.fill"){auditionWork?.cancel();studio.stopChopPreview()}.buttonStyle(FXButtonStyle())
                 Button(repeatPreview ? "Loop ON":"Loop"){repeatPreview.toggle();if repeatPreview{previewSelected()}else{studio.stopChopPreview()}}
@@ -1774,7 +1774,7 @@ private struct SongSampleDesk:View{
                            options:ChopFit.allCases.map{fit in
                                FXMenuOption(title:fit.title,selected:r.timing==fit){editSelectedChop{$0.fit=fit;if fit.fitted{$0.stretch=true}}}
                            })
-                    Button(r.stretch || r.timing.fitted ? "Stretch":"Repitch"){
+                    Button(r.stretch || r.timing.fitted ? "HQ Stretch":"Repitch"){
                         editSelectedChop{$0.stretch = !($0.stretch || $0.timing.fitted);if !$0.stretch{$0.fit = .natural}}
                     }.buttonStyle(FXButtonStyle(active:r.stretch || r.timing.fitted))
                     Button(r.reverse ? "Reverse ON":"Reverse"){editSelectedChop{$0.reverse.toggle()}}

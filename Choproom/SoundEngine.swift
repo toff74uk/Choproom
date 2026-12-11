@@ -1,5 +1,39 @@
 import AVFoundation
 
+// These owned results keep the engine alive until the prepared buffer/plan
+// has either been transferred to the renderer or discarded. The worker
+// touches only immutable sample storage and the thread-safe stretch cache.
+final class PreparedStretchTimeline: @unchecked Sendable {
+    private let owner:SoundEngine
+    private var plan:OpaquePointer?
+    init(owner:SoundEngine,plan:OpaquePointer){self.owner=owner;self.plan=plan}
+    func take()->OpaquePointer? {defer{plan=nil};return plan}
+    deinit{if let plan{cr_discard_timeline(plan)}}
+}
+final class PreparedStretchAudio: @unchecked Sendable {
+    private let owner:SoundEngine
+    private var audio:OpaquePointer?
+    init(owner:SoundEngine,audio:OpaquePointer){self.owner=owner;self.audio=audio}
+    func take()->OpaquePointer? {defer{audio=nil};return audio}
+    deinit{if let audio{cr_discard_audio(audio)}}
+}
+// One worker per Studio. Expensive edits queue serially rather than
+// competing with the audio thread or launching many concurrent FFT jobs.
+actor StretchWorker {
+    func timeline(_ engine:SoundEngine,_ plan:TrackSchedule)->PreparedStretchTimeline? {
+        guard !Task.isCancelled else{return nil}
+        let p=plan.events.withUnsafeBufferPointer{
+            cr_prepare_timeline(engine.core,$0.baseAddress,Int32($0.count),plan.frames,plan.loop)
+        }
+        return p.map{PreparedStretchTimeline(owner:engine,plan:$0)}
+    }
+    func region(_ engine:SoundEngine,clip:Int32,start:Int32,end:Int32,pitch:Int32,reverse:Bool,frames:Int32)->PreparedStretchAudio? {
+        guard !Task.isCancelled else{return nil}
+        return cr_prepare_audio(engine.core,clip,start,end,pitch,reverse,frames).map{PreparedStretchAudio(owner:engine,audio:$0)}
+    }
+}
+
+
 // Sample playback and hosted units share one render path. UI events enter the C engine’s control queue.
 final class SoundEngine {
     let core: OpaquePointer

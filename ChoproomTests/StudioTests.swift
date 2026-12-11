@@ -494,7 +494,7 @@ import CoreMIDI
         options.voices[0].pitch = 3
         source.chopOptions=options;p.samples=[source]
         let t=SongTrack(name:"Chops",kind:.chops,strip:0)
-        p.pads[0]=Pad(sample:source.id,slice:0,chopRegion:source.region(0),level:0.5)
+        p.pads[0]=Pad(sample:source.id,slice:0,level:0.5,chopRegion:source.region(0))
         var song=TrackSong();song.tracks=[t]
         let original=try XCTUnwrap(source.songRegion(0))
         XCTAssertEqual(original.start,22050);XCTAssertEqual(original.end,44100)
@@ -554,7 +554,10 @@ import CoreMIDI
         XCTAssertTrue(studio.jamPlayback)
         var adjusted=region;adjusted.start=1024;adjusted.end=18000;adjusted.fit = .clip
         studio.editClipChop(clipID,key:0,region:adjusted)
-        try await Task.sleep(for:.milliseconds(200))
+        for _ in 0..<100 {
+            if !studio.preparingStretch && !cr_timeline_pending(studio.sound.core){break}
+            try await Task.sleep(for:.milliseconds(50))
+        }
         XCTAssertTrue(studio.playing)
         XCTAssertEqual(studio.song.clip(clipID)?.notes.first?.region,adjusted)
         XCTAssertEqual(studio.song.clip(clipID)?.notes.first?.length,16)

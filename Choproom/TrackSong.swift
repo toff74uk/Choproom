@@ -83,6 +83,13 @@ struct TrackSchedule {
     let frames:Int64
     let ticks:Int
     let loop:Bool
+    var needsStretchPreparation:Bool {
+        events.contains{v in
+            guard !v.release,v.stretch,v.clip>=0 else{return false}
+            let frames=v.fitFrames>0 ? v.fitFrames:Int32((Double(v.end-v.start)*Double(v.durationRatio>0 ? v.durationRatio:1)).rounded())
+            return frames != v.end-v.start || v.semitones != 0
+        }
+    }
 }
 struct TrackSong:Codable {
     static let maxTicks=16384, maxClips=512, maxEvents=65536
