@@ -13,6 +13,40 @@ import CoreMIDI
         XCTAssertEqual(FXParameterGrid.height(300,10),169)
     }
 
+    func testArrangementDragSnappingAndCollisionProtection() {
+        let track=SongTrack(name:"Keys",kind:.instrument,strip:0)
+        let first=SongClip(track:track.id,name:"A",position:16,length:16,notes:[SongNote(tick:4,length:4,key:60)])
+        let next=SongClip(track:track.id,name:"B",position:48,length:16)
+        let song=TrackSong(tracks:[track],clips:[first,next])
+        XCTAssertEqual(TrackSong.snappedArrangementDelta(points:22,tickWidth:5),4)
+        XCTAssertEqual(TrackSong.snappedArrangementDelta(points:-22,tickWidth:5),-4)
+        XCTAssertEqual(TrackSong.snappedArrangementDelta(points:44,tickWidth:10),4)
+        XCTAssertEqual(song.arrangementResize(first,delta:40),32)
+        XCTAssertEqual(song.arrangementResize(first,delta:-40),8)
+        XCTAssertFalse(song.arrangementMove(first,delta:32).valid)
+        XCTAssertTrue(song.arrangementMove(first,delta:-40).valid)
+        XCTAssertEqual(song.arrangementMove(first,delta:-40).position,0)
+    }
+
+    func testJamDragMovesAndSwapsWithoutChangingSong() throws {
+        let track=SongTrack(name:"Keys",kind:.instrument,strip:0)
+        let a=SongClip(track:track.id,name:"A",position:0,length:16,notes:[SongNote(tick:0,length:4,key:60)],jamSlot:0)
+        let b=SongClip(track:track.id,name:"B",position:16,length:16,jamSlot:1)
+        var song=TrackSong(tracks:[track],clips:[a,b])
+        try song.moveJamPart(a.id,to:3)
+        XCTAssertNil(song.jamSlots(for:track.id)[0])
+        XCTAssertEqual(song.jamSlots(for:track.id)[3]?.id,a.id)
+        try song.moveJamPart(a.id,to:1)
+        XCTAssertEqual(song.jamSlots(for:track.id)[1]?.id,a.id)
+        XCTAssertEqual(song.jamSlots(for:track.id)[3]?.id,b.id)
+        XCTAssertEqual(song.clip(a.id)?.position,0)
+        XCTAssertEqual(song.clip(b.id)?.position,16)
+        XCTAssertEqual(song.clip(a.id)?.notes.first?.id,a.notes.first?.id)
+        XCTAssertThrowsError(try song.moveJamPart(a.id,to:TrackSong.maxClips))
+        let restored=try JSONDecoder().decode(TrackSong.self,from:JSONEncoder().encode(song))
+        XCTAssertEqual(restored.jamSlots(for:track.id)[3]?.id,b.id)
+    }
+
     func testLiveRecordingLocationsUseTransportAndPartLength() {
         let track=SongTrack(name:"Keys",kind:.instrument,strip:0)
         let a=SongClip(track:track.id,name:"Intro",position:0,length:16)

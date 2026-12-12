@@ -329,7 +329,10 @@ struct TrackDesk:View {
             HStack{
                 DeskCaption("Song · timeline")
                 Text("\(song.tracks.count) tracks · \((song.endTick+15)/16) bars").font(.caption2).foregroundStyle(.secondary)
-                Spacer()
+                Spacer(minLength:3)
+                Text("Hold to move · drag edge to resize").font(.system(size:10)).foregroundStyle(.secondary)
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength:3)
                 Button{barWidth=max(40,barWidth/1.5)}label:{Image(systemName:"minus.magnifyingglass")}
                 Button{barWidth=min(240,barWidth*1.5)}label:{Image(systemName:"plus.magnifyingglass")}
                 Button("Export",systemImage:"square.and.arrow.up"){Task{await studio.exportTrackSong()}}.disabled(song.endTick==0 || studio.playing)
@@ -373,12 +376,16 @@ struct TrackDesk:View {
                                              makeClip(tr.id,at:cursor)
                                          })
                                         ForEach(song.clips(for:tr.id).filter{$0.position != nil}){c in
-                                            TimelineClipTile(clip:c,track:tr,project:studio.session,
+                                            TimelineClipTile(clip:c,track:tr,project:studio.session,song:song,
                                                 tickWidth:barWidth/16,height:rowHeight,selected:selectedClip==c.id,
-                                                locked:studio.playing,select:{select(tr.id,clip:c.id)},open:{open(c)},
-                                                move:{at in studio.changeSong{try $0.move(c.id,to:at)};cursor=at},
+                                                locked:studio.playing || studio.preparingStretch,select:{select(tr.id,clip:c.id)},open:{open(c)},
+                                                move:{at in
+                                                    studio.changeSong{try $0.move(c.id,to:at)}
+                                                    if let actual=studio.song.clip(c.id)?.position{cursor=actual}
+                                                },resize:{length in studio.resizeSongClip(c.id,length:length)},
                                                 delete:{requestClipDeletion(c.id)})
                                                 .offset(x:Double(c.position ?? 0)*barWidth/16)
+                                                .zIndex(selectedClip==c.id ? 2:0)
                                         }
                                         if studio.playing && page == .arrange {
                                             TimelineView(.periodic(from:.now,by:0.05)){_ in
@@ -455,7 +462,7 @@ struct TrackDesk:View {
         VStack(spacing:4) {
             HStack(spacing:5) {
                 DeskCaption("Jam · live performance")
-                Text("Play parts individually or as a set").font(.system(size:10)).foregroundStyle(.secondary)
+                Text(studio.playing ? "Tap to switch parts":"Tap to select · hold to move").font(.system(size:10)).foregroundStyle(.secondary)
                 Spacer(minLength:0)
                 Button(studio.playing || studio.preparingStretch ? "Stop":"Play",systemImage:studio.playing || studio.preparingStretch ? "stop.fill":"play.fill") {
                     if studio.playing || studio.preparingStretch {studio.stopTrackSong()} else {studio.playTrackSong(launch:launchIDs)}
@@ -497,7 +504,10 @@ struct TrackDesk:View {
                                         .frame(width:60,height:49).background(Paint.raised)
                                 }.buttonStyle(.plain).accessibilityLabel("Play set \(row+1)").disabled(studio.trackRecording != nil || !song.tracks.contains{slots[$0.id]?[row] != nil})
                                 ForEach(song.tracks) {tr in
-                                    if let c=slots[tr.id]?[row] {jamTile(c,tr)}
+                                    if let c=slots[tr.id]?[row] {
+                                        jamTile(c,tr,row:row,rows:rows,slots:slots[tr.id] ?? [:])
+                                            .zIndex(selectedClip==c.id ? 2:0)
+                                    }
                                     else {
                                         Button{select(tr.id);makeClip(tr.id,library:true,jamSlot:row)}label:{
                                             Image(systemName:"plus").font(.system(size:16,weight:.medium))
@@ -509,7 +519,7 @@ struct TrackDesk:View {
                                             .accessibilityLabel("New \(tr.name) part, set \(row+1)")
                                     }
                                 }
-                            }
+                            }.zIndex(clip.map{c in slots[c.track]?[row]?.id == c.id ? 2.0:0.0} ?? 0)
                         }
                     }
                 }
@@ -517,6 +527,15 @@ struct TrackDesk:View {
                     Button("Edit selected",systemImage:"pencil"){if let c=clip{open(c)}}.buttonStyle(FXButtonStyle()).disabled(clip==nil)
                     if let c=clip,song.track(c.track)?.kind == .chops {
                         Button("Edit chops",systemImage:"scissors"){openChops(c)}.buttonStyle(FXButtonStyle())
+                    }
+                    if let c=clip {
+                        Menu("Part",systemImage:"ellipsis.circle"){
+                            Button("Duplicate part"){if let id=studio.duplicateSongClip(c.id){select(c.track,clip:id)}}.disabled(studio.playing)
+                            if let row=song.jamSlots(for:c.track).first(where:{$0.value.id==c.id})?.key {
+                                Button("Move up"){moveJam(c,to:row-1)}.disabled(studio.playing || row==0)
+                                Button("Move down"){moveJam(c,to:row+1)}.disabled(studio.playing || row>=TrackSong.maxClips-1)
+                            }
+                        }.buttonStyle(FXButtonStyle())
                     }
                     clipDeleteButton(clip)
                     if let c=clip,c.position != nil {
@@ -531,37 +550,21 @@ struct TrackDesk:View {
             }
         }
     }
-    private func jamTile(_ c:SongClip,_ tr:SongTrack)->some View {
+    private func moveJam(_ c:SongClip,to row:Int) {
+        guard !studio.playing,!studio.preparingStretch else{return}
+        studio.changeSong{try $0.moveJamPart(c.id,to:row)}
+        select(c.track,clip:c.id)
+    }
+    private func jamTile(_ c:SongClip,_ tr:SongTrack,row:Int,rows:Int,slots:[Int:SongClip])->some View {
         let active=launcher[tr.id]==c.id
-        return Button {
-            guard studio.trackRecording==nil else{return}
-            select(tr.id,clip:c.id);launcher[tr.id]=active ? nil:c.id
-            if studio.playing || studio.preparingStretch {studio.launchJam(launchIDs)}
-        } label: {
-            VStack(alignment:.leading,spacing:2) {
-                HStack(spacing:3) {
-                    Image(systemName:active ? "checkmark.circle.fill":"play.fill")
-                    Text(c.name).lineLimit(1);Spacer(minLength:0)
-                    if c.position != nil {Image(systemName:"link").accessibilityLabel("In Song")}
-                }.font(.system(size:10,weight:.medium))
-                ClipThumbnail(clip:c,track:tr,project:studio.session)
-            }.padding(4).frame(width:122,height:49)
-                .background(Paint.clip(tr.strip).opacity(active ? 0.5:0.20))
-                .overlay(Rectangle().strokeBorder(selectedClip==c.id ? Color.white:active ? Paint.wave:Paint.clip(tr.strip),lineWidth:selectedClip==c.id || active ? 2:0.7))
-        }.buttonStyle(.plain)
-            .accessibilityLabel(c.name+(c.position != nil ? ", in Song":", Jam only"))
-            .contextMenu {
-                Button("Edit part"){open(c)}
-                if tr.kind == .chops {Button("Edit chops",systemImage:"scissors"){openChops(c)}}
-                if c.position != nil {
-                    Button("Show in Song"){select(tr.id,clip:c.id);page = .arrange}
-                } else {
-                    Button("Add to Song"){studio.placeSongClip(c.id);select(tr.id,clip:c.id);page = .arrange}
-                }
-                Button("Duplicate part"){if let id=studio.duplicateSongClip(c.id){select(tr.id,clip:id)}}.disabled(studio.playing)
-                Divider()
-                Button("Delete part",systemImage:"trash",role:.destructive){requestClipDeletion(c.id)}.disabled(studio.playing)
-            }
+        return JamPartTile(clip:c,track:tr,project:studio.session,row:row,rows:rows,
+                           occupied:Set(slots.keys),active:active,selected:selectedClip==c.id,
+                           locked:studio.playing || studio.preparingStretch || studio.trackRecording != nil,
+                           tap:{
+                               guard studio.trackRecording==nil else{return}
+                               select(tr.id,clip:c.id);launcher[tr.id]=active ? nil:c.id
+                               if studio.playing || studio.preparingStretch{studio.launchJam(launchIDs)}
+                           },select:{select(tr.id,clip:c.id)},move:{moveJam(c,to:$0)},open:{open(c)})
     }
     private var editPage:some View {
         VStack(spacing:4){
@@ -814,33 +817,240 @@ struct TrackDesk:View {
     }
 }
 
+// UIKit recognizers arbitrate with the enclosing two-axis ScrollView. A
+// normal swipe remains a scroll; a stationary hold captures a part move.
+// The resize handle captures horizontal pans independently. No context-menu
+// recognizer competes for the same long press.
+private struct PartTouchSurface:UIViewRepresentable {
+    var locked:Bool
+    var resizeWidth:CGFloat=0
+    var tap:()->Void
+    var doubleTap:(()->Void)?=nil
+    var begin:(Bool)->Void
+    var change:(Bool,CGPoint)->Void
+    var end:(Bool,CGPoint,Bool)->Void
+    func makeUIView(context:Context)->PartGestureView{PartGestureView(frame:.zero)}
+    func updateUIView(_ view:PartGestureView,context:Context) {
+        view.configure(locked:locked,resizeWidth:resizeWidth,tap:tap,doubleTap:doubleTap,
+                       begin:begin,change:change,end:end)
+    }
+}
+private final class PartGestureView:UIView,UIGestureRecognizerDelegate {
+    private var locked=false,resizeWidth:CGFloat=0
+    private var tapAction:()->Void={}
+    private var doubleAction:(()->Void)?
+    private var beginAction:(Bool)->Void={_ in}
+    private var changeAction:(Bool,CGPoint)->Void={_,_ in}
+    private var endAction:(Bool,CGPoint,Bool)->Void={_,_,_ in}
+    private var origin:CGPoint?
+    private lazy var hold=UILongPressGestureRecognizer(target:self,action:#selector(held(_:)))
+    private lazy var edge=UIPanGestureRecognizer(target:self,action:#selector(resized(_:)))
+    private lazy var single=UITapGestureRecognizer(target:self,action:#selector(tapped(_:)))
+    private lazy var twice=UITapGestureRecognizer(target:self,action:#selector(tapped(_:)))
+    override init(frame:CGRect) {
+        super.init(frame:frame)
+        backgroundColor = .clear;isAccessibilityElement=false
+        hold.minimumPressDuration=0.32;hold.allowableMovement=10
+        hold.numberOfTouchesRequired=1
+        edge.maximumNumberOfTouches=1;twice.numberOfTapsRequired=2
+        for g in [hold,edge,single,twice] as [UIGestureRecognizer] {g.delegate=self;addGestureRecognizer(g)}
+        single.require(toFail:twice)
+        twice.require(toFail:hold);single.require(toFail:hold)
+    }
+    required init?(coder:NSCoder){fatalError("init(coder:) is not supported")}
+    func configure(locked:Bool,resizeWidth:CGFloat,tap:@escaping()->Void,doubleTap:(()->Void)?,
+                   begin:@escaping(Bool)->Void,change:@escaping(Bool,CGPoint)->Void,end:@escaping(Bool,CGPoint,Bool)->Void) {
+        self.locked=locked;self.resizeWidth=resizeWidth;tapAction=tap;doubleAction=doubleTap
+        beginAction=begin;changeAction=change;endAction=end
+        if twice.isEnabled != (doubleTap != nil){twice.isEnabled=doubleTap != nil}
+    }
+    private func onEdge(_ point:CGPoint)->Bool {resizeWidth>0 && point.x>=bounds.width-resizeWidth}
+    func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldReceive touch:UITouch)->Bool {
+        if gestureRecognizer===hold{return !locked && !onEdge(touch.location(in:self))}
+        if gestureRecognizer===edge{return !locked && onEdge(touch.location(in:self))}
+        return true
+    }
+    func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer)->Bool {
+        if gestureRecognizer===edge {
+            let v=edge.velocity(in:self)
+            return abs(v.x)>=abs(v.y)
+        }
+        return true
+    }
+    // The ancestor pan waits only for the relevant recognizer to fail. On an
+    // ordinary swipe the hold fails after its small movement allowance.
+    func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,
+                           shouldBeRequiredToFailBy otherGestureRecognizer:UIGestureRecognizer)->Bool {
+        guard gestureRecognizer===hold || gestureRecognizer===edge,
+              let scroll=otherGestureRecognizer.view as? UIScrollView else{return false}
+        return scroll.panGestureRecognizer===otherGestureRecognizer
+    }
+    @objc private func tapped(_ g:UITapGestureRecognizer){
+        guard g.state == .ended else{return}
+        if g===twice{doubleAction?()}else{tapAction()}
+    }
+    @objc private func held(_ g:UILongPressGestureRecognizer){
+        let point=g.location(in:nil)
+        switch g.state {
+        case .began:
+            guard !locked else{return}
+            origin=point;UISelectionFeedbackGenerator().selectionChanged();beginAction(false)
+        case .changed,.ended,.cancelled,.failed:
+            guard let start=origin else{return}
+            let delta=CGPoint(x:point.x-start.x,y:point.y-start.y)
+            if g.state == .changed{changeAction(false,delta)}
+            else{origin=nil;endAction(false,delta,g.state == .ended && !locked)}
+        default:break
+        }
+    }
+    @objc private func resized(_ g:UIPanGestureRecognizer){
+        let delta=g.translation(in:nil)
+        switch g.state {
+        case .began:
+            guard !locked else{return}
+            beginAction(true);changeAction(true,delta)
+        case .changed:changeAction(true,delta)
+        case .ended,.cancelled,.failed:endAction(true,delta,g.state == .ended && !locked)
+        default:break
+        }
+    }
+}
+private struct ArrangementPreview {
+    let position:Int,length:Int,valid:Bool
+    let resizing:Bool
+}
 private struct TimelineClipTile:View {
-    let clip:SongClip,track:SongTrack,project:Session
+    let clip:SongClip,track:SongTrack,project:Session,song:TrackSong
     let tickWidth:Double,height:Double
     let selected:Bool,locked:Bool
-    let select:()->Void,open:()->Void,move:(Int)->Void,delete:()->Void
-    @GestureState private var drag=0.0
-    var body:some View{
-        VStack(alignment:.leading,spacing:2){
+    let select:()->Void,open:()->Void,move:(Int)->Void,resize:(Int)->Void,delete:()->Void
+    @State private var preview:ArrangementPreview?
+    private var start:Int{clip.position ?? 0}
+    private var tileWidth:CGFloat{max(5,Double(clip.length)*tickWidth-1)}
+    private var handleWidth:CGFloat{min(24,max(2,tileWidth*0.38))}
+    private func target(_ resizing:Bool,_ delta:CGPoint)->ArrangementPreview {
+        let ticks=TrackSong.snappedArrangementDelta(points:delta.x,tickWidth:tickWidth)
+        if resizing{return ArrangementPreview(position:start,length:song.arrangementResize(clip,delta:ticks),valid:true,resizing:true)}
+        let move=song.arrangementMove(clip,delta:ticks)
+        return ArrangementPreview(position:move.position,length:clip.length,valid:move.valid,resizing:false)
+    }
+    private func face(length:Int,highlight:Bool,valid:Bool=true)->some View{
+        var displayed=clip
+        displayed.length=length
+        return VStack(alignment:.leading,spacing:2){
             Text(clip.name).font(.system(size:10,weight:.semibold)).lineLimit(1)
-            ClipThumbnail(clip:clip,track:track,project:project)
-        }.padding(4).frame(width:max(5,Double(clip.length)*tickWidth-1),height:height-2,alignment:.leading)
-            .background(Paint.clip(track.strip).opacity(0.27))
-            .overlay(Rectangle().strokeBorder(selected ? .white:Paint.clip(track.strip),lineWidth:selected ? 1.5:0.6))
+            ClipThumbnail(clip:displayed,track:track,project:project)
+        }.padding(4).frame(width:max(5,Double(length)*tickWidth-1),height:height-2,alignment:.leading)
+            .background(Paint.clip(track.strip).opacity(highlight ? 0.48:0.27))
+            .overlay(Rectangle().strokeBorder(!valid ? Color.red:highlight ? .white:Paint.clip(track.strip),lineWidth:highlight ? 1.5:0.6))
             .clipped()
-            .contentShape(Rectangle())
-            .onTapGesture(count:2,perform:open)
-            .onTapGesture(perform:select)
-            .gesture(DragGesture(minimumDistance:12).updating($drag){g,s,_ in if !locked{s=g.translation.width}}.onEnded{g in
-                guard !locked else{return};select()
-                let delta=Int((g.translation.width/tickWidth/4).rounded())*4
-                move(max(0,min(TrackSong.maxTicks-clip.length,(clip.position ?? 0)+delta)))
-            })
-            .offset(x:drag).accessibilityLabel(clip.name+", bar "+String((clip.position ?? 0)/16+1))
-            .contextMenu{
-                Button("Edit part",systemImage:"pencil",action:open)
-                Button("Delete part",systemImage:"trash",role:.destructive,action:delete).disabled(locked)
+    }
+    private func locationText(_ p:ArrangementPreview)->String {
+        if !p.valid{return "Occupied"}
+        if p.resizing {
+            let bars=p.length/16,beats=(p.length%16)/4,ticks=p.length%4
+            return "\(bars)b \(beats) beat"+(ticks>0 ? " + \(ticks)/16":"")
+        }
+        return "Bar \(p.position/16+1) · beat \(p.position%16/4+1)"
+    }
+    var body:some View{
+        face(length:clip.length,highlight:selected).opacity(preview==nil ? 1:0.3)
+            .overlay(alignment:.trailing){
+                if !locked{
+                    ZStack{
+                        Rectangle().fill(Color.white.opacity(selected ? 0.16:0.05))
+                        Capsule().fill(Color.white.opacity(selected ? 0.9:0.5)).frame(width:3,height:22)
+                    }.frame(width:handleWidth).allowsHitTesting(false)
+                }
             }
+            .overlay{
+                PartTouchSurface(locked:locked,resizeWidth:locked ? 0:handleWidth,tap:select,doubleTap:open,
+                    begin:{resizing in select();preview=target(resizing,.zero)},
+                    change:{resizing,delta in preview=target(resizing,delta)},
+                    end:{resizing,delta,commit in
+                        let result=target(resizing,delta);preview=nil
+                        guard commit,!locked,result.valid else{return}
+                        if resizing && result.length != clip.length{resize(result.length)}
+                        if !resizing && result.position != start{move(result.position)}
+                    })
+            }
+            .overlay(alignment:.topLeading){
+                if let p=preview{
+                    face(length:p.length,highlight:true,valid:p.valid)
+                        .overlay(alignment:.bottomLeading){
+                            Text(locationText(p)).font(.system(size:9,weight:.semibold,design:.monospaced))
+                                .lineLimit(1).padding(3).background(Paint.ground)
+                                .foregroundStyle(p.valid ? Color.white:Color.red)
+                        }
+                        .offset(x:Double(p.position-start)*tickWidth)
+                        .allowsHitTesting(false)
+                }
+            }
+            .accessibilityElement(children:.ignore).accessibilityLabel(clip.name+", bar "+String(start/16+1))
+            .accessibilityHint("Hold and drag to move. Drag the right edge to resize.")
+            .accessibilityAction{select()}
+            .accessibilityAction(named:Text("Edit part")){open()}
+            .accessibilityAction(named:Text("Delete part")){if !locked{delete()}}
+            .accessibilityAction(named:Text("Move one beat later")){if !locked{let p=song.arrangementMove(clip,delta:4);if p.valid{move(p.position)}}}
+            .accessibilityAction(named:Text("Move one beat earlier")){if !locked{let p=song.arrangementMove(clip,delta:-4);if p.valid{move(p.position)}}}
+            .accessibilityAdjustableAction{direction in
+                if !locked{resize(song.arrangementResize(clip,delta:direction == .increment ? 4:-4))}
+            }
+            .onChange(of:locked){_,new in if new{preview=nil}}
+    }
+}
+private struct JamPartTile:View {
+    let clip:SongClip,track:SongTrack,project:Session
+    let row:Int,rows:Int,occupied:Set<Int>
+    let active:Bool,selected:Bool,locked:Bool
+    let tap:()->Void,select:()->Void,move:(Int)->Void,open:()->Void
+    @State private var destination:Int?
+    private let rowStride:CGFloat=52
+    private func target(_ delta:CGPoint)->Int{
+        min(rows-1,max(0,row+Int((delta.y/rowStride).rounded())))
+    }
+    private func face(holding:Bool)->some View{
+        VStack(alignment:.leading,spacing:2){
+            HStack(spacing:3){
+                Image(systemName:active ? "checkmark.circle.fill":"play.fill")
+                Text(clip.name).lineLimit(1);Spacer(minLength:0)
+                Text("\(max(1,(clip.length+15)/16))b").font(.system(size:9,design:.monospaced)).foregroundStyle(.secondary)
+                if clip.position != nil{Image(systemName:"link")}
+            }.font(.system(size:10,weight:.medium))
+            ClipThumbnail(clip:clip,track:track,project:project)
+        }.padding(4).frame(width:122,height:49)
+            .background(Paint.clip(track.strip).opacity(holding || active ? 0.5:0.20))
+            .overlay(Rectangle().strokeBorder(holding || selected ? Color.white:active ? Paint.wave:Paint.clip(track.strip),lineWidth:holding || selected || active ? 2:0.7))
+    }
+    var body:some View{
+        face(holding:false).opacity(destination==nil ? 1:0.25)
+            .overlay{
+                PartTouchSurface(locked:locked,tap:tap,begin:{_ in select();destination=row},
+                    change:{_,delta in destination=target(delta)},
+                    end:{_,delta,commit in
+                        let next=target(delta);destination=nil
+                        if commit && !locked && next != row{move(next)}
+                    })
+            }
+            .overlay(alignment:.topLeading){
+                if let next=destination {
+                    face(holding:true)
+                        .overlay(alignment:.bottomLeading){
+                            Text(next==row ? "Move part":occupied.contains(next) ? "Swap · set \(next+1)":"Set \(next+1)")
+                                .font(.system(size:9,weight:.semibold)).padding(3).background(Paint.ground)
+                        }
+                        .offset(y:CGFloat(next-row)*rowStride).allowsHitTesting(false)
+                }
+            }
+            .accessibilityElement(children:.ignore)
+            .accessibilityLabel(clip.name+(clip.position != nil ? ", in Song":", Jam only")+", set "+String(row+1))
+            .accessibilityValue(active ? "Selected for launch":"Not selected for launch")
+            .accessibilityHint("Tap to toggle playback selection. Hold and drag vertically to move.")
+            .accessibilityAction{tap()}
+            .accessibilityAction(named:Text("Edit part")){open()}
+            .accessibilityAction(named:Text("Move up")){if !locked && row>0{move(row-1)}}
+            .accessibilityAction(named:Text("Move down")){if !locked && row<rows-1{move(row+1)}}
+            .onChange(of:locked){_,new in if new{destination=nil}}
     }
 }
 private struct ClipThumbnail:View {

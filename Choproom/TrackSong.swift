@@ -41,6 +41,17 @@ struct SongSampleRegion:Codable,Equatable {
     var stretchPercent:Int? // optional, preserves old session compatibility
     var stretchRatio:Double {Double(min(400,max(25,stretchPercent ?? 100)))/100}
     var timing:ChopFit {fit ?? .natural}
+    // Rearranging Jam changes only slot metadata. A populated destination
+    // swaps with the original cell; a blank destination leaves a real gap.
+    mutating func moveJamPart(_ id:UUID,to row:Int)throws {
+        guard (0..<Self.maxClips).contains(row),let part=clip(id) else{throw StudioError("Choose a valid Jam slot.")}
+        let slots=jamSlots(for:part.track)
+        guard let old=slots.first(where:{$0.value.id==id})?.key,old != row else{return}
+        pinJamSlots(for:part.track)
+        guard let i=clips.firstIndex(where:{$0.id==id}) else{return}
+        if let occupant=slots[row],let j=clips.firstIndex(where:{$0.id==occupant.id}){clips[j].jamSlot=old}
+        clips[i].jamSlot=row
+    }
     func valid(in project:Session)->Bool {
         guard let sample=project.samples.first(where:{$0.id==asset}) else{return false}
         return ChopRegion(start:start,end:end).valid(frames:sample.frames) && (-24...24).contains(pitch) && (25...400).contains(stretchPercent ?? 100)
@@ -199,6 +210,27 @@ struct TrackSong:Codable {
     func canPlace(_ c:SongClip,at:Int)->Bool {
         guard at>=0,at<=Self.maxTicks-c.length else{return false}
         return !clips.contains{$0.track==c.track && $0.id != c.id && ($0.position.map{$0<at+c.length} ?? false) && ($0.end ?? 0)>at}
+    }
+    // Gesture math is independent of zoom; commits occur only on release.
+    static func snappedArrangementDelta(points:Double,tickWidth:Double)->Int {
+        guard points.isFinite,tickWidth.isFinite,tickWidth>0 else{return 0}
+        let beats=min(Double(maxTicks/4),max(-Double(maxTicks/4),points/tickWidth/4))
+        return Int(beats.rounded())*4
+    }
+    func arrangementMove(_ c:SongClip,delta:Int)->(position:Int,valid:Bool) {
+        let at=min(Self.maxTicks-c.length,max(0,(c.position ?? 0)+delta))
+        return (at,canPlace(c,at:at))
+    }
+    func arrangementResize(_ c:SongClip,delta:Int)->Int {
+        guard let start=c.position else{return c.length}
+        let next=clips.filter{$0.id != c.id && $0.track==c.track}
+            .compactMap(\.position).filter{$0>=start+c.length}.min() ?? Self.maxTicks
+        let maximum=max(1,next-start)
+        // Do not silently discard programmed notes when dragging. Audio can
+        // be trimmed, and the explicit Length command remains available.
+        let minimum=track(c.track)?.kind == .audio ? 1:
+            max(1,c.notes.map{$0.tick+$0.length}.max() ?? 1)
+        return min(maximum,max(minimum,c.length+delta))
     }
     mutating func move(_ id:UUID,to position:Int?)throws {
         guard let i=clips.firstIndex(where:{$0.id==id}) else{throw StudioError("Select a part first.")}
