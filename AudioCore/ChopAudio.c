@@ -707,6 +707,59 @@ bool cr_spectrum_read(CREngine *e,int target,int stage,CRSpectrumBin *bins,int c
     }
     return atomic_load(&scope->epoch)==epoch && atomic_load(&scope->active)==target;
 }
+// Phase-aligned short-time spectra from the actual shape input/output taps.
+// All transforms run on the reader; no allocations, locks or FFTs in render.
+// A serial prevents repeating a previously analyzed snapshot. Missing snapshots
+// do not invent audio; the available overlapping windows are analyzed instead.
+int cr_shape_spectrum_read(CREngine *e,int target,double cycleFrames,uint64_t *lastSerial,
+                           CRSpectrumBin *bins,float *phases,int bands,int capacity) {
+    if(!e || !lastSerial || !bins || !phases || target<0 || bands<2 || bands>128 ||
+       capacity<1 || capacity>64 || !isfinite(cycleFrames) || cycleFrames<1) return 0;
+    EffectScope *scope=&e->scope;
+    unsigned epoch=atomic_load(&scope->epoch);
+    if(atomic_load(&scope->active)!=target) return 0;
+    SpectrumTap *pre=&scope->taps[22].spectrum,*post=&scope->taps[23].spectrum;
+    uint64_t serial=atomic_load(&post->published);
+    if(!serial || (serial>>32)!=epoch || serial==*lastSerial) return 0;
+    SpectrumWindow *before=spectrum_acquire(pre,serial);
+    if(!before) return 0;
+    SpectrumWindow *after=spectrum_acquire(post,serial);
+    if(!after) {atomic_store(&before->state,FFT_FREE);return 0;}
+    int length=128;
+    while(length<2048 && length*2<=cycleFrames/4)length*=2;
+    int hop=length/2;
+    uint64_t delta=(*lastSerial && (*lastSerial>>32)==epoch && serial>*lastSerial)
+        ? serial-*lastSerial : FFT_SIZE/FFT_HOP;
+    int advance=delta>=FFT_SIZE/FFT_HOP ? FFT_SIZE : (int)delta*FFT_HOP;
+    int n=(advance+hop-1)/hop,available=(FFT_SIZE-length)/hop+1;
+    if(n>available)n=available;
+    if(n>capacity)n=capacity;
+    float a[FFT_SIZE/2+1],b[FFT_SIZE/2+1];
+    double ratio=pow(1000.,1./(bands-1)),half=sqrt(ratio);
+    for(int k=0;k<n;k++) {
+        int offset=FFT_SIZE-length-(n-1-k)*hop;
+        double centreSample=offset+(length-1)*.5-(FFT_SIZE-1);
+        double phase=after->phase+centreSample*after->phaseStep;
+        // Bypassed/empty channels may use the dry scope path, which has no
+        // processor phase. Use audio sample time in that case, not wall time.
+        if(!isfinite(phase) || fabs(after->phaseStep*cycleFrames-1)>0.02)
+            phase=((double)(serial&UINT64_C(0xffffffff))*FFT_HOP+centreSample)/cycleFrames;
+        phases[k]=fminf(nextafterf(1,0),(float)(phase-floor(phase)));
+        spectrum_power_range(before,offset,length,a);
+        spectrum_power_range(after,offset,length,b);
+        double centre=20.*length/CR_RATE;
+        for(int j=0;j<bands;j++,centre*=ratio) {
+            // Frequencies below the first resolved FFT bin are not measurable.
+            if(centre<1) {bins[k*bands+j]=(CRSpectrumBin){-120,-120};continue;}
+            double lo=fmax(1,centre/half),hi=fmin(length/2,centre*half);
+            bins[k*bands+j]=(CRSpectrumBin){spectrum_level(a,centre,lo,hi),spectrum_level(b,centre,lo,hi)};
+        }
+    }
+    atomic_store(&before->state,FFT_FREE);atomic_store(&after->state,FFT_FREE);
+    if(atomic_load(&scope->epoch)!=epoch || atomic_load(&scope->active)!=target)return 0;
+    *lastSerial=serial;
+    return n;
+}
 bool cr_limiter(CREngine *e,bool on,float drive,float ceiling,float release) {
     return send(e,(Command){.kind=LIMITER,.bank=on,.a=drive,.b=ceiling,.points={release}});
 }
@@ -1757,13 +1810,18 @@ static void process_rack(RackDSP *e,double bpm,double beatStart,float *left,floa
     float levels=powf(2,15-11*e->mix.crush);
     float threshold=powf(10,(-6-24*e->mix.compression)/20.f);
     for (int f=0;f<frames;f++) {
-        if(e->mix.shape.mix>0) {
+        double shapePhase=NAN,shapeStep=0;
+        if(e->mix.shape.mix>0 || scope) {
             double beats=clampf(e->mix.shape.beats,.0625f,16);
             double phase=beatStart>=0?(beatStart+f*bpm/(60.*CR_RATE))/beats:e->shapePhase;
-            float target=shape_gain(e->mix.shape,phase+e->mix.shape.phase);
-            e->shapeGain+=.045f*(target-e->shapeGain);
-            e->shapePhase+=bpm/(60.*CR_RATE*beats);
-            if(e->shapePhase>=1)e->shapePhase-=1;
+            shapePhase=phase+e->mix.shape.phase;
+            shapeStep=bpm/(60.*CR_RATE*beats);
+            if(e->mix.shape.mix>0) {
+                float target=shape_gain(e->mix.shape,shapePhase);
+                e->shapeGain+=.045f*(target-e->shapeGain);
+                e->shapePhase+=shapeStep;
+                if(e->shapePhase>=1)e->shapePhase-=1;
+            }else if(beatStart<0){shapePhase=NAN;shapeStep=0;}
         }
         float pair[2]={left[f],right[f]};
         bool capture=e->phase<=0;
@@ -1773,7 +1831,10 @@ static void process_rack(RackDSP *e,double bpm,double beatStart,float *left,floa
         for(int slot=0;slot<11;slot++) {
             int stage=order[slot];
             // Scope taps follow the effect identity, not its position in the rack.
-            if(scope)scope_sample(scope+2*stage,pair[0],pair[1]);
+            if(scope) {
+                if(stage==11)scope_sample_phase(scope+22,pair[0],pair[1],shapePhase,shapeStep);
+                else scope_sample(scope+2*stage,pair[0],pair[1]);
+            }
             switch(stage) {
             case 0: {
                 float peak=fmaxf(fabsf(pair[0]),fabsf(pair[1]));
@@ -1898,7 +1959,10 @@ static void process_rack(RackDSP *e,double bpm,double beatStart,float *left,floa
                 if(e->mix.shape.mix>0){pair[0]*=e->shapeGain;pair[1]*=e->shapeGain;}
                 break;
             }
-            if(scope)scope_sample(scope+2*stage+1,pair[0],pair[1]);
+            if(scope) {
+                if(stage==11)scope_sample_phase(scope+23,pair[0],pair[1],shapePhase,shapeStep);
+                else scope_sample(scope+2*stage+1,pair[0],pair[1]);
+            }
         }
         left[f]=master?clampf(pair[0],-1,1):pair[0];
         right[f]=master?clampf(pair[1],-1,1):pair[1];

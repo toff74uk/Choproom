@@ -6,6 +6,25 @@ import CoreMIDI
 @testable import LightStudio
 
 @MainActor final class StudioTests: XCTestCase {
+    func testFixedEffectGridFitsTypicalLandscapeWidths() {
+        XCTAssertEqual(FXParameterGrid.columns(550),7)
+        XCTAssertEqual(FXParameterGrid.height(550,14),83)
+        XCTAssertEqual(FXParameterGrid.height(400,10),83)
+        XCTAssertEqual(FXParameterGrid.height(300,10),169)
+    }
+
+    func testLiveRecordingLocationsUseTransportAndPartLength() {
+        let track=SongTrack(name:"Keys",kind:.instrument,strip:0)
+        let a=SongClip(track:track.id,name:"Intro",position:0,length:16)
+        let b=SongClip(track:track.id,name:"Verse",position:16,length:32)
+        let song=TrackSong(tracks:[track],clips:[a,b])
+        XCTAssertEqual(song.recordingLocation(track:track.id,tick:18.2,launch:nil)?.clip.id,b.id)
+        XCTAssertEqual(song.recordingLocation(track:track.id,tick:18.2,launch:nil)?.tick,2)
+        XCTAssertEqual(song.recordingLocation(track:track.id,tick:18.2,launch:[a.id])?.tick,2)
+        XCTAssertNil(song.recordingLocation(track:track.id,tick:48,launch:nil))
+        XCTAssertEqual(song.recordingLocation(track:track.id,tick:15.9,launch:[a.id])?.tick,15)
+    }
+
     func testChopModesAndBankAssignments() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

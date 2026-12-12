@@ -35,8 +35,8 @@ static void scope_begin(EffectScope *s) {
     }
     atomic_store(&s->active,next);
 }
-static inline void scope_sample(ScopeTap *tap,float l,float r) {
-    spectrum_sample(&tap->spectrum,l,r);
+static inline void scope_sample_phase(ScopeTap *tap,float l,float r,double phase,double phaseStep) {
+    spectrum_sample_phase(&tap->spectrum,l,r,phase,phaseStep);
     float lo=fminf(l,r),hi=fmaxf(l,r);
     tap->low=tap->samples ? fminf(tap->low,lo) : lo;
     tap->high=tap->samples ? fmaxf(tap->high,hi) : hi;
@@ -48,6 +48,9 @@ static inline void scope_sample(ScopeTap *tap,float l,float r) {
         atomic_store_explicit(&tap->completed,seq+1,memory_order_release);
         tap->samples=0;
     }
+}
+static inline void scope_sample(ScopeTap *tap,float l,float r) {
+    scope_sample_phase(tap,l,r,NAN,0);
 }
 static void scope_dry(ScopeTap *t,float *l,float *r,int n) {
     for(int f=0;f<n;f++) {

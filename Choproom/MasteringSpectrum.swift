@@ -50,8 +50,7 @@ struct EQInspector: View {
     }
     var body: some View {
         let eq = rack.equalizer
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 10) {
+        FXParameterGrid {
                 fxChoice("Band", selection: $node, values: Array(EQNode.allCases)) { $0.title }
                 if node.band {
                     fxChoice("Shape", selection: Binding(get: { eq.bands[node.rawValue].shape },
@@ -70,9 +69,7 @@ struct EQInspector: View {
                 Button(node.enabled(rack) ? "Band on" : "Band off") {
                     edit { node.setEnabled(!node.enabled(rack), in: &$0) }
                 }.buttonStyle(FXButtonStyle(active: node.enabled(rack)))
-                Spacer(minLength: 0)
-            }.font(.caption).lineLimit(1).minimumScaleFactor(0.8)
-            HStack(spacing: 5) {
+
                 knob("Frequency", node.hz(rack), 20...20000, "%.0f Hz", log: true) { hz in
                     edit { node.move(hz: hz, gain: nil, in: &$0) }
                 }
@@ -87,9 +84,7 @@ struct EQInspector: View {
                     }
                 }
                 knob("EQ output", eq.trim, -12...12, "%+.1f dB") { trim in detail { $0.trim = trim } }
-                Spacer(minLength: 0)
-            }
-        }
+        }.environment(\.compactFX,true)
     }
 }
 

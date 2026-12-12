@@ -96,6 +96,20 @@ struct TrackSong:Codable {
     var tracks:[SongTrack]=[]
     var clips:[SongClip]=[]
     var endTick:Int {clips.compactMap(\.end).max() ?? 0}
+    // A recording target uses the actual transport position, not the editor cursor.
+    // Jam parts repeat on their own lengths; arranged parts use their absolute offsets.
+    func recordingLocation(track:UUID,tick:Double,launch:[UUID]?) -> (clip:SongClip,tick:Int)? {
+        guard tick.isFinite,tick>=0 else{return nil}
+        if let launch {
+            guard let part=launch.compactMap({clip($0)}).first(where:{$0.track==track}) else{return nil}
+            let local=tick.truncatingRemainder(dividingBy:Double(part.length))
+            return (part,min(part.length-1,Int(local.rounded())))
+        }
+        guard let part=clips.first(where:{c in
+            c.track==track && c.position.map{tick>=Double($0) && tick<Double($0+c.length)}==true
+        }),let start=part.position else{return nil}
+        return (part,min(part.length-1,max(0,Int((tick-Double(start)).rounded()))))
+    }
     func track(_ id:UUID)->SongTrack?{tracks.first{$0.id==id}}
     func clip(_ id:UUID)->SongClip?{clips.first{$0.id==id}}
     func clips(for track:UUID)->[SongClip]{clips.filter{$0.track==track}}

@@ -503,12 +503,45 @@ struct FXTimingKnob:View {
     }
 }
 
+// A single non-scrolling layout for all rack targets. Compact dials preserve
+// vertical drag and exact-value entry without competing with a scroll gesture.
+private struct CompactFXKey:EnvironmentKey {static let defaultValue=false}
+extension EnvironmentValues {
+    var compactFX:Bool {
+        get{self[CompactFXKey.self]}
+        set{self[CompactFXKey.self]=newValue}
+    }
+}
+struct FXParameterGrid:Layout {
+    static let gap:CGFloat=3
+    static let rowHeight:CGFloat=40
+    static func columns(_ width:CGFloat)->Int {max(1,Int((max(1,width.isFinite ? width:320)+gap)/79))}
+    static func height(_ width:CGFloat,_ count:Int)->CGFloat {
+        let cols=columns(width),rows=max(1,(count+cols-1)/cols)
+        return CGFloat(rows)*rowHeight+CGFloat(rows-1)*gap
+    }
+    func sizeThatFits(proposal:ProposedViewSize,subviews:Subviews,cache:inout ())->CGSize {
+        let proposed=proposal.width ?? 320
+        let width=proposed.isFinite ? proposed:320
+        return CGSize(width:width,height:Self.height(width,subviews.count))
+    }
+    func placeSubviews(in bounds:CGRect,proposal:ProposedViewSize,subviews:Subviews,cache:inout ()) {
+        let cols=Self.columns(bounds.width),gap=Self.gap
+        let cell=max(1,(bounds.width-CGFloat(cols-1)*gap)/CGFloat(cols))
+        for (i,view) in subviews.enumerated() {
+            view.place(at:CGPoint(x:bounds.minX+CGFloat(i%cols)*(cell+gap)+cell/2,
+                                  y:bounds.minY+CGFloat(i/cols)*(Self.rowHeight+gap)+Self.rowHeight/2),
+                       anchor:.center,proposal:ProposedViewSize(width:cell,height:Self.rowHeight))
+        }
+    }
+}
 struct ParameterKnob: View {
     let label: String, readout: String
     @Binding var value: Double
     let range: ClosedRange<Double>
     var logarithmic = false
     var entryScale:KnobEntryScale?=nil
+    @Environment(\.compactFX) private var compactFX
     private var lower: Double { logarithmic ? log(range.lowerBound) : range.lowerBound }
     private var upper: Double { logarithmic ? log(range.upperBound) : range.upperBound }
     var body: some View {
@@ -518,8 +551,8 @@ struct ParameterKnob: View {
         }, set: { fraction in
             let mapped = lower + fraction * (upper - lower)
             value = logarithmic ? exp(mapped) : mapped
-        }),entryScale:entryScale ?? .actual(range,logarithmic:logarithmic,unit:KnobEntryScale.unit(from:readout)))
-            .frame(minWidth: 58, minHeight: 56)
+        }),compact:compactFX,entryScale:entryScale ?? .actual(range,logarithmic:logarithmic,unit:KnobEntryScale.unit(from:readout)))
+            .frame(minWidth:compactFX ? 0:58,minHeight:compactFX ? 36:56)
     }
 }
 struct PadSettings: View {
@@ -657,6 +690,7 @@ struct FXMenu: View {
     var icon: String = "chevron.down"
     var showTitle = true
     let options: [FXMenuOption]
+    @Environment(\.compactFX) private var compactFX
     var body: some View {
         Menu {
             ForEach(options.indices,id:\.self) {i in
@@ -676,7 +710,9 @@ struct FXMenu: View {
                     Image(systemName:icon).font(.system(size:10,weight:.semibold))
                 }
                 if showTitle {Text(title).font(.system(size:9)).foregroundStyle(.secondary).lineLimit(1)}
-            }.padding(.horizontal,5).frame(width:width,height:showTitle ? 40:32)
+            }.padding(.horizontal,compactFX ? 2:5)
+                .frame(width:compactFX && showTitle ? nil:width,height:showTitle ? (compactFX ? 36:40):32)
+                .frame(maxWidth:compactFX && showTitle ? .infinity:nil)
                 .background(Paint.raised,in:RoundedRectangle(cornerRadius:3))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -1026,30 +1062,11 @@ struct EffectsView: View {
     private var shapeEditor:some View {
         let settings=rack.shapeSettings ?? ShapeSettings()
         return VStack(alignment:.leading,spacing:3){
-            Text("VOLUME CURVE · TAP OR DRAW").font(.caption2).foregroundStyle(.secondary)
-            GeometryReader {geo in
-                Canvas {ctx,size in
-                    var grid=Path(),p=Path()
-                    for i in 0...4 {
-                        let x=CGFloat(i)*size.width/4,y=CGFloat(i)*size.height/4
-                        grid.move(to:CGPoint(x:x,y:0));grid.addLine(to:CGPoint(x:x,y:size.height))
-                        grid.move(to:CGPoint(x:0,y:y));grid.addLine(to:CGPoint(x:size.width,y:y))
-                    }
-                    ctx.stroke(grid,with:.color(Paint.line),lineWidth:0.6)
-                    for i in 0..<16 {
-                        let pt=CGPoint(x:CGFloat(i)*size.width/15,y:(1-settings.curve[i])*size.height)
-                        if i==0{p.move(to:pt)}else{p.addLine(to:pt)}
-                        ctx.fill(Path(ellipseIn:CGRect(x:pt.x-2,y:pt.y-2,width:4,height:4)),with:.color(.white))
-                    }
-                    ctx.stroke(p,with:.color(.white),lineWidth:1.5)
-                }.contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance:0).onChanged{g in
-                        let i=min(15,max(0,Int((g.location.x/max(1,geo.size.width)*15).rounded())))
-                        var next=rack,s=next.shapeSettings ?? ShapeSettings()
-                        s.curve[i]=min(1,max(0,1-g.location.y/max(1,geo.size.height)))
-                        next.shapeSettings=s;setRack(next)
-                    })
-            }.background(Paint.ground)
+            ShapeTimeSpectrum(studio:studio,target:scopeTarget,settings:settings,bpm:studio.session.tempo,
+                              inBeats:timeInBeats){index,value in
+                var next=rack,s=next.shapeSettings ?? ShapeSettings()
+                s.curve[index]=value;next.shapeSettings=s;setRack(next)
+            }
             HStack{
                 Button("Pump"){var n=rack,s=n.shapeSettings ?? ShapeSettings();s.curve=ShapeSettings().curve;n.shapeSettings=s;setRack(n)}
                 Button("Gate"){var n=rack,s=n.shapeSettings ?? ShapeSettings();s.curve=(0..<16).map{$0<8 ? 1:0};n.shapeSettings=s;setRack(n)}
@@ -1292,12 +1309,24 @@ struct EffectsView: View {
             }
         }.frame(height:height)
     }
-    private func selectedEditor(height:CGFloat)->some View {
+    private func parameterCount(_ effect:RackEffect)->Int {
+        switch effect {
+        case .graphic:return 7
+        case .compression,.reverb:return 7
+        case .drive:return satSettings.multiband == true ? 10:6
+        case .chorus,.flanger,.phaser:return 6
+        case .shape:return 4
+        case .crush:return 5
+        case .delay:return 10
+        case .cutoff:return 10
+        }
+    }
+    private func selectedEditor(height:CGFloat,width:CGFloat)->some View {
         VStack(alignment:.leading,spacing:4) {
             if isMaster && showLimiter {
                 if let settings=studio.session.limiter {
                     LimiterPanel(studio:studio,settings:settings,compact:true,
-                                 displayHeight:min(180,max(70,height*0.38)),inBeats:timeInBeats)
+                                 displayHeight:min(180,max(32,height-12-40-8-FXParameterGrid.height(width,14))),inBeats:timeInBeats)
                 }else{
                     VStack(spacing:8){
                         Text("Master limiter").font(.headline)
@@ -1308,30 +1337,32 @@ struct EffectsView: View {
                 }
             }else{
                 effectTitle(selectedEffect)
-                // Keep the graph and effect selection fixed; only the selected
-                // processor's extended controls can scroll if space is tight.
-                effectDisplay(selectedEffect,height:min(290,max(66,height*0.42)))
-                ScrollView(.vertical) {
-                    if selectedEffect == .graphic{eqInspector}
-                    else{
-                        LazyVGrid(columns:[GridItem(.adaptive(minimum:88),spacing:4)],spacing:3){
-                            controls(selectedEffect)
-                        }.disabled(!selectedEffect.active(rack))
+                let controlHeight=FXParameterGrid.height(width,parameterCount(selectedEffect))
+                effectDisplay(selectedEffect,height:min(290,max(36,height-12-32-8-controlHeight)))
+                Group {
+                    if selectedEffect == .graphic {eqInspector}
+                    else {
+                        FXParameterGrid {controls(selectedEffect)}
+                            .disabled(!selectedEffect.active(rack))
                     }
-                }.frame(maxHeight:.infinity)
+                }.environment(\.compactFX,true)
+                Spacer(minLength:0)
             }
         }.padding(6).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
             .background(Paint.panel)
     }
     private var rackWorkspace:some View {
         GeometryReader{geo in
+            let chainWidth:CGFloat=geo.size.width<700 ? 104:geo.size.width<950 ? 120:144
+            let meterWidth:CGFloat=isMaster ? (geo.size.width<700 ? 112:geo.size.width<1000 ? 140:205):0
+            let editorWidth=max(1,geo.size.width-chainWidth-meterWidth-(isMaster ? 10:5)-12)
             HStack(alignment:.top,spacing:5){
-                chain.frame(width:geo.size.width<700 ? 122:144)
-                selectedEditor(height:geo.size.height)
+                chain.frame(width:chainWidth)
+                selectedEditor(height:geo.size.height,width:editorWidth)
                 if isMaster {
                     // Preserve the larger mastering meters; channel faders
                     // remain on Mix, not duplicated inside the effect editor.
-                    outputPanel.frame(width:geo.size.width<700 ? 140:(geo.size.width<1000 ? 170:205))
+                    outputPanel.frame(width:meterWidth)
                 }
             }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
         }
@@ -2210,7 +2241,16 @@ private struct LimiterPanel: View {
                 FXMenu(title: "Master limiter options", value: "", width: 32, icon: "ellipsis", showTitle: false,
                        options: [FXMenuOption(title: "Remove master limiter", destructive: true) {studio.setLimiter(nil)}])
             }
-            EffectWaveforms(studio:studio,target:64,stage:7,height:displayHeight)
+            EffectWaveforms(studio:studio,target:64,stage:7,height:displayHeight,compact:true)
+                .overlay(alignment:.topTrailing) {
+                    TimelineView(.periodic(from:.now,by:0.15)){_ in
+                        let m=cr_levels(studio.sound.core)
+                        let value=loudnessMode==0 ? m.momentary:loudnessMode==1 ? m.shortTerm:m.integrated
+                        Text(reading(value,"LUFS")+" / "+String(Int(settings.reference.target))+" · "+FXTiming.milliseconds.text(Double(settings.latencyFrames)*1000/44100,bpm:studio.session.tempo,inBeats:inBeats))
+                            .font(.system(size:9,design:.monospaced)).lineLimit(1).minimumScaleFactor(0.65)
+                            .padding(2).background(Paint.ground.opacity(0.9))
+                    }.allowsHitTesting(false)
+                }
                 .overlay(alignment:.bottom){
                     TimelineView(.animation(minimumInterval:1.0/20)){_ in
                         Canvas {ctx,size in
@@ -2225,31 +2265,23 @@ private struct LimiterPanel: View {
                             }
                             ctx.stroke(p,with:.color(Color.white.opacity(0.9)),lineWidth:1.2)
                         }
-                    }.frame(height:max(35,displayHeight*0.34)).background(Paint.ground.opacity(0.8))
+                    }.frame(height:min(displayHeight*0.40,35)).background(Paint.ground.opacity(0.8))
                         .accessibilityLabel("Gain reduction history").allowsHitTesting(false)
                 }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 4) {
+            FXParameterGrid {
                         ParameterKnob(label: "Input", readout: String(format: "%+.1f dB", settings.drive), value: bind(\.drive), range: -12...24)
                         ParameterKnob(label: "Ceiling", readout: String(format:settings.truePeak == true ? "%.1f dBTP":"%.1f dBFS",settings.ceiling), value: bind(\.ceiling), range: -12...0)
                         FXTimingKnob(label:"Release",value:bind(\.release),range:10...2000,timing:.milliseconds,bpm:studio.session.tempo,inBeats:inBeats,logarithmic:true)
-                    }
-                    HStack(spacing:4) {
                         Button("Advanced"){advanced.toggle()}.buttonStyle(FXButtonStyle(active:advanced))
                         fxChoice("Monitor",selection:Binding(get:{monitor},set:{v in monitor=v;_ = cr_limiter_monitor(studio.sound.core,Int32(v))}),values:[0,1,2],width:96){["Normal","Gain match","Delta"][min(2,max(0,$0))]}
                         fxChoice("Meter",selection:$loudnessMode,values:[0,1,2],width:86){["Momentary","Short term","Integrated"][$0]}
-                    }
                     if advanced {
-                        HStack(spacing:4) {
                             FXTimingKnob(label:"Hold",value:bind(\.hold),range:0...200,timing:.milliseconds,bpm:studio.session.tempo,inBeats:inBeats)
                             ParameterKnob(label:"Stereo link",readout:settings.truePeak == true ? "100% TP":String(format:"%.0f%%",settings.link*100),value:bind(\.link),range:0...1,entryScale:.linear(0...100,unit:"%"))
                                 .disabled(settings.truePeak == true)
                             Button(settings.dcFilter == true ? "DC ON":"DC OFF"){var n=settings;n.dcFilter=settings.dcFilter != true;studio.setLimiter(n)}
                                 .buttonStyle(FXButtonStyle(active:settings.dcFilter == true))
-                        }
                     }
-                    HStack(spacing:5) {
                         Button(settings.truePeak == true ? "TRUE PEAK ON" : "TRUE PEAK OFF") {
                             var n=settings;n.truePeak=settings.truePeak != true;studio.setLimiter(n)
                         }.buttonStyle(FXButtonStyle(active: settings.truePeak == true)).disabled(studio.playing)
@@ -2258,38 +2290,12 @@ private struct LimiterPanel: View {
                                 .disabled(studio.playing)
                             fxChoice("Lookahead", selection: Binding(get:{settings.lookaheadHop},set:{v in var n=settings;n.guardHop=v;studio.setLimiter(n)}), values: [128,192,256], width: 76) { FXTiming.milliseconds.text(Double($0)*1000/44100,bpm:studio.session.tempo,inBeats:inBeats) }
                                 .disabled(studio.playing)
-                            Text("Delay "+FXTiming.milliseconds.text(Double(settings.latencyFrames)*1000/44100,bpm:studio.session.tempo,inBeats:inBeats)).font(.caption2).foregroundStyle(.secondary)
                         }
-                    }.font(.caption2)
-                    HStack {
                         fxChoice("Reference", selection: Binding(get: { settings.reference }, set: { ref in
                             var next = settings; next.reference = ref; next.ceiling = ref.ceiling; studio.setLimiter(next)
                         }), values: Array(DeliveryReference.allCases), width: 126) { $0.rawValue }
-                        Text("\(Int(settings.reference.target)) LUFS").font(.caption2).foregroundStyle(.secondary)
-                    }
-                    TimelineView(.periodic(from: .now, by: 0.1)) { _ in
-                        let m = cr_levels(studio.sound.core)
-                        HStack(spacing: 8) {
-                            Text("GR " + reading(m.reduction, "dB"))
-                            Text("Peak " + reading(m.truePeak, "dBTP"))
-                            Text("M "+reading(m.momentary,"LUFS"))
-                            Text("S "+reading(m.shortTerm,"LUFS"))
-                            Text("I "+reading(m.integrated,"LUFS"))
-                        }.font(.system(size: 10, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.7)
-                    }
-                    TimelineView(.periodic(from:.now,by:0.15)){_ in
-                        let m=cr_levels(studio.sound.core)
-                        let value=loudnessMode==0 ? m.momentary:loudnessMode==1 ? m.shortTerm:m.integrated
-                        HStack{
-                            Text(reading(value,"LUFS")).font(.system(size:19,weight:.semibold,design:.monospaced))
-                            Spacer()
-                            Text(value > -199 ? String(format:"%+.1f vs target",Double(value)-settings.reference.target):"—")
-                                .font(.system(size:10)).foregroundStyle(.secondary)
-                        }
-                    }
-                    Button("Reset measurements") { _ = cr_reset_meter(studio.sound.core) }.buttonStyle(FXButtonStyle())
-                }
-            }.frame(maxHeight: compact ? .infinity : 175)
+                    Button("Reset meters") { _ = cr_reset_meter(studio.sound.core) }.buttonStyle(FXButtonStyle())
+            }.environment(\.compactFX,true)
         }.frame(maxWidth: .infinity, alignment: .topLeading)
             .onDisappear{_ = cr_limiter_monitor(studio.sound.core,0)}
     }
@@ -2349,5 +2355,112 @@ private struct EffectWaveforms: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Live before and after waveforms overlaid on the same scale")
         }
+    }
+}
+
+
+// Actual phase-folded short-time stereo spectra, measured at the Shape taps.
+// Both displays share a fixed dBFS scale and identical musical-time columns.
+// The white envelope remains editable over the processed (lower) display.
+private struct ShapeTimeSpectrum:View {
+    let studio:Studio,target:Int,settings:ShapeSettings,bpm:Double,inBeats:Bool
+    let edit:(Int,Double)->Void
+    private let bands=48,columns=64
+    @State private var history:[[CRSpectrumBin]?]=[]
+    private var cycleFrames:Double {Double(sampleRate)*60/min(240,max(40,bpm))*max(0.0625,settings.beats)}
+    private var captureID:String {"\(target)-\(cycleFrames)-\(settings.phase)"}
+    private var cycleText:String {FXTiming.beats.text(settings.beats,bpm:bpm,inBeats:inBeats)}
+    private func tint(_ db:Float,after:Bool)->Color {
+        let v=Double(max(0,min(1,(db+90)/90)))
+        return after ? Color(red:0.14,green:0.88,blue:0.95).opacity(pow(v,1.3)) : Color.white.opacity(pow(v,1.3)*0.8)
+    }
+    var body:some View {
+        VStack(spacing:2){
+            HStack(spacing:5){
+                Text("FREQUENCY × TIME").foregroundStyle(.secondary)
+                Text("BEFORE").foregroundStyle(.gray)
+                Text("AFTER · DRAW").foregroundStyle(Paint.wave)
+                Spacer(minLength:0)
+                Text(cycleText).monospacedDigit().foregroundStyle(.secondary)
+            }.font(.system(size:9,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.65)
+            GeometryReader{geo in
+                let left:CGFloat=24
+                let w=max(1,geo.size.width-left),h=max(1,(geo.size.height-3)/2)
+                VStack(spacing:3) {
+                    lane(after:false,width:w,height:h).frame(height:h)
+                    lane(after:true,width:w,height:h).frame(height:h)
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance:0).onChanged{g in
+                            let x=max(0,min(1,(g.location.x-left)/w))
+                            edit(min(15,Int((x*16).rounded())),Double(max(0,min(1,1-g.location.y/h))))
+                        })
+                }
+            }
+            HStack{
+                Text("0");Spacer();Text(cycleText);Text("· −90 to 0 dBFS")
+            }.font(.system(size:8,design:.monospaced)).foregroundStyle(.secondary).lineLimit(1)
+        }.padding(3).background(Paint.ground)
+            .task(id:captureID){
+                history=Array(repeating:nil,count:columns)
+                var serial:UInt64=0
+                var bins=Array(repeating:CRSpectrumBin(),count:bands*64)
+                var phases=Array(repeating:Float(0),count:64)
+                while !Task.isCancelled {
+                    let count=Int(cr_shape_spectrum_read(studio.sound.core,Int32(target),cycleFrames,&serial,&bins,&phases,Int32(bands),64))
+                    if count>0 {
+                        var next=history
+                        if next.count != columns{next=Array(repeating:nil,count:columns)}
+                        for k in 0..<count {
+                            // A short cycle may contain fewer FFT hops than
+                            // display columns; show each measured hop's footprint.
+                            let index=min(columns-1,max(0,Int(phases[k]*Float(columns))))
+                            var fftLength=128
+                            while fftLength<2048 && Double(fftLength*2)<=cycleFrames/4{fftLength*=2}
+                            let radius=min(columns/2,Int(Double(fftLength)*Double(columns)/(4*cycleFrames)))
+                            let values=Array(bins[(k*bands)..<((k+1)*bands)])
+                            for delta in -radius...radius{next[(index+delta+columns)%columns]=values}
+                        }
+                        history=next
+                    }
+                    do {try await Task.sleep(for:.milliseconds(60))}catch{return}
+                }
+            }
+            .accessibilityLabel("Light Shape, before and after frequency over one selected cycle")
+    }
+    private func lane(after:Bool,width:CGFloat,height:CGFloat)->some View {
+        Canvas{ctx,_ in
+            let x0:CGFloat=24,cellW=width/CGFloat(columns),cellH=height/CGFloat(bands)
+            for (i,column) in history.enumerated() {
+                guard let column else{continue}
+                for (j,bin) in column.enumerated() {
+                    let rect=CGRect(x:x0+CGFloat(i)*cellW,y:height-CGFloat(j+1)*cellH,width:cellW+0.5,height:cellH+0.5)
+                    ctx.fill(Path(rect),with:.color(tint(after ? bin.after:bin.before,after:after)))
+                }
+            }
+            var grid=Path()
+            for i in 0...4{
+                let x=x0+width*CGFloat(i)/4
+                grid.move(to:CGPoint(x:x,y:0));grid.addLine(to:CGPoint(x:x,y:height))
+            }
+            for (hz,label) in [(20000.0,"20k"),(1000,"1k"),(20,"20")] {
+                let y=min(height-4,max(4,height*(1-log10(hz/20)/3)))
+                ctx.draw(Text(label).font(.system(size:7,design:.monospaced)).foregroundColor(.gray),
+                         at:CGPoint(x:x0-3,y:y),anchor:.trailing)
+            }
+            ctx.stroke(grid,with:.color(.white.opacity(0.17)),lineWidth:0.6)
+            if after {
+                var curve=Path()
+                for i in 0...16 {
+                    let point=CGPoint(x:x0+width*CGFloat(i)/16,y:height*(1-settings.curve[i%16]))
+                    if i==0{curve.move(to:point)}else{curve.addLine(to:point)}
+                    if i<16{ctx.fill(Path(ellipseIn:CGRect(x:point.x-2,y:point.y-2,width:4,height:4)),with:.color(.white))}
+                }
+                ctx.stroke(curve,with:.color(.white),lineWidth:1.3)
+            }
+            if history.allSatisfy({$0==nil}){
+                ctx.draw(Text("Play or preview audio").font(.system(size:9)).foregroundColor(.gray),
+                         at:CGPoint(x:x0+width/2,y:height/2))
+            }
+        }.background(Paint.ground)
     }
 }

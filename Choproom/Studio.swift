@@ -1154,8 +1154,9 @@ import SwiftUI
     @Published private(set) var jamPlayback=false
     @Published private(set) var trackRecording:UUID?
     private var trackSeen=false
-    private var recordOrigin=0
-    private var recordedNotes:[SongNote]=[]
+    private struct HeldSongNote {let clip:UUID,note:SongNote,started:TimeInterval}
+    private var heldSongNotes:[Int:HeldSongNote]=[:]
+    private var recordedNotes:[UUID:[SongNote]]=[:]
     private var previewSerial = -1
     private var playingClipIDs:[UUID]=[]
     private var liveChopWork:Task<Void,Never>?
@@ -1443,10 +1444,63 @@ import SwiftUI
         }
         playTrackSong(launch:[clipID])
     }
+    // Arm while the immutable render timeline keeps playing. The editor saves
+    // the take on disarm; Jam queues the revised loop at its normal boundary.
+    func recordablePart(track id:UUID,preferred:UUID?=nil,jam:[UUID]?=nil)->UUID? {
+        guard let tr=song.track(id),tr.kind != .audio else{return nil}
+        let launched=trackPlayback ? (playingClipIDs.isEmpty ? nil:playingClipIDs):jam
+        if let launched {
+            return launched.compactMap{song.clip($0)}.first{$0.track==id}?.id
+        }
+        if let preferred,let part=song.clip(preferred),part.track==id,part.position != nil{return preferred}
+        return song.clips(for:id).filter{$0.position != nil}.min{($0.position ?? 0)<($1.position ?? 0)}?.id
+    }
+    func armLiveRecording(_ id:UUID) {
+        guard trackPlayback,playing,trackRecording==nil,!preparingStretch,
+              !cr_timeline_pending(sound.core),let part=song.clip(id),
+              recordablePart(track:part.track,preferred:id)==id else{
+            message="Select a playable part and wait for any queued Jam change first.";return
+        }
+        selectSongTrack(part.track)
+        heldSongNotes.removeAll();recordedNotes.removeAll();trackRecording=id
+    }
+    private func captureLocation(track id:UUID)->(clip:SongClip,tick:Int)? {
+        guard let arm=trackRecording,let selected=song.clip(arm),selected.track==id,
+              trackPlayback,playing,cr_timeline_frame(sound.core)>=0 else{return nil}
+        return song.recordingLocation(track:id,tick:trackPlayhead,launch:playingClipIDs.isEmpty ? nil:playingClipIDs)
+    }
+    private func finishHeldSongNote(_ token:Int) {
+        guard let held=heldSongNotes.removeValue(forKey:token),let clip=song.clip(held.clip) else{return}
+        var n=held.note
+        let elapsed=max(0,ProcessInfo.processInfo.systemUptime-held.started)
+        n.length=min(clip.length-n.tick,max(1,Int((elapsed*session.tempo*4/60).rounded())))
+        TrackSong.applyTiming(&n,clipLength:clip.length)
+        if recordedNotes[clip.id,default:[]].count<8192{recordedNotes[clip.id,default:[]].append(n)}
+    }
+    func finishLiveRecording(relaunch:Bool=true) {
+        guard trackRecording != nil else{return}
+        for token in Array(heldSongNotes.keys){finishHeldSongNote(token)}
+        let captured=recordedNotes
+        heldSongNotes.removeAll();recordedNotes.removeAll();trackRecording=nil
+        guard !captured.isEmpty else{return}
+        var draft=song
+        for i in draft.clips.indices {
+            guard let notes=captured[draft.clips[i].id] else{continue}
+            // Overdub without deleting existing notes or duplicating the same
+            // pitch/grid position on repeated passes.
+            for n in notes where !draft.clips[i].notes.contains(where:{$0.tick==n.tick && $0.key==n.key}) {
+                if draft.clips[i].notes.count<8192{draft.clips[i].notes.append(n)}
+            }
+        }
+        guard draft.valid(in:session) else{message="The take exceeds the project note limits.";return}
+        session.trackSong=draft;changed()
+        if relaunch && jamPlayback && playing {launchJam(playingClipIDs)}
+    }
     @discardableResult func auditionSongNote(track id:UUID,key:Int,velocity:Double=0.8,clipID:UUID?=nil)->Int?{
+        let location=captureLocation(track:id)
         guard let tr=song.track(id),let slot=tr.renderStrip(key),
               tr.kind != .drumRack || session.pads[slot].sample != nil,
-              let note=makeSongNote(track:tr,key:key,tick:0,length:1,velocity:velocity,clip:(clipID ?? trackRecording).flatMap{song.clip($0)}),startAudio() else{return nil}
+              let note=makeSongNote(track:tr,key:key,tick:0,length:1,velocity:velocity,clip:location?.clip ?? (clipID ?? trackRecording).flatMap{song.clip($0)}),startAudio() else{return nil}
         previewSerial=previewSerial <= -1000000 ? -1:previewSerial-1
         let token=previewSerial
         do {
@@ -1467,17 +1521,23 @@ import SwiftUI
             }else {
                 guard cr_track_hit(sound.core,event) else{message="Audio command queue full. Try the pad again.";return nil}
             }
-            if let recording=trackRecording,let clip=song.clip(recording),clip.track==id {
-                let frame=max(0,cr_timeline_frame(sound.core))
-                let tick=Int((Double(frame)*session.tempo*4/(60*Double(sampleRate))).rounded())%clip.length
-                var captured=note;captured.tick=tick;captured.length=min(tr.kind == .instrument ? 2:1,clip.length-tick)
-                TrackSong.applyTiming(&captured,clipLength:clip.length)
-                if recordedNotes.count<8192 {recordedNotes.append(captured)}
+            if let location {
+                let clip=location.clip
+                var captured=note;captured.tick=location.tick;captured.length=1
+                if tr.kind == .instrument {
+                    if heldSongNotes.count<8192 {
+                        heldSongNotes[token]=HeldSongNote(clip:clip.id,note:captured,started:ProcessInfo.processInfo.systemUptime)
+                    }
+                }else{
+                    TrackSong.applyTiming(&captured,clipLength:clip.length)
+                    if recordedNotes[clip.id,default:[]].count<8192{recordedNotes[clip.id,default:[]].append(captured)}
+                }
             }
             return token
         }catch{message=error.localizedDescription;return nil}
     }
     func releaseSongNote(track id:UUID,key:Int,token:Int) {
+        finishHeldSongNote(token)
         guard let tr=song.track(id),tr.kind == .instrument else{return}
         cr_track_release(sound.core,Int32(tr.strip),Int32(token),Int32(key))
     }
@@ -1489,8 +1549,9 @@ import SwiftUI
         do{
             cr_clock(sound.core,session.tempo,0,0)
             guard cr_timeline_play_seeded(sound.core,UInt32.random(in:1...UInt32.max)) else{throw StudioError("The timeline could not start.")}
-            trackSeen=false;recordedNotes=[];trackRecording=clip
-            jamPlayback=launch != nil && clip == nil
+            trackSeen=false;recordedNotes.removeAll();heldSongNotes.removeAll();trackRecording=clip
+            if let clip,let part=song.clip(clip){selectSongTrack(part.track)}
+            jamPlayback=launch != nil
             playingClipIDs=launch ?? []
             try sound.start();trackPlayback=true;playing=true
         }catch{
@@ -1568,18 +1629,9 @@ import SwiftUI
     func stopTrackSong(){
         cancelTimelinePreparation();stopChopPreview()
         guard trackPlayback else{return}
+        finishLiveRecording(relaunch:false)
         liveChopWork?.cancel();liveChopWork=nil;playingClipIDs=[]
         cr_timeline_stop(sound.core);trackPlayback=false;playing=false;jamPlayback=false;trackSeen=false
-        if let id=trackRecording {
-            let captured=recordedNotes
-            changeSong{draft in
-                guard let i=draft.clips.firstIndex(where:{$0.id==id}) else{return}
-                for n in captured where !draft.clips[i].notes.contains(where:{$0.tick==n.tick && $0.key==n.key}){
-                    if draft.clips[i].notes.count<8192{draft.clips[i].notes.append(n)}
-                }
-            }
-        }
-        recordedNotes=[];trackRecording=nil
     }
     func exportTrackSong() async {
         guard !busy,ready,!recording else{return}

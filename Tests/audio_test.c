@@ -289,6 +289,30 @@ static void mastering_eq_tests(void) {
     assert(cr_spectrum_read(e,64,3,bins,COLUMNS));
     assert(fabs(bins[peak].after-bins[peak].before)<.001);
     assert(!cr_spectrum_read(e,63,4,bins,COLUMNS));
+    // Actual shape spectra: constant half-gain must reduce the measured
+    // opposite-polarity stereo input by 6 dB; serials must not repeat.
+    m=(CRMix){.cutoff=18000,.shape={.mix=1,.beats=1}};
+    for(int i=0;i<16;i++)m.shape.curve[i]=.5f;
+    cr_mix(e,m);
+    for(int block=0;block<16;block++) {
+        cr_begin_block(e,left,right,1024);
+        for(int j=0;j<1024;j++) {
+            float x=.5f*(float)sin(2*pi*hz*(block*1024+j)/CR_RATE);
+            left[j]=x;right[j]=-x;
+        }
+        cr_process_master(e,left,right,1024);
+    }
+    CRSpectrumBin shapeBins[64*40];float phases[64];uint64_t serial=0;
+    int columns=cr_shape_spectrum_read(e,64,CR_RATE*.5,&serial,shapeBins,phases,40,64);
+    assert(columns>0 && serial!=0);
+    for(int c=0;c<columns;c++) {
+        assert(phases[c]>=0 && phases[c]<1);
+        int best=0;for(int j=1;j<40;j++)if(shapeBins[c*40+j].before>shapeBins[c*40+best].before)best=j;
+        CRSpectrumBin bin=shapeBins[c*40+best];
+        assert(bin.before>-20 && fabs(bin.after-bin.before+6.0206)<.05);
+    }
+    assert(cr_shape_spectrum_read(e,64,CR_RATE*.5,&serial,shapeBins,phases,40,64)==0);
+    assert(cr_shape_spectrum_read(e,63,CR_RATE*.5,&serial,shapeBins,phases,40,64)==0);
     cr_scope_select(e,3);cr_render(e,left,right,1024);
     assert(!cr_spectrum_read(e,3,4,bins,COLUMNS));
     assert(!cr_spectrum_read(e,64,4,bins,COLUMNS));

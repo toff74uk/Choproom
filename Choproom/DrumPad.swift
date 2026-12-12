@@ -349,7 +349,7 @@ struct DeskDial: View {
             if compact {
                 HStack(spacing: 5) {
                     face
-                    VStack(alignment: .leading, spacing: 1) { DeskCaption(label); readout }
+                    VStack(alignment: .leading, spacing: 1) { DeskCaption(label).minimumScaleFactor(0.65); readout }
                 }
             } else {
                 VStack(spacing: 2) { face; readout; DeskCaption(label) }

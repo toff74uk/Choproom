@@ -34,6 +34,7 @@ struct TrackDesk:View {
     @State private var launcher:[UUID:UUID]=[:]
     @State private var copied:UUID?
     @State private var addTrack=false
+    @State private var liveKeys=false
     @State private var importer=false
     @State private var importTrack:UUID?
     @State private var library=false
@@ -103,12 +104,47 @@ struct TrackDesk:View {
             if url != nil { share = true }
         }
     }
+    private var transportRecordTarget:UUID? {
+        guard let tr=track,tr.kind != .audio else{return nil}
+        if studio.playing{return studio.recordablePart(track:tr.id,preferred:selectedClip)}
+        if page == .clips {
+            return studio.recordablePart(track:tr.id,preferred:selectedClip,jam:launchIDs) ?? clip?.id
+        }
+        return studio.recordablePart(track:tr.id,preferred:selectedClip)
+    }
+    private func toggleTransportRecord() {
+        if studio.trackRecording != nil{studio.finishLiveRecording();return}
+        guard let target=transportRecordTarget else{return}
+        if studio.playing{studio.armLiveRecording(target)}
+        else if page == .clips {
+            var ids=launchIDs.filter{song.clip($0)?.track != track?.id}
+            ids.append(target);studio.playTrackSong(launch:ids,record:target)
+        }else{studio.playTrackSong(record:target)}
+    }
+    private var liveKeyboardSheet:some View {
+        VStack(spacing:8){
+            HStack{
+                Text(track?.name ?? "Keys").font(.headline)
+                Spacer()
+                Button(studio.trackRecording == nil ? "Record":"Keep take",systemImage:"record.circle"){toggleTransportRecord()}
+                    .buttonStyle(FXButtonStyle(active:studio.trackRecording != nil))
+                    .disabled(studio.trackRecording == nil && transportRecordTarget == nil)
+                Button("Done"){liveKeys=false}.buttonStyle(FXButtonStyle())
+            }
+            if let tr=track,tr.kind == .instrument {
+                SynthPerformanceKeyboard(studio:studio,track:tr,settings:studio.session.pads[tr.strip].synth ?? SynthSettings.productionInit,height:112)
+                Text(studio.trackRecording == nil ? "Play along with the song" : "Recording · new notes kept in the active parts")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(12).presentationDetents([.medium,.large])
+    }
     private var sheetWorkspace: some View {
         workspace
         .sheet(isPresented:$share,onDismiss:{
             if let url=studio.exportURL{try? FileManager.default.removeItem(at:url.deletingLastPathComponent())};studio.exportURL=nil
         }){if let url=studio.exportURL{ShareFile(url:url)}}
         .sheet(isPresented:$midi){MIDISettings(studio:studio)}
+        .sheet(isPresented:$liveKeys){liveKeyboardSheet}
         .sheet(isPresented:$addTrack){trackPicker}
         .sheet(isPresented:$library){sampleLibrary}
         .sheet(isPresented:$busBuilder){busPicker}
@@ -254,6 +290,16 @@ struct TrackDesk:View {
             }label:{Image(systemName:"play.fill").foregroundStyle(studio.playing ? Color.white:Color.secondary)}
                 .buttonStyle(ConsoleKey()).accessibilityLabel(page == .clips ? "Play selected parts" : page == .edit && clip != nil ? "Preview part" : "Play song")
                 .disabled(studio.preparingStretch || (page == .clips && launchIDs.isEmpty))
+            Button(action:toggleTransportRecord){
+                Image(systemName:studio.trackRecording == nil ? "record.circle":"record.circle.fill")
+                    .font(.system(size:21)).foregroundStyle(studio.trackRecording == nil ? Color.secondary:Color.red)
+                    .frame(width:34,height:34)
+            }.buttonStyle(.plain).accessibilityLabel(studio.trackRecording == nil ? "Record notes":"Keep recorded notes")
+                .disabled(studio.preparingStretch || (studio.trackRecording == nil && transportRecordTarget == nil))
+            if track?.kind == .instrument {
+                Button{liveKeys=true}label:{Image(systemName:"pianokeys").frame(width:34,height:34)}
+                    .buttonStyle(.plain).accessibilityLabel("Play keys")
+            }
             Text(studio.preparingStretch ? "HQ…" : page == .clips ? "JAM" : page == .edit && clip != nil ? "PART" : "SONG")
                 .font(.system(size:9,weight:.semibold)).foregroundStyle(.secondary)
             TimelineView(.periodic(from:.now,by:0.08)){_ in
@@ -951,7 +997,7 @@ struct SongNoteDesk:View {
             toolbar
             inspector
             if studio.trackRecording==clip.id{
-                Text("Recording a quantised pass · new notes are kept when you stop").font(.caption2).foregroundStyle(.secondary)
+                Text("Recording notes · hold keys for length · keep take when ready").font(.caption2).foregroundStyle(.secondary)
             }
             grid
             keyboard
@@ -989,9 +1035,10 @@ struct SongNoteDesk:View {
                 else {studio.playTrackSong(launch:[clip.id])}
             }
             Button(studio.trackRecording==clip.id ? "Keep take":"Record",systemImage:"record.circle"){
-                if studio.trackRecording==clip.id{studio.stopTrackSong()}
-                else if !studio.playing{studio.playTrackSong(launch:[clip.id],record:clip.id)}
-            }.disabled(studio.playing && studio.trackRecording != clip.id)
+                if studio.trackRecording==clip.id{studio.finishLiveRecording()}
+                else if studio.playing{studio.armLiveRecording(clip.id)}
+                else{studio.playTrackSong(launch:[clip.id],record:clip.id)}
+            }.disabled(studio.trackRecording != nil && studio.trackRecording != clip.id)
         }.font(.caption).buttonStyle(.bordered)
     }
     private var inspector:some View {

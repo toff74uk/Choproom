@@ -150,6 +150,10 @@ int cr_scope_read(const CREngine *e,int target,int stage,CRWaveBin *bins,int cap
 typedef struct { float before, after; } CRSpectrumBin;
 // Reads one completed stereo Hann window, analyzed on the caller's thread in peak dBFS.
 bool cr_spectrum_read(CREngine *e, int target, int stage, CRSpectrumBin *bins, int count);
+// Shape STFT: capacity phase columns, each containing bands logarithmic 20 Hz–20 kHz bins.
+// lastSerial starts at zero; phases are normalized to the editable shape cycle.
+int cr_shape_spectrum_read(CREngine *e,int target,double cycleFrames,uint64_t *lastSerial,
+                           CRSpectrumBin *bins,float *phases,int bands,int capacity);
 bool cr_limiter(CREngine *e,bool enabled,float driveDB,float ceilingDB,float releaseMS);
 // Reconstruction-aware limiter: factor 4/8/16, partition hop 128/192/256.
 bool cr_limiter_tp(CREngine *e,bool enabled,float driveDB,float ceilingDB,float releaseMS,int factor,int hop);
