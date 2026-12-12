@@ -41,17 +41,6 @@ struct SongSampleRegion:Codable,Equatable {
     var stretchPercent:Int? // optional, preserves old session compatibility
     var stretchRatio:Double {Double(min(400,max(25,stretchPercent ?? 100)))/100}
     var timing:ChopFit {fit ?? .natural}
-    // Rearranging Jam changes only slot metadata. A populated destination
-    // swaps with the original cell; a blank destination leaves a real gap.
-    mutating func moveJamPart(_ id:UUID,to row:Int)throws {
-        guard (0..<Self.maxClips).contains(row),let part=clip(id) else{throw StudioError("Choose a valid Jam slot.")}
-        let slots=jamSlots(for:part.track)
-        guard let old=slots.first(where:{$0.value.id==id})?.key,old != row else{return}
-        pinJamSlots(for:part.track)
-        guard let i=clips.firstIndex(where:{$0.id==id}) else{return}
-        if let occupant=slots[row],let j=clips.firstIndex(where:{$0.id==occupant.id}){clips[j].jamSlot=old}
-        clips[i].jamSlot=row
-    }
     func valid(in project:Session)->Bool {
         guard let sample=project.samples.first(where:{$0.id==asset}) else{return false}
         return ChopRegion(start:start,end:end).valid(frames:sample.frames) && (-24...24).contains(pitch) && (25...400).contains(stretchPercent ?? 100)
@@ -145,6 +134,17 @@ struct TrackSong:Codable {
         let assigned=jamSlots(for:track)
         let rows=Dictionary(uniqueKeysWithValues:assigned.map{($0.value.id,$0.key)})
         for i in clips.indices where clips[i].track==track {clips[i].jamSlot=rows[clips[i].id]}
+    }
+    // Rearranging Jam changes only slot metadata. A populated destination
+    // swaps with the original cell; a blank destination leaves a real gap.
+    mutating func moveJamPart(_ id:UUID,to row:Int)throws {
+        guard (0..<Self.maxClips).contains(row),let part=clip(id) else{throw StudioError("Choose a valid Jam slot.")}
+        let slots=jamSlots(for:part.track)
+        guard let old=slots.first(where:{$0.value.id==id})?.key,old != row else{return}
+        pinJamSlots(for:part.track)
+        guard let i=clips.firstIndex(where:{$0.id==id}) else{return}
+        if let occupant=slots[row],let j=clips.firstIndex(where:{$0.id==occupant.id}){clips[j].jamSlot=old}
+        clips[i].jamSlot=row
     }
     func valid(in project:Session)->Bool {
         guard tracks.count<=64,clips.count<=Self.maxClips,Set(tracks.map(\.id)).count==tracks.count,
