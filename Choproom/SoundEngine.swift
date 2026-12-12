@@ -153,7 +153,7 @@ final class SoundEngine {
         let scenes=fullSong ? (project.arrangement ?? []) : [pattern]
         if fullSong {
             let indices=scenes.map(Int32.init)
-            guard !indices.isEmpty,indices.withUnsafeBufferPointer({cr_arrange(offline,$0.baseAddress,Int32($0.count))}) else {throw StudioError("Invalid song arrangement.")}
+            guard !indices.isEmpty,indices.withUnsafeBufferPointer({cr_arrange(offline,$0.baseAddress,Int32($0.count))}) else {throw StudioError("Invalid song timeline.")}
         }
         cr_transport(offline, true)
         let file = try SampleIO.output(url)

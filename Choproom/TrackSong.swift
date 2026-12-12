@@ -185,23 +185,23 @@ struct TrackSong:Codable {
         return !clips.contains{$0.track==c.track && $0.id != c.id && ($0.position.map{$0<at+c.length} ?? false) && ($0.end ?? 0)>at}
     }
     mutating func move(_ id:UUID,to position:Int?)throws {
-        guard let i=clips.firstIndex(where:{$0.id==id}) else{throw StudioError("Select a clip first.")}
-        if let position,!canPlace(clips[i],at:position){throw StudioError("Clips on the same track cannot overlap.")}
+        guard let i=clips.firstIndex(where:{$0.id==id}) else{throw StudioError("Select a part first.")}
+        if let position,!canPlace(clips[i],at:position){throw StudioError("Parts on the same track cannot overlap.")}
         clips[i].position=position
     }
     @discardableResult mutating func duplicate(_ id:UUID,at position:Int?=nil)throws->UUID {
-        guard var c=clip(id),clips.count<Self.maxClips else{throw StudioError("Select a clip or free a clip slot.")}
+        guard var c=clip(id),clips.count<Self.maxClips else{throw StudioError("Select a part or free a part slot.")}
         let p=position ?? (c.position == nil ? nil:availablePosition(track:c.track,length:c.length,after:c.end ?? 0))
         c.id=UUID();c.position=nil;c.jamSlot=nil;c.name=String((c.name+" copy").prefix(64))
         c.notes=c.notes.map{n in var v=n;v.id=UUID();return v}
         if let p {guard canPlace(c,at:p) else{throw StudioError("Choose an empty part of the track.")};c.position=p}
-        else if clip(id)?.position != nil {throw StudioError("There is no room after this clip.")}
+        else if clip(id)?.position != nil {throw StudioError("There is no room after this part.")}
         clips.append(c);return c.id
     }
     @discardableResult mutating func split(_ id:UUID,at tick:Int)throws->UUID {
-        guard let i=clips.firstIndex(where:{$0.id==id}),clips.count<Self.maxClips else{throw StudioError("Select a clip.")}
+        guard let i=clips.firstIndex(where:{$0.id==id}),clips.count<Self.maxClips else{throw StudioError("Select a part.")}
         let c=clips[i]
-        guard let t=track(c.track),tick>0,tick<c.length else{throw StudioError("Choose a split point inside the clip.")}
+        guard let t=track(c.track),tick>0,tick<c.length else{throw StudioError("Choose a split point inside the part.")}
         var a=c,b=c;a.length=tick;b.id=UUID();b.jamSlot=nil;b.length=c.length-tick;b.position=c.position.map{$0+tick}
         a.notes=[];b.notes=[]
         for n in c.notes {
@@ -234,7 +234,7 @@ struct TrackSong:Codable {
     }
     mutating func setChop(clip id:UUID,key:Int,region:SongSampleRegion,addAtStart:Bool=false)throws {
         guard let i=clips.firstIndex(where:{$0.id==id}),track(clips[i].track)?.kind == .chops,
-              (0..<128).contains(key) else{throw StudioError("Select a chop clip first.")}
+              (0..<128).contains(key) else{throw StudioError("Select a chop part first.")}
         var c=clips[i],overrides=c.chopOverrides ?? [:]
         let clipLength=c.length
         overrides[key]=region;c.chopOverrides=overrides
@@ -295,21 +295,21 @@ struct TrackSong:Codable {
         return v
     }
     func schedule(project:Session,launch:[UUID]?=nil)throws->TrackSchedule {
-        guard valid(in:project) else{throw StudioError("The track project contains invalid clip data.")}
+        guard valid(in:project) else{throw StudioError("The track project contains invalid part data.")}
         var placements:[(SongClip,Int)]=[]
         var length=endTick
         if let launch {
             let chosen=launch.compactMap{clip($0)}
-            guard !chosen.isEmpty,chosen.count==launch.count,Set(chosen.map(\.track)).count==chosen.count else{throw StudioError("Choose one clip per track to launch.")}
+            guard !chosen.isEmpty,chosen.count==launch.count,Set(chosen.map(\.track)).count==chosen.count else{throw StudioError("Choose one part per track to play.")}
             func gcd(_ a:Int,_ b:Int)->Int {var a=a,b=b;while b != 0{let r=a%b;a=b;b=r};return a}
             length=1
             for c in chosen {
                 length=length/gcd(length,c.length)*c.length
-                guard length<=4096 else{throw StudioError("These clip lengths create too long a combined loop.")}
+                guard length<=4096 else{throw StudioError("These part lengths create too long a combined loop.")}
             }
             for c in chosen {for at in stride(from:0,to:length,by:c.length){placements.append((c,at))}}
         } else {placements=clips.compactMap{c in c.position.map{(c,$0)}}}
-        guard length>0 else{throw StudioError("Add a clip to the arrangement first.")}
+        guard length>0 else{throw StudioError("Add a part to Song first.")}
         let samplesPerTick=Double(sampleRate)*60/(project.tempo*4)
         func frame(_ tick:Int)->Int64{Int64((Double(tick)*samplesPerTick).rounded())}
         var events:[CRTrackEvent]=[]
@@ -336,7 +336,7 @@ struct TrackSong:Codable {
                     let fullTail=(t.kind == .oneShot || t.kind == .chops || t.kind == .drumRack) && n.gateSample != true && n.region?.timing.fitted != true
                     off.frame=fullTail ? frame(start+c.length) : max(on+1,boundary)
                     events.append(off);token+=1
-                    guard events.count<=131072 else{throw StudioError("This arrangement exceeds the real-time event budget.")}
+                    guard events.count<=131072 else{throw StudioError("This song exceeds the real-time event budget.")}
                 }
             }
         }

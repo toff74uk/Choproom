@@ -16,7 +16,7 @@ enum ChopFit:Int,Codable,CaseIterable {
         switch self{
         case .natural:return "Original"
         case .note:return "Fit note"
-        case .clip:return "Fit clip"
+        case .clip:return "Fit part"
         case .sixteenth:return "1/16"
         case .eighth:return "1/8"
         case .beat:return "1 beat"

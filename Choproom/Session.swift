@@ -519,6 +519,8 @@ struct Lane: Codable {
 
 enum TrackSource: String, Codable, CaseIterable {
     case drums="Drums", chops="Chops", sampler="Sampler", audio="Audio clips", synth="Light Synth"
+    // The raw value is persisted by older sessions; keep it unchanged.
+    var displayName:String {self == .audio ? "Audio parts":rawValue}
 }
 struct BankTrack: Codable, Equatable {
     var name:String
@@ -533,15 +535,15 @@ struct Session: Codable {
     func track(_ bank:Int)->BankTrack {
         tracks?[bank] ?? BankTrack(name:"Bank "+bankLetters[bank],source:.drums)
     }
-    func sceneName(_ scene:Int)->String {sceneNames?[scene] ?? "Scene "+bankLetters[scene]}
+    func sceneName(_ scene:Int)->String {sceneNames?[scene] ?? "Set "+bankLetters[scene]}
     func clipExists(bank:Int,scene:Int)->Bool {
         patterns[scene][bank*16..<bank*16+16].contains { $0.pages.contains { $0 != 0 } }
     }
     mutating func copyClip(bank:Int,from:Int,to:Int,move:Bool)throws {
         guard (0..<4).contains(bank),(0..<4).contains(from),(0..<4).contains(to),from != to,
-              clipExists(bank:bank,scene:from) else {throw StudioError("Choose a different, non-empty source clip.")}
-        guard !clipExists(bank:bank,scene:to) else {throw StudioError("Choose an empty clip slot.")}
-        guard beats(from)==beats(to) else {throw StudioError("Set the destination scene to the same length before copying.")}
+              clipExists(bank:bank,scene:from) else {throw StudioError("Choose a different, non-empty source part.")}
+        guard !clipExists(bank:bank,scene:to) else {throw StudioError("Choose an empty part slot.")}
+        guard beats(from)==beats(to) else {throw StudioError("Set the destination set to the same length before copying.")}
         let range=bank*16..<bank*16+16
         let source=Array(patterns[from][range])
         for (i,n) in range.enumerated(){patterns[to][n]=source[i];if move{patterns[from][n]=Lane()}}
@@ -634,7 +636,7 @@ struct Session: Codable {
         guard (tracks == nil || tracks?.count == 4),
               (sceneNames == nil || sceneNames?.count == 4),
               (arrangement?.count ?? 0)<=128,
-              (arrangement ?? []).allSatisfy({(0..<4).contains($0)}) else {throw StudioError("Invalid track or arrangement metadata.")}
+              (arrangement ?? []).allSatisfy({(0..<4).contains($0)}) else {throw StudioError("Invalid track or song metadata.")}
         let ids = Set(samples.map(\.id))
         guard patternLengths.map({ $0.count == 4 && $0.allSatisfy { (1...32).contains($0) } }) ?? true, version == 1, pads.count == 64, patterns.count == 4, patterns.allSatisfy({ $0.count == 64 }),
               samples.count <= 32, ids.count == samples.count,

@@ -23,7 +23,7 @@ enum Paint {
     }
 }
 enum Page: String {
-    case clips="Clips", arrange="Arrange", pads = "Pads", chop = "Sample", steps = "Seq", synth="Synth", mixer = "Mix", fx = "Master"
+    case clips="Jam", arrange="Song", pads = "Pads", chop = "Sample", steps = "Seq", synth="Synth", mixer = "Mix", fx = "Master"
     var icon: String {
         switch self {
         case .clips:return "rectangle.grid.2x2"
@@ -398,14 +398,14 @@ private struct ClipWorkspace:View {
     var body:some View {
         VStack(spacing:5) {
             HStack {
-                DeskCaption("Tracks / clips")
+                DeskCaption("Tracks / parts")
                 Spacer()
                 Button("Import",systemImage:"folder",action:importFile)
                 Button("Track builder",systemImage:"plus") {
                     trackName=studio.session.track(selectedBank).name
                     trackSource=studio.session.track(selectedBank).source;trackBuilder=true
                 }
-                Button("Arrange",systemImage:"arrow.right"){edit(.arrange)}
+                Button("Song",systemImage:"arrow.right"){edit(.arrange)}
             }.font(.caption).buttonStyle(.bordered)
             GeometryReader {geo in
                 let rowHeight=max(37,(geo.size.height-38)/4)
@@ -430,7 +430,7 @@ private struct ClipWorkspace:View {
                             Button {selectedBank=bank;studio.selectBank(bank)} label:{
                                 VStack(alignment:.leading,spacing:3){
                                     Text(studio.session.track(bank).name).font(.caption.bold()).lineLimit(1)
-                                    DeskCaption(studio.session.track(bank).source.rawValue)
+                                    DeskCaption(studio.session.track(bank).source.displayName)
                                 }.frame(width:100,height:rowHeight,alignment:.leading).padding(.leading,8)
                                     .background(selectedBank==bank ? Paint.raised:Paint.panel)
                             }.buttonStyle(.plain)
@@ -455,9 +455,9 @@ private struct ClipWorkspace:View {
                             Button("Move to "+studio.session.sceneName(scene)){studio.copyClip(bank:selectedBank,from:selectedScene,to:scene,move:true)}
                         }
                     }
-                    Button("Clear selected clip",role:.destructive){studio.clearClip(bank:selectedBank,scene:selectedScene)}
+                    Button("Clear selected part",role:.destructive){studio.clearClip(bank:selectedBank,scene:selectedScene)}
                 }.disabled(studio.playing || !studio.session.clipExists(bank:selectedBank,scene:selectedScene))
-                Button(studio.playing ? "Stop" : "Play scene",systemImage:studio.playing ? "stop.fill":"play.fill"){
+                Button(studio.playing ? "Stop" : "Play set",systemImage:studio.playing ? "stop.fill":"play.fill"){
                     if !studio.playing {studio.clock(pattern:selectedScene)}
                     studio.transport()
                 }
@@ -471,8 +471,8 @@ private struct ClipWorkspace:View {
                         ForEach(0..<4,id:\.self){Text("Bank "+bankLetters[$0]).tag($0)}
                     }.onChange(of:selectedBank){_,b in trackName=studio.session.track(b).name;trackSource=studio.session.track(b).source}
                     TextField("Track name",text:$trackName)
-                    Picker("Source workflow",selection:$trackSource){ForEach(TrackSource.allCases,id:\.self){Text($0.rawValue).tag($0)}}
-                    Text("Four bank-backed tracks. Choose an empty bank to create Light Synth. Audio and sampler clips use the sample voices.").font(.caption).foregroundStyle(.secondary)
+                    Picker("Source workflow",selection:$trackSource){ForEach(TrackSource.allCases,id:\.self){Text($0.displayName).tag($0)}}
+                    Text("Four bank-backed tracks. Choose an empty bank to create Light Synth. Audio and sampler parts use the sample voices.").font(.caption).foregroundStyle(.secondary)
                 }.navigationTitle("Track builder").toolbar {
                     ToolbarItem(placement:.cancellationAction){Button("Cancel"){trackBuilder=false}}
                     ToolbarItem(placement:.confirmationAction){Button("Save"){
@@ -525,7 +525,7 @@ private struct SongWorkspace:View {
     var body:some View {
         VStack(spacing:6){
             HStack {
-                DeskCaption("Song arrangement")
+                DeskCaption("Song timeline")
                 Text(String(format:"%d sections · %d:%02d",scenes.count,Int(seconds)/60,Int(seconds)%60)).font(.caption.monospacedDigit())
                 Spacer()
                 Button(studio.playing ? "Stop":"Play song",systemImage:studio.playing ? "stop.fill":"play.fill"){
@@ -579,7 +579,7 @@ private struct SongWorkspace:View {
                 }
             }
             HStack{
-                Menu("Add scene",systemImage:"plus"){
+                Menu("Add set",systemImage:"plus"){
                     ForEach(0..<4,id:\.self){s in Button(studio.session.sceneName(s)){studio.editArrangement(scenes+[s]);selected=max(0,scenes.count)}}
                 }
                 Button("Earlier",systemImage:"arrow.left"){shift(-1)}.disabled(selected<=0 || !scenes.indices.contains(selected))

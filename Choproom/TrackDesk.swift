@@ -7,8 +7,8 @@ struct TrackProjectEntry:Codable,Identifiable {
     let id:String
     var name:String
 }
-private enum SongPage:String,CaseIterable {case arrange="Arrange",clips="Jam",edit="Edit",mix="Mix",master="Master"}
-private enum SongEdit:String,CaseIterable {case notes="Clip",source="Source",effects="Effects"}
+private enum SongPage:String,CaseIterable {case arrange="Song",clips="Jam",edit="Edit",mix="Mix",master="Master"}
+private enum SongEdit:String,CaseIterable {case notes="Part",source="Sound",effects="FX"}
 private struct BusChoice:Identifiable{let id:UUID}
 private struct RackPadChoice:Identifiable{let id:Int}
 
@@ -164,11 +164,11 @@ struct TrackDesk:View {
     }
     private var dialogs: some View {
         alertWorkspace
-        .confirmationDialog("Delete this track and its clips?",isPresented:$deleteTrack,titleVisibility:.visible){
+        .confirmationDialog("Delete this track and its parts?",isPresented:$deleteTrack,titleVisibility:.visible){
             Button("Delete track",role:.destructive){if let id=selectedTrack{studio.deleteSongTrack(id);selectedTrack=nil;selectedClip=nil}}
         }
-        .confirmationDialog("Delete clip?",isPresented:$deleteClip,titleVisibility:.visible,presenting:deleteClipID.flatMap{song.clip($0)}){target in
-            Button(target.position == nil ? "Delete clip":"Delete from Jam and Arrange",role:.destructive){
+        .confirmationDialog("Delete part?",isPresented:$deleteClip,titleVisibility:.visible,presenting:deleteClipID.flatMap{song.clip($0)}){target in
+            Button(target.position == nil ? "Delete part":"Delete from Jam and Song",role:.destructive){
                 if studio.deleteSongClip(target.id) {
                     if selectedClip==target.id {selectedClip=nil}
                     if copied==target.id {copied=nil}
@@ -180,7 +180,7 @@ struct TrackDesk:View {
         }message:{target in
             Text(target.position == nil ?
                  "Delete “"+target.name+"” and its notes? The track and its samples will remain." :
-                 "“"+target.name+"” is shared by Jam and Arrange. Deleting it removes it from both views. The track and its samples will remain.")
+                 "“"+target.name+"” is shared by Jam and Song. Deleting it removes it from both views. The track and its samples will remain.")
         }
         .sheet(isPresented:$splitDialog){
             NavigationStack{
@@ -188,7 +188,7 @@ struct TrackDesk:View {
                     Form{
                         Stepper("Split at tick "+String(splitPoint+1),value:$splitPoint,in:1...max(1,c.length-1))
                         Button("Split"){if let new=studio.splitSongClip(c.id,at:splitPoint){selectedClip=new};splitDialog=false}
-                    }.navigationTitle("Split clip").toolbar{Button("Cancel"){splitDialog=false}}
+                    }.navigationTitle("Split part").toolbar{Button("Cancel"){splitDialog=false}}
                 }
             }.presentationDetents([.medium])
         }
@@ -206,10 +206,10 @@ struct TrackDesk:View {
         Button {
             if let target{requestClipDeletion(target.id)}
         } label: {
-            Label("Delete clip",systemImage:"trash").foregroundStyle(target != nil ? Color.red:Color.secondary)
+            Label("Delete part",systemImage:"trash").foregroundStyle(target != nil ? Color.red:Color.secondary)
         }.buttonStyle(FXButtonStyle())
             .disabled(target==nil || studio.playing)
-            .accessibilityLabel("Delete selected clip")
+            .accessibilityLabel("Delete selected part")
     }
     private func open(_ c:SongClip){
         select(c.track,clip:c.id)
@@ -252,9 +252,9 @@ struct TrackDesk:View {
                     else {studio.playTrackSong()}
                 }
             }label:{Image(systemName:"play.fill").foregroundStyle(studio.playing ? Color.white:Color.secondary)}
-                .buttonStyle(ConsoleKey()).accessibilityLabel(page == .clips ? "Launch selected loops" : page == .edit && clip != nil ? "Preview clip" : "Play arrangement")
+                .buttonStyle(ConsoleKey()).accessibilityLabel(page == .clips ? "Play selected parts" : page == .edit && clip != nil ? "Preview part" : "Play song")
                 .disabled(studio.preparingStretch || (page == .clips && launchIDs.isEmpty))
-            Text(studio.preparingStretch ? "HQ…" : page == .clips ? "JAM" : page == .edit && clip != nil ? "CLIP" : "SONG")
+            Text(studio.preparingStretch ? "HQ…" : page == .clips ? "JAM" : page == .edit && clip != nil ? "PART" : "SONG")
                 .font(.system(size:9,weight:.semibold)).foregroundStyle(.secondary)
             TimelineView(.periodic(from:.now,by:0.08)){_ in
                 let tick=Int(studio.trackPlayhead)
@@ -281,7 +281,7 @@ struct TrackDesk:View {
     private var arrangement:some View {
         VStack(spacing:4){
             HStack{
-                DeskCaption("Arrange · song timeline")
+                DeskCaption("Song · timeline")
                 Text("\(song.tracks.count) tracks · \((song.endTick+15)/16) bars").font(.caption2).foregroundStyle(.secondary)
                 Spacer()
                 Button{barWidth=max(40,barWidth/1.5)}label:{Image(systemName:"minus.magnifyingglass")}
@@ -373,7 +373,7 @@ struct TrackDesk:View {
             }.font(.system(size:10,weight:.semibold)).buttonStyle(.plain)
         }.padding(6).background(selectedTrack==tr.id ? Paint.raised:Paint.panel)
             .contextMenu{
-                Button("Edit source"){select(tr.id);editor = .source;page = .edit}
+                Button("Edit sound"){select(tr.id);editor = .source;page = .edit}
                 Button("Rename"){select(tr.id);trackName=tr.name;rename=true}
                 Button("Delete track",role:.destructive){select(tr.id);deleteTrack=true}
             }
@@ -383,7 +383,7 @@ struct TrackDesk:View {
             clipDeleteButton(clip)
             ScrollView(.horizontal,showsIndicators:false){
             HStack(spacing:5){
-                Menu("Clip",systemImage:"plus"){
+                Menu("Part",systemImage:"plus"){
                     ForEach([1,2,4,8,16],id:\.self){bars in
                         Button("\(bars) bar"+(bars==1 ? "":"s")){if let id=selectedTrack{makeClip(id,length:bars*16,at:cursor)}}
                     }
@@ -408,13 +408,13 @@ struct TrackDesk:View {
     private var clipsPage:some View {
         VStack(spacing:4) {
             HStack(spacing:5) {
-                DeskCaption("Jam · loop playground")
-                Text("Select loops or a scene").font(.system(size:10)).foregroundStyle(.secondary)
+                DeskCaption("Jam · live performance")
+                Text("Play parts individually or as a set").font(.system(size:10)).foregroundStyle(.secondary)
                 Spacer(minLength:0)
-                Button(studio.playing || studio.preparingStretch ? "Stop":"Launch",systemImage:studio.playing || studio.preparingStretch ? "stop.fill":"play.fill") {
+                Button(studio.playing || studio.preparingStretch ? "Stop":"Play",systemImage:studio.playing || studio.preparingStretch ? "stop.fill":"play.fill") {
                     if studio.playing || studio.preparingStretch {studio.stopTrackSong()} else {studio.playTrackSong(launch:launchIDs)}
                 }.buttonStyle(FXButtonStyle()).disabled(!studio.playing && !studio.preparingStretch && launchIDs.isEmpty)
-                Button(clip?.position == nil ? "Place in Arrange":"Show in Arrange",systemImage:"arrow.right") {
+                Button(clip?.position == nil ? "Add to Song":"Show in Song",systemImage:"arrow.right") {
                     if let c=clip {
                         if c.position==nil {studio.placeSongClip(c.id)}
                         if let placed=song.clip(c.id),let at=placed.position {select(placed.track,clip:placed.id);cursor=at;page = .arrange}
@@ -429,7 +429,7 @@ struct TrackDesk:View {
                 ScrollView([.horizontal,.vertical]) {
                     LazyVStack(alignment:.leading,spacing:3) {
                         HStack(spacing:4) {
-                            Text("SCENE").font(.caption2.bold()).frame(width:60)
+                            Text("SET").font(.caption2.bold()).frame(width:60)
                             ForEach(song.tracks) {tr in
                                 Button{select(tr.id)}label:{
                                     Label(tr.name,systemImage:tr.kind.icon).font(.system(size:11,weight:.semibold))
@@ -449,7 +449,7 @@ struct TrackDesk:View {
                                 } label: {
                                     Label(String(row+1),systemImage:"play.fill").font(.caption2.bold())
                                         .frame(width:60,height:49).background(Paint.raised)
-                                }.buttonStyle(.plain).disabled(studio.trackRecording != nil || !song.tracks.contains{slots[$0.id]?[row] != nil})
+                                }.buttonStyle(.plain).accessibilityLabel("Play set \(row+1)").disabled(studio.trackRecording != nil || !song.tracks.contains{slots[$0.id]?[row] != nil})
                                 ForEach(song.tracks) {tr in
                                     if let c=slots[tr.id]?[row] {jamTile(c,tr)}
                                     else {
@@ -460,7 +460,7 @@ struct TrackDesk:View {
                                                 .overlay{Rectangle().strokeBorder(Paint.line)}
                                         }.buttonStyle(.plain)
                                             .disabled(studio.playing || song.clips.count>=TrackSong.maxClips)
-                                            .accessibilityLabel("New \(tr.name) loop, scene \(row+1)")
+                                            .accessibilityLabel("New \(tr.name) part, set \(row+1)")
                                     }
                                 }
                             }
@@ -474,11 +474,11 @@ struct TrackDesk:View {
                     }
                     clipDeleteButton(clip)
                     if let c=clip,c.position != nil {
-                        Text("Already in Arrange · bar "+String((c.position ?? 0)/16+1)).font(.caption2).foregroundStyle(.secondary)
-                    } else {Text("Shared clip library · no duplicate needed").font(.caption2).foregroundStyle(.secondary)}
+                        Text("In Song · bar "+String((c.position ?? 0)/16+1)).font(.caption2).foregroundStyle(.secondary)
+                    } else {Text("Shared parts · no duplicate needed").font(.caption2).foregroundStyle(.secondary)}
                     Spacer(minLength:0)
                     TimelineView(.periodic(from:.now,by:0.2)){_ in
-                        Text(studio.preparingStretch ? "Preparing HQ audio" : cr_timeline_pending(studio.sound.core) ? "Queued · next bar" : studio.playing ? "Tap clips to switch":"Jam playback loops")
+                        Text(studio.preparingStretch ? "Preparing HQ audio" : cr_timeline_pending(studio.sound.core) ? "Queued · next bar" : studio.playing ? "Tap parts to switch":"Parts loop in Jam")
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                 }
@@ -496,25 +496,25 @@ struct TrackDesk:View {
                 HStack(spacing:3) {
                     Image(systemName:active ? "checkmark.circle.fill":"play.fill")
                     Text(c.name).lineLimit(1);Spacer(minLength:0)
-                    if c.position != nil {Image(systemName:"link").accessibilityLabel("In arrangement")}
+                    if c.position != nil {Image(systemName:"link").accessibilityLabel("In Song")}
                 }.font(.system(size:10,weight:.medium))
                 ClipThumbnail(clip:c,track:tr,project:studio.session)
             }.padding(4).frame(width:122,height:49)
                 .background(Paint.clip(tr.strip).opacity(active ? 0.5:0.20))
                 .overlay(Rectangle().strokeBorder(selectedClip==c.id ? Color.white:active ? Paint.wave:Paint.clip(tr.strip),lineWidth:selectedClip==c.id || active ? 2:0.7))
         }.buttonStyle(.plain)
-            .accessibilityLabel(c.name+(c.position != nil ? ", in arrangement":", unplaced loop"))
+            .accessibilityLabel(c.name+(c.position != nil ? ", in Song":", Jam only"))
             .contextMenu {
-                Button("Edit clip"){open(c)}
+                Button("Edit part"){open(c)}
                 if tr.kind == .chops {Button("Edit chops",systemImage:"scissors"){openChops(c)}}
                 if c.position != nil {
-                    Button("Show in Arrange"){select(tr.id,clip:c.id);page = .arrange}
+                    Button("Show in Song"){select(tr.id,clip:c.id);page = .arrange}
                 } else {
-                    Button("Place in Arrange"){studio.placeSongClip(c.id);select(tr.id,clip:c.id);page = .arrange}
+                    Button("Add to Song"){studio.placeSongClip(c.id);select(tr.id,clip:c.id);page = .arrange}
                 }
-                Button("Duplicate clip"){if let id=studio.duplicateSongClip(c.id){select(tr.id,clip:id)}}.disabled(studio.playing)
+                Button("Duplicate part"){if let id=studio.duplicateSongClip(c.id){select(tr.id,clip:id)}}.disabled(studio.playing)
                 Divider()
-                Button("Delete clip",systemImage:"trash",role:.destructive){requestClipDeletion(c.id)}.disabled(studio.playing)
+                Button("Delete part",systemImage:"trash",role:.destructive){requestClipDeletion(c.id)}.disabled(studio.playing)
             }
     }
     private var editPage:some View {
@@ -553,8 +553,8 @@ struct TrackDesk:View {
                     }else if let c=clip,c.track==tr.id{
                         SongNoteDesk(studio:studio,track:tr,clip:c).id(c.id)
                     }else{
-                        VStack{Text("Create or choose a clip on this track").font(.caption)
-                            Button(editOrigin == .clips ? "New jam loop":"New arranged clip",systemImage:"plus"){makeClip(tr.id,library:editOrigin == .clips)}.buttonStyle(.bordered)
+                        VStack{Text("Create or choose a part on this track").font(.caption)
+                            Button(editOrigin == .clips ? "New Jam part":"New Song part",systemImage:"plus"){makeClip(tr.id,library:editOrigin == .clips)}.buttonStyle(.bordered)
                             ForEach(song.clips(for:tr.id)){c in
                                 HStack(spacing:6){
                                     Button(c.name){select(tr.id,clip:c.id)}
@@ -562,7 +562,7 @@ struct TrackDesk:View {
                                         .buttonStyle(FXButtonStyle()).disabled(studio.playing)
                                         .accessibilityLabel("Delete "+c.name)
                                 }.contextMenu{
-                                    Button("Delete clip",systemImage:"trash",role:.destructive){requestClipDeletion(c.id)}.disabled(studio.playing)
+                                    Button("Delete part",systemImage:"trash",role:.destructive){requestClipDeletion(c.id)}.disabled(studio.playing)
                                 }
                             }
                         }.frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -792,8 +792,8 @@ private struct TimelineClipTile:View {
             })
             .offset(x:drag).accessibilityLabel(clip.name+", bar "+String((clip.position ?? 0)/16+1))
             .contextMenu{
-                Button("Edit clip",systemImage:"pencil",action:open)
-                Button("Delete clip",systemImage:"trash",role:.destructive,action:delete).disabled(locked)
+                Button("Edit part",systemImage:"pencil",action:open)
+                Button("Delete part",systemImage:"trash",role:.destructive,action:delete).disabled(locked)
             }
     }
 }
@@ -1641,14 +1641,14 @@ private struct SongSampleDesk:View{
                 if track.kind == .chops{
                     HStack(spacing:5){
                         if currentClip != nil {
-                            Button("This clip"){clipScope=true;auditionWork?.cancel();studio.stopChopPreview();chopKey=currentClip?.notes.first?.key ?? 0}
+                            Button("This part"){clipScope=true;auditionWork?.cancel();studio.stopChopPreview();chopKey=currentClip?.notes.first?.key ?? 0}
                                 .buttonStyle(FXButtonStyle(active:editingClip))
                             Button("Original"){
                                 clipScope=false;auditionWork?.cancel();studio.stopChopPreview()
                                 if let id=pad.sample{studio.selectSample(id)}
                             }.buttonStyle(FXButtonStyle(active:!editingClip)).disabled(studio.playing)
                         }
-                        Text(editingClip ? "Editing \(currentClip?.name ?? "clip") · this clip only":"Editing source · future clips")
+                        Text(editingClip ? "Editing \(currentClip?.name ?? "part") · this part only":"Editing source · future parts")
                             .font(.system(size:10,weight:.medium)).lineLimit(1).foregroundStyle(.secondary)
                         Spacer(minLength:0)
                         if !editingClip {
@@ -1659,7 +1659,7 @@ private struct SongSampleDesk:View{
                         }
                         if editingClip,studio.playing {
                             TimelineView(.periodic(from:.now,by:0.25)){_ in
-                                Text(studio.preparingStretch ? "Preparing HQ audio" : cr_timeline_pending(studio.sound.core) ? "Queued for next bar":"Live clip edits")
+                                Text(studio.preparingStretch ? "Preparing HQ audio" : cr_timeline_pending(studio.sound.core) ? "Queued for next bar":"Live part edits")
                                     .font(.caption2).foregroundStyle(Paint.wave)
                             }
                         }
@@ -1746,7 +1746,7 @@ private struct SongSampleDesk:View{
     }
     private func audioEventControls(_ c:SongClip,_ n:SongNote)->some View {
         ScrollView(.horizontal,showsIndicators:false) {
-            SongEventControls(title:"AUDIO CLIP",length:c.length,maxLength:TrackSong.maxTicks,
+            SongEventControls(title:"AUDIO PART",length:c.length,maxLength:TrackSong.maxTicks,
                               velocity:n.velocity,probability:n.chancePercent,
                               setLength:{studio.resizeSongClip(c.id,length:$0)},
                               setVelocity:{studio.editSongNote(clip:c.id,note:n.id,velocity:$0)},

@@ -255,6 +255,26 @@ import CoreMIDI
         attachment.name="Landscape scrollable synth options";attachment.lifetime = .keepAlways;add(attachment)
     }
 
+    func testLightStudioTerminologyKeepsSavedFormatCompatible() throws {
+        // User-facing vocabulary must not change the persisted model keys or
+        // legacy raw values used by existing projects.
+        XCTAssertEqual(ChopFit.clip.title,"Fit part")
+        XCTAssertEqual(try JSONDecoder().decode(ChopFit.self,from:Data("-2".utf8)),.clip)
+        XCTAssertEqual(TrackSource.audio.displayName,"Audio parts")
+        XCTAssertEqual(try JSONDecoder().decode(TrackSource.self,from:Data("\"Audio clips\"".utf8)),.audio)
+        var project=Session()
+        XCTAssertEqual(project.sceneName(0),"Set A")
+        project.sceneNames=["Intro","Groove","Break","Main"]
+        let restored=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(project))
+        XCTAssertEqual(restored.sceneName(0),"Intro")
+        let track=SongTrack(name:"Bass",kind:.instrument,strip:0)
+        let part=SongClip(track:track.id,name:"Bass riff",position:16,length:16,jamSlot:2)
+        var song=TrackSong();song.tracks=[track];song.clips=[part]
+        let saved=try JSONDecoder().decode(TrackSong.self,from:JSONEncoder().encode(song))
+        XCTAssertEqual(saved.clip(part.id)?.position,16)
+        XCTAssertEqual(saved.jamSlots(for:track.id)[2]?.id,part.id)
+    }
+
     func testSynthPianoRunHitTesting() {
         let piano=SynthPianoLayout(size:CGSize(width:700,height:100),octave:4)
         XCTAssertEqual(piano.keys.count,24)

@@ -1043,7 +1043,7 @@ import SwiftUI
             }
         }
         let scenes=fullSong ? (session.arrangement ?? []) : [pattern]
-        guard !scenes.isEmpty else {message="Add scenes to the arrangement first.";return}
+        guard !scenes.isEmpty else {message="Add sets to Song first.";return}
         func hasSongHits(_ n:Int)->Bool {scenes.contains{b in (0..<session.laneSteps(b,n)).contains{session.patterns[b][n].on($0)}}}
         let hasKeys=session.pads.indices.contains{hasSongHits($0) && session.pads[$0].instrumentNote != nil && session.audible($0)}
         if hasKeys && sound.chain.instrument == nil { message = "Load an instrument or mute its pad lanes before bouncing this pattern."; return }
@@ -1174,7 +1174,7 @@ import SwiftUI
         if preparingStretch{cancelTimelinePreparation()}
         do {
             var draft=song;try change(&draft)
-            guard draft.valid(in:session) else{throw StudioError("This edit would create invalid clip data.")}
+            guard draft.valid(in:session) else{throw StudioError("This edit would create invalid part data.")}
             session.trackSong=draft;changed()
         } catch{message=error.localizedDescription}
     }
@@ -1266,7 +1266,7 @@ import SwiftUI
         var draft=song
         if let jamSlot {
             guard library,(0..<TrackSong.maxClips).contains(jamSlot),draft.jamSlots(for:id)[jamSlot]==nil else {
-                message="Choose an empty Jam cell.";return nil
+                message="Choose an empty Jam slot.";return nil
             }
             draft.pinJamSlots(for:id)
         }
@@ -1277,7 +1277,7 @@ import SwiftUI
             guard let at=position ?? draft.availablePosition(track:id,length:ticks,ignoring:clip.id) else{message="No free space on this track.";return nil}
             do{try draft.move(clip.id,to:at)}catch{message=error.localizedDescription;return nil}
         }
-        guard draft.valid(in:session) else{message="The clip exceeds the project limits.";return nil}
+        guard draft.valid(in:session) else{message="The part exceeds the project limits.";return nil}
         session.trackSong=draft;changed();return clip.id
     }
     // Pin the other Jam cells before removing a clip. A deleted clip must leave
@@ -1294,7 +1294,7 @@ import SwiftUI
         guard !playing else{return nil}
         do {
             var draft=song;let new=try draft.duplicate(id)
-            guard draft.valid(in:session) else{throw StudioError("Clip limit reached.")}
+            guard draft.valid(in:session) else{throw StudioError("Part limit reached.")}
             session.trackSong=draft;changed();return new
         }catch{message=error.localizedDescription;return nil}
     }
@@ -1302,7 +1302,7 @@ import SwiftUI
         guard !playing else{return nil}
         do{
             var draft=song;let new=try draft.split(id,at:tick)
-            guard draft.valid(in:session) else{throw StudioError("Could not split this clip.")}
+            guard draft.valid(in:session) else{throw StudioError("Could not split this part.")}
             session.trackSong=draft;changed();return new
         }catch{message=error.localizedDescription;return nil}
     }
@@ -1323,7 +1323,7 @@ import SwiftUI
                 TrackSong.applyTiming(&v,clipLength:length)
                 return v
             }
-            if let start=c.position,!draft.canPlace(c,at:start){throw StudioError("The clip would overlap another clip.")}
+            if let start=c.position,!draft.canPlace(c,at:start){throw StudioError("The part would overlap another part.")}
             draft.clips[i]=c
         }
     }
@@ -1514,7 +1514,7 @@ import SwiftUI
                     self.preparingStretch=false;self.timelineStretchWork=nil
                     guard self.ready,!self.busy,!self.playing else{return}
                     guard let rendered,let prepared=rendered.take() else{
-                        self.message="HQ stretch could not prepare this timeline. Try a shorter region or fewer stretched clips.";return
+                        self.message="HQ stretch could not prepare this timeline. Try a shorter region or fewer stretched parts.";return
                     }
                     self.startPreparedSong(prepared,launch:launch,record:clip)
                 }
@@ -1547,11 +1547,11 @@ import SwiftUI
                     guard let rendered,let prepared=rendered.take() else{
                         self.message="HQ stretch could not prepare the edited loop. The previous loop is still playing.";return
                     }
-                    if !cr_queue_prepared_timeline(engine.core,prepared){self.message="Could not queue the next scene."}
+                    if !cr_queue_prepared_timeline(engine.core,prepared){self.message="Could not queue the next set."}
                 }
             }else{
                 guard plan.events.withUnsafeBufferPointer({cr_timeline_queue(sound.core,$0.baseAddress,Int32($0.count),plan.frames)}) else{
-                    throw StudioError("Could not queue the next scene.")
+                    throw StudioError("Could not queue the next set.")
                 }
             }
         } catch {message=error.localizedDescription}
@@ -1584,7 +1584,7 @@ import SwiftUI
         guard !busy,ready,!recording else{return}
         do{
             let plan=try song.schedule(project:session)
-            guard !plan.events.isEmpty else{throw StudioError("Add notes or audio to the arrangement first.")}
+            guard !plan.events.isEmpty else{throw StudioError("Add notes or audio to Song first.")}
             for tr in song.tracks where tr.plugin != nil {
                 guard sound.chain.padInstruments[tr.strip] != nil else{throw StudioError("Restore the instrument on "+tr.name+".")}
             }
