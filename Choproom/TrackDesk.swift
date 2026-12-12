@@ -870,7 +870,7 @@ private final class PartGestureView:UIView,UIGestureRecognizerDelegate {
         if gestureRecognizer===edge{return !locked && onEdge(touch.location(in:self))}
         return true
     }
-    func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer)->Bool {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer:UIGestureRecognizer)->Bool {
         if gestureRecognizer===edge {
             let v=edge.velocity(in:self)
             return abs(v.x)>=abs(v.y)
