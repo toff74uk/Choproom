@@ -1549,7 +1549,7 @@ private struct SongSampleDesk:View{
     @State private var origin=0.0
     @State private var addMarker=false
     @State private var repeatPreview=false
-    @State private var clipScope=true
+    @State private var clipScope=false
     @State private var chopKey=0
     @State private var livePreview=false
     @State private var auditionWork:Task<Void,Never>?
@@ -1575,7 +1575,16 @@ private struct SongSampleDesk:View{
         }
         return keys.sorted()
     }
-    private var canEdit:Bool {editingClip ? studio.canEditClipChops:!studio.playing}
+    private var canEdit:Bool {editingClip ? studio.canEditClipChops:track.kind == .oneShot ? studio.canEditOneShot:!studio.playing}
+    private func showSliceSource() {
+        clipScope=false;auditionWork?.cancel();studio.stopChopPreview()
+        if let asset=pad.sample{studio.selectSample(asset)}
+    }
+    private func addSliceMode(){showSliceSource();addMarker.toggle()}
+    private func sliceSource(_ method:ChopMethod,count:Int?=nil){
+        showSliceSource();addMarker=false
+        studio.regenerateChops(method,assist:assists.settings,changing:{if let count{$0.equalCount=count}})
+    }
     private var clipNote:SongNote? {editingClip ? currentClip?.notes.first(where:{$0.key==chopKey}):nil}
     private var remainingTicks:Int? {editingClip ? currentClip.map{max(1,$0.length-(clipNote?.tick ?? 0))}:nil}
     private func selectChop(_ key:Int,audition:Bool=false) {
@@ -1653,8 +1662,12 @@ private struct SongSampleDesk:View{
         }
     }
     private func updateRegion(_ change:(inout SongSampleRegion)->Void){
-        guard !studio.playing,let source else{return}
-        if let c=clip,track.kind == .audio,let old=clipRegion {
+        guard canEdit,let source else{return}
+        if track.kind == .oneShot,let old=studio.oneShotRegion(track.id) {
+            var r=old;change(&r)
+            r=snappedRegion(r,original:old,source:source,limits:0...source.frames,assist:assists.settings)
+            if r != old{studio.editOneShot(track.id,region:r)}
+        }else if let c=clip,track.kind == .audio,let old=clipRegion {
             var r=old;change(&r)
             let next=snappedRegion(r,original:old,source:source,limits:0...source.frames,assist:assists.settings)
             guard next != old else{return}
@@ -1693,22 +1706,21 @@ private struct SongSampleDesk:View{
                 if track.kind == .chops{
                     HStack(spacing:5){
                         if currentClip != nil {
-                            Button("This part"){clipScope=true;auditionWork?.cancel();studio.stopChopPreview();chopKey=currentClip?.notes.first?.key ?? 0}
+                            Button("Part edits"){clipScope=true;addMarker=false;auditionWork?.cancel();studio.stopChopPreview();chopKey=currentClip?.notes.first?.key ?? 0}
                                 .buttonStyle(FXButtonStyle(active:editingClip))
-                            Button("Original"){
-                                clipScope=false;auditionWork?.cancel();studio.stopChopPreview()
-                                if let id=pad.sample{studio.selectSample(id)}
-                            }.buttonStyle(FXButtonStyle(active:!editingClip)).disabled(studio.playing)
+                            Button("Slice source"){showSliceSource()}
+                                .buttonStyle(FXButtonStyle(active:!editingClip)).disabled(studio.playing)
                         }
-                        Text(editingClip ? "Editing \(currentClip?.name ?? "part") · this part only":"Editing source · future parts")
-                            .font(.system(size:10,weight:.medium)).lineLimit(1).foregroundStyle(.secondary)
+                        Text("\(baseSource?.count ?? 0) slices").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                         Spacer(minLength:0)
-                        if !editingClip {
-                            Button(addMarker ? "Marker ON":"Add marker",systemImage:"plus"){addMarker.toggle()}
-                                .buttonStyle(FXButtonStyle(active:addMarker)).disabled(!canEdit)
-                            Button("Auto chop",systemImage:"scissors"){studio.regenerateChops(.transient,assist:assists.settings)}
-                                .buttonStyle(FXButtonStyle()).disabled(!canEdit)
-                        }
+                        Button(addMarker && !editingClip ? "Add slice ON":"Add slice",systemImage:"plus"){addSliceMode()}
+                            .buttonStyle(FXButtonStyle(active:addMarker && !editingClip)).disabled(studio.playing || baseSource==nil || (baseSource?.count ?? 16)>=16)
+                        Button("Auto slice",systemImage:"scissors"){sliceSource(.transient)}
+                            .buttonStyle(FXButtonStyle()).disabled(studio.playing || baseSource==nil)
+                        Menu("Equal slices"){ForEach([4,8,16],id:\.self){n in Button("\(n) slices"){sliceSource(.equal,count:n)}}}
+                            .buttonStyle(FXButtonStyle()).disabled(studio.playing || baseSource==nil)
+                        Button("Undo",systemImage:"arrow.uturn.backward"){showSliceSource();studio.recallChops(redo:false)}
+                            .buttonStyle(FXButtonStyle()).disabled(studio.playing || studio.undoChops.isEmpty)
                         if editingClip,studio.playing {
                             TimelineView(.periodic(from:.now,by:0.25)){_ in
                                 Text(studio.preparingStretch ? "Preparing HQ audio" : cr_timeline_pending(studio.sound.core) ? "Queued for next bar":"Live part edits")
@@ -1753,7 +1765,7 @@ private struct SongSampleDesk:View{
                     }.frame(height:34)
 
                 }else{
-                    let r=clipRegion ?? SongSampleRegion(asset:s.id,start:pad.region(in:s)?.start ?? 0,end:pad.region(in:s)?.end ?? s.frames,pitch:pad.semitones,reverse:pad.reverse,stretch:pad.playbackMode == .stretch)
+                    let r=studio.oneShotRegion(track.id) ?? clipRegion ?? SongSampleRegion(asset:s.id,start:pad.region(in:s)?.start ?? 0,end:pad.region(in:s)?.end ?? s.frames,pitch:pad.semitones,reverse:pad.reverse,stretch:pad.playbackMode == .stretch)
                     ChopWave(studio:studio,source:s,span:$span,origin:$origin,touched:{_ in
                         var audition=r
                         if track.kind == .audio && audition.stretch && currentClip != nil{audition.fit = .note}
@@ -1763,13 +1775,20 @@ private struct SongSampleDesk:View{
                             if side==0{region.start=min(region.end-1,max(0,frame))}
                             else{region.end=min(s.frames,max(region.start+1,frame))}
                         }
-                    },assist:assists.settings,handlesEnabled:!studio.playing)
+                    },assist:assists.settings,handlesEnabled:canEdit)
                     HStack(spacing:5){
                         ParameterKnob(label:"Start",readout:String(format:"%.3fs",Double(r.start)/Double(sampleRate)),value:Binding(get:{Double(r.start)},set:{v in updateRegion{$0.start=min($0.end-1,max(0,Int(v.rounded())))}}),range:0...Double(max(1,s.frames-1)),entryScale:.seconds(0...Double(max(1,s.frames-1))))
                         ParameterKnob(label:"End",readout:String(format:"%.3fs",Double(r.end)/Double(sampleRate)),value:Binding(get:{Double(r.end)},set:{v in updateRegion{$0.end=min(s.frames,max($0.start+1,Int(v.rounded())))}}),range:1...Double(max(2,s.frames)),entryScale:.seconds(1...Double(max(2,s.frames))))
                         ParameterKnob(label:"Pitch",readout:String(format:"%+d st",r.pitch),value:Binding(get:{Double(r.pitch)},set:{v in updateRegion{$0.pitch=Int(v.rounded())}}),range:-24...24)
-                        Toggle("Reverse",isOn:Binding(get:{r.reverse},set:{v in updateRegion{$0.reverse=v}})).toggleStyle(.button)
-                        Toggle("Stretch",isOn:Binding(get:{r.stretch},set:{v in updateRegion{$0.stretch=v}})).toggleStyle(.button)
+                        Button(r.reverse ? "Reverse ON":"Reverse"){updateRegion{$0.reverse.toggle()}}
+                            .buttonStyle(FXButtonStyle(active:r.reverse))
+                        Button(r.stretch ? "HQ Stretch":"Repitch"){updateRegion{$0.stretch.toggle()}}
+                            .buttonStyle(FXButtonStyle(active:r.stretch))
+                        if track.kind == .oneShot {
+                            ParameterKnob(label:"Length",readout:"\(r.stretchPercent ?? 100)%",value:Binding(get:{Double(r.stretchPercent ?? 100)},set:{v in
+                                updateRegion{$0.stretchPercent=Int(v.rounded());$0.stretch=true}
+                            }),range:25...400)
+                        }
                         Spacer(minLength:0)
                         Button("Preview",systemImage:"speaker.wave.2"){
                             var audition=r
@@ -1777,7 +1796,19 @@ private struct SongSampleDesk:View{
                             studio.previewSongRegion(audition,noteTicks:currentClip?.notes.first?.length,clipTicks:currentClip?.length)
                         }
                         Button("Stop",systemImage:"stop.fill"){studio.stopChopPreview()}
-                    }.font(.caption).buttonStyle(.bordered).disabled(studio.playing)
+                    }.font(.caption).buttonStyle(.bordered).disabled(!canEdit)
+                    if track.kind == .oneShot {
+                        HStack{
+                            Text("Track sound · all hits using this sample")
+                            Spacer()
+                            if studio.playing {
+                                TimelineView(.periodic(from:.now,by:0.15)){_ in
+                                    Text(studio.trackRecording != nil ? "Finish recording to edit" : studio.preparingStretch || cr_timeline_pending(studio.sound.core) ? "Waiting for part switch" : studio.preparingOneShot ? "Preparing HQ audio…" : cr_sound_edit_pending(studio.sound.core) ? "Applying…" : "Live · next hit")
+                                        .foregroundStyle(Paint.wave)
+                                }
+                            }
+                        }.font(.caption2).foregroundStyle(.secondary)
+                    }
                     if track.kind == .audio,let c=clip,c.track==track.id,let n=c.notes.first {
                         audioEventControls(c,n)
                     }
@@ -1855,14 +1886,8 @@ private struct SongSampleDesk:View{
                     Button("Nudge later 1 ms"){nudgeChop(44)}
                 }.disabled(!canEdit || selectedChop==nil)
                 if !editingClip {
-                    Menu{
-                        Button("Add marker"){addMarker.toggle()}
-                        Button("Auto chop transients"){studio.regenerateChops(.transient,assist:assists.settings)}
-                        ForEach([4,8,16],id:\.self){n in Button("\(n) equal"){studio.regenerateChops(.equal,assist:assists.settings,changing:{$0.equalCount=n})}}
-                        Button("Merge"){studio.editChops{$0.remove(boundary:part+1)}}.disabled(part+1>=s.count)
-                        Button("Undo"){studio.recallChops(redo:false)}.disabled(studio.undoChops.isEmpty)
-                    }label:{Label(addMarker ? "Add marker ON":"Chop tools",systemImage:"scissors")}
-                        .disabled(!canEdit)
+                    Button("Merge",systemImage:"arrow.left.and.right"){studio.editChops{$0.remove(boundary:part+1)}}
+                        .buttonStyle(FXButtonStyle()).disabled(!canEdit || part+1>=s.count)
                 }
                 Spacer(minLength:0)
             }.font(.caption2)

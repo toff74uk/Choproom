@@ -203,6 +203,7 @@ struct CRPreparedTimeline {
     int count;
     int64_t length;
     bool loop;
+    uint64_t scheduleSignature;
     struct CRPreparedTimeline *next;
 };
 typedef CRPreparedTimeline TimelineSwap;
@@ -255,13 +256,14 @@ struct CREngine {
     float bus[CR_PADS][2][CR_BLOCK];
     uint64_t active, wet, solos;
     PreparedEvent *timeline;
-    _Atomic(TimelineSwap *) pendingTimeline, retiredTimeline;
+    _Atomic(TimelineSwap *) pendingTimeline, pendingSoundEdit, retiredTimeline;
     atomic_bool timelineStop;
     int timelineCount,timelineIndex;
     int64_t timelineLength,timelineFrame;
     bool timelineLoop,timelinePlaying;
     uint32_t timelineRandom;
     _Atomic int64_t visibleTimeline;
+    _Atomic uint64_t visibleScheduleSignature;
     int32_t timelineNotes[CR_PADS][128];
 
 };
@@ -360,7 +362,7 @@ CREngine *cr_create(void) {
     if (!e) return NULL;
     atomic_init(&e->head, 0); atomic_init(&e->tail, 0);
     atomic_flag_clear(&e->stretchLock);
-    atomic_init(&e->pendingTimeline,NULL);atomic_init(&e->retiredTimeline,NULL);atomic_init(&e->timelineStop,false);
+    atomic_init(&e->pendingTimeline,NULL);atomic_init(&e->pendingSoundEdit,NULL);atomic_init(&e->visibleScheduleSignature,0);atomic_init(&e->retiredTimeline,NULL);atomic_init(&e->timelineStop,false);
     atomic_init(&e->auditionFrame, -1); atomic_init(&e->visibleStep, -1);atomic_init(&e->visibleTimeline,-1); atomic_init(&e->nearest, 0);atomic_init(&e->visibleSection,-1);
     for (int i = 0; i < CR_PADS; i++) {
         e->pads[i].clip=-1;atomic_init(&e->synthBend[i],0);atomic_init(&e->synthWheel[i],0);e->synthBendRate[i]=1;
@@ -384,6 +386,7 @@ static void reap_timeline_swaps(CREngine *e) {
 }
 static void cancel_timeline_swap(CREngine *e) {
     free_timeline_swaps(atomic_exchange(&e->pendingTimeline,NULL));
+    free_timeline_swaps(atomic_exchange(&e->pendingSoundEdit,NULL));
     reap_timeline_swaps(e);
 }
 void cr_destroy(CREngine *e) {
@@ -864,24 +867,47 @@ CRPreparedTimeline *cr_prepare_timeline(CREngine *e,const CRTrackEvent *events,i
     p->events=count?calloc((size_t)count,sizeof(*p->events)):NULL;
     if(count&&!p->events){free(p);return NULL;}
     p->count=count;p->length=length;p->loop=loop;
+    // Compute off-thread so the callback can reject stale or structurally
+    // changed plans in constant time without walking the event list.
+    uint64_t signature=UINT64_C(14695981039346656037);
+    signature=(signature^(uint64_t)length)*UINT64_C(1099511628211);
+    signature=(signature^(uint64_t)loop)*UINT64_C(1099511628211);
+    signature=(signature^(uint64_t)count)*UINT64_C(1099511628211);
     bool ok=true;
     for(int i=0;i<count;i++){
-        p->events[i].event=events[i];
+        CRTrackEvent v=events[i];
+        const uint64_t keys[]={ (uint64_t)v.frame,(uint64_t)v.strip,(uint64_t)v.token,(uint64_t)v.note,(uint64_t)v.release,(uint64_t)v.chancePlusOne };
+        for(unsigned k=0;k<sizeof(keys)/sizeof(keys[0]);k++)signature=(signature^keys[k])*UINT64_C(1099511628211);
+        p->events[i].event=v;
         p->events[i].audio=prepare_event(e,events[i],&ok);
         if(!ok){free_timeline_swaps(p);return NULL;}
     }
+    p->scheduleSignature=signature;
     return p;
 }
 void cr_discard_timeline(CRPreparedTimeline *plan){free_timeline_swaps(plan);}
 bool cr_queue_prepared_timeline(CREngine *e,CRPreparedTimeline *p) {
     if(!p)return false;
     if(!e||!p->loop){free_timeline_swaps(p);return false;}
+    free_timeline_swaps(atomic_exchange(&e->pendingSoundEdit,NULL));
     free_timeline_swaps(atomic_exchange(&e->pendingTimeline,p));reap_timeline_swaps(e);
     return true;
 }
 bool cr_timeline_queue(CREngine *e,const CRTrackEvent *events,int count,int64_t length) {
     return cr_queue_prepared_timeline(e,cr_prepare_timeline(e,events,count,length,true));
 }
+// A sound-only plan keeps the event order, count, tokens and musical times.
+// The render thread adopts it without resetting the transport or releasing voices.
+bool cr_queue_sound_edit(CREngine *e,CRPreparedTimeline *p) {
+    if(!p)return false;
+    if(!e||atomic_load(&e->pendingTimeline)||atomic_load(&e->timelineStop)||
+       atomic_load(&e->visibleScheduleSignature)!=p->scheduleSignature){
+        free_timeline_swaps(p);return false;
+    }
+    free_timeline_swaps(atomic_exchange(&e->pendingSoundEdit,p));reap_timeline_swaps(e);
+    return true;
+}
+bool cr_sound_edit_pending(const CREngine *e){return e && atomic_load(&e->pendingSoundEdit)!=NULL;}
 bool cr_timeline_pending(const CREngine *e){return e && atomic_load(&e->pendingTimeline)!=NULL;}
 void cr_timeline_stop(CREngine *e) {
     if(!e)return;
@@ -894,6 +920,7 @@ bool cr_install_timeline(CREngine *e,CRPreparedTimeline *p) {
     cancel_timeline_swap(e);atomic_store(&e->timelineStop,false);
     free_events(e->timeline,e->timelineCount);
     e->timeline=p->events;e->timelineCount=p->count;e->timelineLength=p->length;e->timelineLoop=p->loop;
+    atomic_store(&e->visibleScheduleSignature,p->scheduleSignature);
     free(p);e->timelineIndex=0;e->timelineFrame=0;e->timelinePlaying=false;
     atomic_store(&e->visibleTimeline,-1);return true;
 }
@@ -1264,6 +1291,23 @@ static bool timeline_chance(CREngine *e,uint8_t chance) {
     x^=x<<13;x^=x>>17;x^=x<<5;e->timelineRandom=x;
     return (uint64_t)x*100/((uint64_t)UINT32_MAX+1)<(unsigned)(chance-1);
 }
+static void retire_timeline(CREngine *e,TimelineSwap *p) {
+    TimelineSwap *retired=atomic_load(&e->retiredTimeline);
+    do {p->next=retired;} while(!atomic_compare_exchange_weak(&e->retiredTimeline,&retired,p));
+}
+static void apply_sound_edit(CREngine *e) {
+    TimelineSwap *p=atomic_exchange(&e->pendingSoundEdit,NULL);
+    if(!p)return;
+    if(e->timelinePlaying && !atomic_load(&e->pendingTimeline) &&
+       p->length==e->timelineLength && p->loop==e->timelineLoop && p->count==e->timelineCount &&
+       atomic_load(&e->visibleScheduleSignature)==p->scheduleSignature) {
+        // A sound edit must not insert, remove or retime events. Existing tokens
+        // and release events remain aligned; sounding voices retain their audio.
+        PreparedEvent *old=e->timeline;
+        e->timeline=p->events;p->events=old;
+    }
+    retire_timeline(e,p);
+}
 static void timeline_tick(CREngine *e) {
     if(!e->timelinePlaying)return;
     if(e->timelineLoop && atomic_load(&e->pendingTimeline)) {
@@ -1274,10 +1318,10 @@ static void timeline_tick(CREngine *e) {
                 timeline_notes_off(e);
                 PreparedEvent *old=e->timeline;int oldCount=e->timelineCount;
                 e->timeline=p->events;e->timelineCount=p->count;e->timelineLength=p->length;
+                atomic_store(&e->visibleScheduleSignature,p->scheduleSignature);
                 e->timelineFrame=0;e->timelineIndex=0;p->events=old;p->count=oldCount;
                 // No malloc/free in the render callback. Producer reclaims replaced plans.
-                TimelineSwap *retired=atomic_load(&e->retiredTimeline);
-                do {p->next=retired;} while(!atomic_compare_exchange_weak(&e->retiredTimeline,&retired,p));
+                retire_timeline(e,p);
             }
         }
     }
@@ -1681,6 +1725,7 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
     }
     if(!e->prepared) {e->eventCount=0;e->offset=0;consume(e);}
     e->prepared=false;
+    apply_sound_edit(e);
     for(uint64_t mask=e->activeGroups;mask;mask &= mask-1) {
         Submix *g=e->groups[__builtin_ctzll(mask)];
         memset(g->channels[0],0,frames*sizeof(float));memset(g->channels[1],0,frames*sizeof(float));

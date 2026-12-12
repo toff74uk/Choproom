@@ -38,10 +38,12 @@ struct SongSampleRegion:Codable,Equatable {
     var reverse=false
     var stretch=false
     var fit:ChopFit?
+    var stretchPercent:Int? // optional, preserves old session compatibility
+    var stretchRatio:Double {Double(min(400,max(25,stretchPercent ?? 100)))/100}
     var timing:ChopFit {fit ?? .natural}
     func valid(in project:Session)->Bool {
         guard let sample=project.samples.first(where:{$0.id==asset}) else{return false}
-        return ChopRegion(start:start,end:end).valid(frames:sample.frames) && (-24...24).contains(pitch)
+        return ChopRegion(start:start,end:end).valid(frames:sample.frames) && (-24...24).contains(pitch) && (25...400).contains(stretchPercent ?? 100)
     }
     func fittedFrames(ticks:Int,tempo:Double)->Int32 {
         Int32(max(1,min(Double(Int32.max), (Double(ticks)*Double(sampleRate)*60/(4*tempo)).rounded())))
@@ -178,7 +180,7 @@ struct TrackSong:Codable {
                 else if tr.kind == .instrument {if n.region != nil{return false}}
                 else {
                     guard let r=n.region,let a=project.samples.first(where:{$0.id==r.asset}),
-                          ChopRegion(start:r.start,end:r.end).valid(frames:a.frames),(-24...24).contains(r.pitch) else{return false}
+                          ChopRegion(start:r.start,end:r.end).valid(frames:a.frames),(-24...24).contains(r.pitch),(25...400).contains(r.stretchPercent ?? 100) else{return false}
                 }
             }
         }
@@ -246,6 +248,19 @@ struct TrackSong:Codable {
         n.length=r.timing.ticks(note:n.length,remaining:clipLength-n.tick)
         n.gateSample=true
     }
+    // A One Shot has one sound. Change that sound in all its parts, but
+    // never replace hits pinned to a different asset or another track.
+    // Note timing, probability, ratchets, velocity and IDs are untouched.
+    mutating func setOneShotRegion(track id:UUID,region:SongSampleRegion)throws {
+        guard track(id)?.kind == .oneShot else{throw StudioError("Select a One Shot track.")}
+        for i in clips.indices where clips[i].track==id {
+            for j in clips[i].notes.indices where clips[i].notes[j].region?.asset==region.asset {
+                var updated=region
+                updated.fit=clips[i].notes[j].region?.fit
+                clips[i].notes[j].region=updated
+            }
+        }
+    }
     mutating func setChop(clip id:UUID,key:Int,region:SongSampleRegion,addAtStart:Bool=false)throws {
         guard let i=clips.firstIndex(where:{$0.id==id}),track(clips[i].track)?.kind == .chops,
               (0..<128).contains(key) else{throw StudioError("Select a chop part first.")}
@@ -297,7 +312,7 @@ struct TrackSong:Codable {
         } else if let r=note.region {
             guard let index=project.samples.firstIndex(where:{$0.id==r.asset}) else{throw StudioError("An audio source is missing.")}
             v.clip=Int32(index);v.start=Int32(r.start);v.end=Int32(r.end);v.semitones=Int32(r.pitch)
-            v.reverse=r.reverse;v.stretch=r.stretch
+            v.reverse=r.reverse;v.stretch=r.stretch;v.durationRatio=Float(r.stretchRatio)
             if r.timing.fitted {
                 v.stretch=true;v.fitFrames=r.fittedFrames(ticks:note.length,tempo:project.tempo)
             }else if track.kind == .audio && r.stretch {

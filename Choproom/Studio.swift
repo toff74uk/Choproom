@@ -500,12 +500,12 @@ import SwiftUI
         var voice=CRPad()
         voice.clip=Int32(index);voice.start=Int32(region.start);voice.end=Int32(region.end)
         voice.level=0.65;voice.semitones=Int32(region.pitch);voice.reverse=region.reverse
-        voice.stretch=region.stretch;voice.durationRatio=1;voice.loop=repeatPreview
+        voice.stretch=region.stretch;voice.durationRatio=Float(region.stretchRatio);voice.loop=repeatPreview
         if let ticks=region.timing.previewTicks(note:noteTicks,clip:clipTicks){
             voice.stretch=true;voice.fitFrames=region.fittedFrames(ticks:ticks,tempo:session.tempo)
         }
         stopChopPreview()
-        let frames=voice.fitFrames>0 ? voice.fitFrames:voice.end-voice.start
+        let frames=voice.fitFrames>0 ? voice.fitFrames:Int32(max(1,(Double(voice.end-voice.start)*Double(voice.durationRatio)).rounded()))
         if voice.stretch && (frames != voice.end-voice.start || voice.semitones != 0) {
             preparingPreview=true
             let worker=stretchWorker,engine=sound,request=voice
@@ -1160,6 +1160,9 @@ import SwiftUI
     private var previewSerial = -1
     private var playingClipIDs:[UUID]=[]
     private var liveChopWork:Task<Void,Never>?
+    private var oneShotWork:Task<Void,Never>?
+    @Published private(set) var preparingOneShot=false
+    private func cancelOneShotWork(){oneShotWork?.cancel();oneShotWork=nil;preparingOneShot=false}
     private let stretchWorker=StretchWorker()
     private var timelineStretchWork:Task<Void,Never>?
     private var previewStretchWork:Task<Void,Never>?
@@ -1170,6 +1173,59 @@ import SwiftUI
         timelineStretchWork?.cancel();timelineStretchWork=nil;preparingStretch=false
     }
     var canEditClipChops:Bool {!playing || (jamPlayback && trackRecording==nil)}
+    var canEditOneShot:Bool {!playing || (trackPlayback && trackRecording==nil && !preparingStretch && !cr_timeline_pending(sound.core))}
+    func oneShotRegion(_ id:UUID)->SongSampleRegion? {
+        guard let tr=song.track(id),tr.kind == .oneShot else{return nil}
+        let p=session.pads[tr.strip]
+        guard let asset=p.sample,let source=session.samples.first(where:{$0.id==asset}),
+              let r=p.region(in:source) else{return nil}
+        return SongSampleRegion(asset:asset,start:r.start,end:r.end,pitch:p.semitones,
+                                reverse:p.reverse,stretch:p.playbackMode == .stretch,
+                                stretchPercent:p.stretchPercent)
+    }
+    func editOneShot(_ id:UUID,region:SongSampleRegion) {
+        guard canEditOneShot,let tr=song.track(id),tr.kind == .oneShot,
+              session.pads[tr.strip].sample==region.asset,region.valid(in:session) else{return}
+        // The edit changes only the source sound, never sequence timing.
+        var r=region;r.fit=nil
+        do {
+            var draft=song
+            try draft.setOneShotRegion(track:id,region:r)
+            guard draft.valid(in:session) else{throw StudioError("Invalid One Shot settings.")}
+            var p=session.pads[tr.strip]
+            p.chopRegion=ChopRegion(start:r.start,end:r.end);p.semitones=r.pitch
+            p.reverse=r.reverse;p.sampleMode=r.stretch ? .stretch:.repitch
+            p.stretchPercent=r.stretchPercent
+            session.pads[tr.strip]=p;session.trackSong=draft
+            syncPad(tr.strip);changed()
+            if trackPlayback && playing {queueOneShotSound()}
+        }catch{message=error.localizedDescription}
+    }
+    private func queueOneShotSound() {
+        // Debounce continuous drags; spectral rendering stays off the audio thread.
+        cancelOneShotWork();preparingOneShot=true
+        oneShotWork=Task { [weak self] in
+            do{try await Task.sleep(for:.milliseconds(90))}catch{return}
+            guard let self,!Task.isCancelled else{return}
+            defer{if !Task.isCancelled{self.preparingOneShot=false;self.oneShotWork=nil}}
+            guard self.canEditOneShot,self.trackPlayback,self.playing else{return}
+            let ids=self.playingClipIDs
+            do{
+                let plan=try self.song.schedule(project:self.session,launch:ids.isEmpty ? nil:ids)
+                let engine=self.sound
+                let prepared:OpaquePointer?
+                if plan.needsStretchPreparation {
+                    let rendered=await self.stretchWorker.timeline(engine,plan)
+                    guard !Task.isCancelled,self.canEditOneShot,self.playing,self.playingClipIDs==ids else{return}
+                    prepared=rendered?.take()
+                }else{
+                    prepared=plan.events.withUnsafeBufferPointer{cr_prepare_timeline(engine.core,$0.baseAddress,Int32($0.count),plan.frames,plan.loop)}
+                }
+                guard let prepared else{throw StudioError("Could not prepare the edited sound.")}
+                guard cr_queue_sound_edit(engine.core,prepared) else{throw StudioError("Sound saved. The running sequence has changed; this edit will apply on the next playback.")}
+            }catch{self.message=error.localizedDescription}
+        }
+    }
     var song:TrackSong {session.trackSong ?? TrackSong()}
     func changeSong(_ change:(inout TrackSong)throws->Void) {
         guard session.trackSong != nil,!trackPlayback else{return}
@@ -1333,7 +1389,7 @@ import SwiftUI
         guard !playing,let tr=song.track(trackID),tr.kind != .instrument,
               let slot=tr.renderStrip(padKey),let sample=session.samples.first(where:{$0.id==asset}) else{return}
         var p=session.pads[slot];p.sample=asset;p.slice=0;p.chopRegion=ChopRegion(start:0,end:sample.frames)
-        p.sampleMode = .repitch;p.semitones=0;p.reverse=false
+        p.sampleMode = .repitch;p.semitones=0;p.reverse=false;p.stretchPercent=nil
         if tr.kind == .drumRack {p.customName=sample.name}
         session.pads[slot]=p;selectSongTrack(trackID);selectSample(asset);syncPad(slot)
         changed()
@@ -1390,7 +1446,7 @@ import SwiftUI
                 if let clip{TrackSong.applyTiming(&note,clipLength:clip.length)}
                 return note
             }else if let r=p.region(in:source){region=r}
-            note.region=SongSampleRegion(asset:asset,start:region.start,end:region.end,pitch:pitch,reverse:reverse,stretch:stretch)
+            note.region=SongSampleRegion(asset:asset,start:region.start,end:region.end,pitch:pitch,reverse:reverse,stretch:stretch,stretchPercent:track.kind == .oneShot ? p.stretchPercent:nil)
         }
         return note
     }
@@ -1457,7 +1513,7 @@ import SwiftUI
     }
     func armLiveRecording(_ id:UUID) {
         guard trackPlayback,playing,trackRecording==nil,!preparingStretch,
-              !cr_timeline_pending(sound.core),let part=song.clip(id),
+              !preparingOneShot,!cr_sound_edit_pending(sound.core),!cr_timeline_pending(sound.core),let part=song.clip(id),
               recordablePart(track:part.track,preferred:id)==id else{
             message="Select a playable part and wait for any queued Jam change first.";return
         }
@@ -1505,7 +1561,7 @@ import SwiftUI
         let token=previewSerial
         do {
             let event=try song.nativeEvent(note:note,track:tr,project:session,token:token)
-            let frames=event.fitFrames>0 ? event.fitFrames:Int32((Double(event.end-event.start)*Double(event.durationRatio>0 ? event.durationRatio:1)).rounded())
+            let frames=event.fitFrames>0 ? event.fitFrames:Int32(max(1,(Double(event.end-event.start)*Double(event.durationRatio>0 ? event.durationRatio:1)).rounded()))
             if event.clip>=0,event.stretch,(frames != event.end-event.start || event.semitones != 0) {
                 if let cached=cr_cached_audio(sound.core,event.clip,event.start,event.end,event.semitones,event.reverse,frames) {
                     guard cr_track_hit_prepared(sound.core,event,cached) else{message="Audio command queue full. Try the pad again.";return nil}
@@ -1590,6 +1646,7 @@ import SwiftUI
     }
     func launchJam(_ ids:[UUID]) {
         guard ready,!busy,trackRecording==nil else{return}
+        cancelOneShotWork()
         liveChopWork?.cancel();liveChopWork=nil
         cancelTimelinePreparation()
         if ids.isEmpty {if jamPlayback{stopTrackSong()};return}
@@ -1627,7 +1684,7 @@ import SwiftUI
         }else if trackSeen{stopTrackSong()}
     }
     func stopTrackSong(){
-        cancelTimelinePreparation();stopChopPreview()
+        cancelOneShotWork();cancelTimelinePreparation();stopChopPreview()
         guard trackPlayback else{return}
         finishLiveRecording(relaunch:false)
         liveChopWork?.cancel();liveChopWork=nil;playingClipIDs=[]

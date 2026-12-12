@@ -188,6 +188,9 @@ CRPreparedTimeline *cr_prepare_timeline(CREngine *e,const CRTrackEvent *events,i
 void cr_discard_timeline(CRPreparedTimeline *plan);
 bool cr_install_timeline(CREngine *e,CRPreparedTimeline *plan); // suspended graph only
 bool cr_queue_prepared_timeline(CREngine *e,CRPreparedTimeline *plan);
+// Sound-only replacement: identical event times/count/tokens, next render block, no seek.
+bool cr_queue_sound_edit(CREngine *e,CRPreparedTimeline *plan);
+bool cr_sound_edit_pending(const CREngine *e);
 bool cr_timeline_set(CREngine *e,const CRTrackEvent *events,int count,int64_t length,bool loop);
 bool cr_timeline_play(CREngine *e);
 // Producer submits a copy; the render thread adopts it at a bar or loop boundary.

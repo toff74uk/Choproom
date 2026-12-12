@@ -684,6 +684,32 @@ static void live_jam_switch_tests(void) {
     cr_destroy(e);
     puts("Jam live bar switch, latest selection and priority stop passed.");
 }
+static void live_sound_edit_tests(void) {
+    CREngine *e=cr_create();assert(e);
+    float wave[1024];for(int i=0;i<512;i++){wave[i*2]=wave[i*2+1]=i<256?.2f:.6f;}
+    assert(cr_load(e,0,wave,512));
+    assert(cr_pad(e,0,(CRPad){.clip=0,.end=512,.level=.5f}));
+    CRTrackEvent events[2]={
+        {.frame=0,.strip=0,.token=1,.clip=0,.start=0,.end=512,.velocity=1,.durationRatio=1},
+        {.frame=1024,.strip=0,.token=2,.clip=0,.start=0,.end=512,.velocity=1,.durationRatio=1}};
+    for(int loop=0;loop<2;loop++) {
+        assert(cr_timeline_set(e,events,2,2048,loop!=0));assert(cr_timeline_play(e));
+        cr_render(e,left,right,256);
+        assert(cr_timeline_frame(e)==256);
+        assert(fabsf(left[64]-.1f)<.0001f);
+        CRTrackEvent edited[2]={events[0],events[1]};edited[0].reverse=edited[1].reverse=true;
+        CRPreparedTimeline *plan=cr_prepare_timeline(e,edited,2,2048,loop!=0);
+        assert(plan && cr_queue_sound_edit(e,plan));assert(cr_sound_edit_pending(e));
+        cr_render(e,left,right,1024);
+        assert(cr_timeline_frame(e)==1280 && !cr_sound_edit_pending(e));
+        // The already sounding hit retains its forward tail. Only the next
+        // event plays the newly reversed sample, without a transport restart.
+        assert(fabsf(left[64]-.3f)<.0001f);
+        assert(fabsf(left[832]-.3f)<.0001f);
+        cr_timeline_stop(e);cr_render(e,left,right,1024);
+    }
+    cr_destroy(e);puts("Live One Shot sound swaps preserve Song/Jam phase and affect subsequent triggers.");
+}
 static void long_echo_timing_tests(void) {
     // Verify the delay itself, not just the UI: impulses at the exact beat
     // offset on master, channel and bus, with tempo and free-time changes.
@@ -942,6 +968,7 @@ int main(void) {
     hq_polyphonic_stretch_tests();
     selected_chop_fit_tests();
     live_jam_switch_tests();
+    live_sound_edit_tests();
     extended_delay_tests();
     long_echo_timing_tests();
     extended_limiter_tests();

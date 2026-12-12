@@ -668,6 +668,37 @@ import CoreMIDI
         let decoded=try JSONDecoder().decode(SongNote.self,from:Data(#"{"id":"ABCD0000-0000-0000-0000-000000000001","tick":0,"length":2,"key":60,"velocity":0.8}"#.utf8))
         XCTAssertEqual(decoded.chancePercent,100);XCTAssertNil(decoded.gateSample)
     }
+    func testOneShotEditsPreserveTimingAndOtherSamples() throws {
+        var project=Session();project.tempo=120
+        let sample=Sample(id:UUID(),name:"Hit",file:"hit.wav",frames:44100,peaks:[0.4],attacks:[0,44100],cuts:[0,44100])
+        let other=Sample(id:UUID(),name:"Other",file:"other.wav",frames:44100,peaks:[0.4],attacks:[0,44100],cuts:[0,44100])
+        project.samples=[sample,other]
+        let tr=SongTrack(name:"Sampler",kind:.oneShot,strip:0)
+        let separate=SongTrack(name:"Other",kind:.oneShot,strip:1)
+        let original=SongSampleRegion(asset:sample.id,start:0,end:44100)
+        let different=SongSampleRegion(asset:other.id,start:0,end:44100)
+        let a=SongNote(tick:0,length:2,key:0,velocity:0.6,region:original)
+        let b=SongNote(tick:4,length:3,key:0,region:different)
+        let c=SongClip(track:tr.id,name:"First",position:0,length:16,notes:[a,b])
+        let d=SongClip(track:separate.id,name:"Separate",position:0,length:16,notes:[a])
+        var song=TrackSong(tracks:[tr,separate],clips:[c,d])
+        let before=try song.schedule(project:project)
+        var edited=original;edited.start=100;edited.reverse=true;edited.stretch=true;edited.stretchPercent=150;edited.pitch=3
+        try song.setOneShotRegion(track:tr.id,region:edited)
+        XCTAssertEqual(song.clip(c.id)?.notes.first?.id,a.id)
+        XCTAssertEqual(song.clip(c.id)?.notes.first?.region,edited)
+        XCTAssertEqual(song.clip(c.id)?.notes.last?.region,different)
+        XCTAssertEqual(song.clip(d.id)?.notes.first?.region,original)
+        let after=try song.schedule(project:project)
+        XCTAssertEqual(before.events.map(\.frame),after.events.map(\.frame))
+        XCTAssertEqual(before.events.map(\.token),after.events.map(\.token))
+        let hit=try XCTUnwrap(after.events.first{!$0.release && $0.strip==0})
+        XCTAssertTrue(hit.reverse);XCTAssertTrue(hit.stretch)
+        XCTAssertEqual(hit.durationRatio,1.5)
+        XCTAssertEqual(hit.semitones,3)
+        XCTAssertTrue(after.needsStretchPreparation)
+    }
+
     func testClipChopFitAndIndependentRegions() throws {
         var p=Session();p.tempo=120
         var source=Sample(id:UUID(),name:"Disco",file:"disco.wav",frames:176400,peaks:[0.4],attacks:[0,22050,44100,176400],cuts:[22050,44100,176400])

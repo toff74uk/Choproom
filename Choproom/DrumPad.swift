@@ -239,7 +239,9 @@ struct KnobEntryScale {
         guard entered.isFinite else{return nil}
         let tolerance=5.000001e-9
         guard entered>=range.lowerBound-tolerance,entered<=range.upperBound+tolerance else{return nil}
-        let value=min(range.upperBound,max(range.lowerBound,entered))
+        let endpointTolerance=min(tolerance,(range.upperBound-range.lowerBound)/2)
+        let value=abs(entered-range.upperBound)<=endpointTolerance ? range.upperBound:
+            abs(entered-range.lowerBound)<=endpointTolerance ? range.lowerBound:min(range.upperBound,max(range.lowerBound,entered))
         switch mapping {
         case .linear:
             let span=range.upperBound-range.lowerBound
