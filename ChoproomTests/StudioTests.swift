@@ -286,6 +286,24 @@ import CoreMIDI
         XCTAssertEqual((1+126*(try XCTUnwrap(velocity.fraction(for:"64")))).rounded(),64)
     }
 
+    func testFXTimingUnitsAndLongDelayRecall() throws {
+        XCTAssertEqual(FXTiming.milliseconds.display(2500,bpm:120,inBeats:true),5,accuracy:1e-9)
+        XCTAssertEqual(FXTiming.beats.display(5,bpm:124,inBeats:false),5*60000/124,accuracy:1e-9)
+        for bpm in [40.0,90,120,124,240] {
+            for timing in FXTiming.allCases {
+                let raw=timing == .hertz ? 0.5:timing == .beats ? 5:120.0
+                let value=timing.display(raw,bpm:bpm,inBeats:true)
+                XCTAssertEqual(timing.native(value,bpm:bpm,inBeats:true),raw,accuracy:1e-9)
+            }
+        }
+        var delay=DelaySettings();delay.beats=8;delay.time=12000
+        XCTAssertTrue(delay.valid)
+        let restored=try JSONDecoder().decode(DelaySettings.self,from:JSONEncoder().encode(delay))
+        XCTAssertEqual(restored.beats,8);XCTAssertEqual(restored.time,12000)
+        XCTAssertEqual(restored.native.beats,8)
+        delay.beats=9;XCTAssertFalse(delay.valid)
+    }
+
     func testLightStudioTerminologyKeepsSavedFormatCompatible() throws {
         // User-facing vocabulary must not change the persisted model keys or
         // legacy raw values used by existing projects.

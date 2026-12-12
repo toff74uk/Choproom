@@ -857,9 +857,9 @@ import SwiftUI
         changed()
     }
     func setPadRack(_ n: Int, _ rack: Rack) {
+        guard cr_pad_fx(sound.core,Int32(n),rack.native) else{message="Unable to update the channel effects. Audio memory or the control queue is full.";return}
         capture(n,nil,nil,session.pads[n].fx ?? Rack(),rack)
-        session.pads[n].fx = rack
-        cr_pad_fx(sound.core,Int32(n),rack.native); changed()
+        session.pads[n].fx = rack;changed()
     }
     func prepareInstrumentStrip(_ n: Int) async {
         guard session.pads[n].instrumentNote != nil, sound.chain.padInstruments[n] == nil, !busy else { return }
@@ -906,8 +906,9 @@ import SwiftUI
         changed()
     }
     func setMasterRack(_ rack: Rack) {
+        guard cr_mix(sound.core,rack.native) else{message="Unable to update mastering effects. Audio memory or the control queue is full.";return}
         capture(64,nil,nil,session.rack,rack)
-        session.rack = rack; cr_mix(sound.core,rack.native); changed()
+        session.rack = rack;changed()
     }
     func fx(_ key: WritableKeyPath<Rack,Double>, _ value: Double) {
         session.rack[keyPath:key] = value; cr_mix(sound.core, session.rack.native); changed()

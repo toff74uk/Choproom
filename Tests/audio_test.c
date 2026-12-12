@@ -660,6 +660,40 @@ static void live_jam_switch_tests(void) {
     cr_destroy(e);
     puts("Jam live bar switch, latest selection and priority stop passed.");
 }
+static void long_echo_timing_tests(void) {
+    // Verify the delay itself, not just the UI: impulses at the exact beat
+    // offset on master, channel and bus, with tempo and free-time changes.
+    for(int route=0;route<4;route++) {
+        CREngine *e=cr_create();assert(e);
+        int bpm=route==0?120:route==1?60:route==2?40:124;
+        double beats=route==0?5:route==1?3:8;
+        CRMix fx={.cutoff=18000,.delay=1,.echo={.enabled=true,.sync=route!=3,.beats=(float)beats,
+            .timeMS=2500,.feedback=0,.lowCut=20,.highCut=18000}};
+        assert(cr_clock(e,bpm,0,0));
+        float sample[1024]={0};
+        for(int i=0;i<128;i++){sample[2*i]=.5f;sample[2*i+1]=.5f;}
+        assert(cr_load(e,0,sample,512));
+        assert(cr_pad(e,0,(CRPad){.clip=0,.end=512,.level=1,.busPlusOne=route==2?1:0}));
+        if(route==0 || route==3)assert(cr_mix(e,fx));
+        else if(route==1)assert(cr_pad_fx(e,0,fx));
+        else assert(cr_group(e,0,true,true,1,fx,true));
+        assert(cr_hit(e,0,1));
+        int expected=(int)llround(route==3?CR_RATE*2.5:CR_RATE*60.*beats/bpm);
+        double before=0,at=0;
+        for(int base=0;base<expected+512;base+=256){
+            cr_render(e,left,right,256);
+            for(int i=0;i<256;i++){
+                double energy=(double)left[i]*left[i]+(double)right[i]*right[i];
+                int f=base+i;
+                if(f<expected)before+=energy;
+                else if(f<expected+128)at+=energy;
+            }
+        }
+        printf("Long delay route %d at %d BPM: expected %d frames, pre %.8f, echo %.8f\n",route,bpm,expected,before,at);
+        assert(before<1e-6 && at>.001);
+        cr_destroy(e);
+    }
+}
 static void extended_delay_tests(void) {
     static float signal[N],a[N],b[N],c[N],d[N];
     memset(signal,0,sizeof(signal));signal[0]=.5f;
@@ -885,6 +919,7 @@ int main(void) {
     selected_chop_fit_tests();
     live_jam_switch_tests();
     extended_delay_tests();
+    long_echo_timing_tests();
     extended_limiter_tests();
     synth_performance_tests();
     timeline_event_controls_tests();

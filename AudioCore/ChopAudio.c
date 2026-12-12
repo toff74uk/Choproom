@@ -5,7 +5,7 @@
 #include <math.h>
 
 enum { VOICES = 32, QUEUE = 4096, ECHO = 88201, COMB = 2000, DIFF = 600, PREDELAY = 8821 };
-enum { PEAK_STRIDE = 64 };
+enum { PEAK_STRIDE = 64, LONG_ECHO = CR_RATE*12+CR_RATE*40/1000+4 };
 typedef struct { float *data; int frames; bool owned; float *extrema; } Clip;
 extern bool cr_hq_stretch(const float *source,int inputFrames,float *dest,int outputFrames,int semitones,bool reverse);
 struct CRPreparedAudio {
@@ -41,6 +41,7 @@ typedef struct {
     uint16_t pages[8];
     Kind kind; int index, bank; double a, b; CRPad pad; CRMix mix; CRTrackEvent track;
     CRPreparedAudio *preparedAudio;
+    float *longEcho;
 } Command;
 #include "Equalizer.inc"
 static float clampf(float x, float lo, float hi) { return fminf(hi, fmaxf(lo, x)); }
@@ -181,7 +182,8 @@ typedef struct {
     double shapePhase;
     float shapeGain;
     float echo[2][ECHO], comb[2][4][COMB], diffuser[2][2][DIFF];
-    int echoPos, combPos[2][4], diffPos[2][2];
+    float *longEcho; // Optional producer-owned extended stereo ring.
+    int echoPos, echoValid, combPos[2][4], diffPos[2][2];
     float echoLP[2],echoHP[2],echoLC,echoHC,echoDrive;
     double echoTime[2];
     float attack, release, makeup, crushLevels, crushDrive, crushFilter, crushState[2], held[2], phase;
@@ -239,6 +241,7 @@ struct CREngine {
     uint8_t spacing[CR_PATTERNS][CR_PADS], duration[CR_PATTERNS][CR_PADS], remainingGate[CR_PADS];
     int blockStart; double bpm, swing, position; int pattern, step; bool playing;
     Submix *allocatedGroups[64]; // Written by the control producer; freed after rendering stops.
+    float *allocatedEcho[129]; // Pads 0...63, master 64, buses 65...128.
     Submix *groups[64]; // Published to the renderer through a GROUP command.
     uint64_t activeGroups;
     bool prepared;
@@ -269,6 +272,24 @@ static EQFilter sat_crossover(double hz,bool hp) {
     EQFilter f=cut_design(hz,hp,12,1);
     EQSection a=f.sections[0];f.sections[0]=a;f.sections[1]=a;f.count=2;
     return f;
+}
+// Keep the long buffer published for the lifetime of the rack/engine,
+// including across automation, bypass, strip reuse and bus resets.
+static void reset_rack(RackDSP *r) {
+    float *extended=r->longEcho;
+    memset(r,0,sizeof(*r));
+    r->longEcho=extended;
+    // Zeroed valid-history counter excludes stale samples without an RT
+    // memset of the extended multi-megabyte delay buffer.
+}
+static void install_long_echo(RackDSP *r,float *extended) {
+    if(extended && r->longEcho != extended) {
+        r->longEcho=extended;
+        r->echoPos=0;r->echoValid=0;
+        memset(r->echoTime,0,sizeof(r->echoTime));
+        memset(r->echoLP,0,sizeof(r->echoLP));
+        memset(r->echoHP,0,sizeof(r->echoHP));
+    }
 }
 static void apply_mix(RackDSP *e, CRMix fx) {
     fx=effective_mix(fx);
@@ -369,6 +390,7 @@ void cr_destroy(CREngine *e) {
     if (!e) return;
     for (int i = 0; i < CR_CLIPS; i++) if (e->clips[i].owned) { free(e->clips[i].data); free(e->clips[i].extrema); }
     for(int i=0;i<64;i++) free(e->allocatedGroups[i]);
+    for(int i=0;i<129;i++) free(e->allocatedEcho[i]);
     cancel_timeline_swap(e);free_events(e->timeline,e->timelineCount);
     for(int i=0;i<STRETCH_CACHE_ENTRIES;i++)if(e->stretchCache[i]){
         free(e->stretchCache[i]->data);free(e->stretchCache[i]);
@@ -581,14 +603,25 @@ static bool send(CREngine *e, Command c) {
     e->queue[head] = c; atomic_store_explicit(&e->head, next, memory_order_release);
     return true;
 }
+// Producer only: a synchronized delay must fit even at the minimum
+// supported tempo (40 BPM). Never allocate in process_rack or recall.
+static bool prepare_long_echo(CREngine *e,int target,CRMix fx) {
+    CRDelay d=fx.echo;
+    if(!d.enabled || e->allocatedEcho[target])return true;
+    double maximumMS=d.sync ? 1500.*clampf(d.beats,.125f,8.f):clampf(d.timeMS,1,12000);
+    if(maximumMS+40 <= (ECHO-2)*1000./CR_RATE)return true;
+    e->allocatedEcho[target]=calloc((size_t)LONG_ECHO*2,sizeof(float));
+    return e->allocatedEcho[target]!=NULL;
+}
 bool cr_group(CREngine *e,int slot,bool enabled,bool audible,float gain,CRMix fx,bool reset) {
     if(slot<0 || slot>=64) return false;
     if(enabled && !e->allocatedGroups[slot]) {
         e->allocatedGroups[slot]=calloc(1,sizeof(Submix));
         if(!e->allocatedGroups[slot]) return false;
     }
+    if(enabled && !prepare_long_echo(e,65+slot,fx))return false;
     return send(e,(Command){.kind=GROUP,.index=slot,.bank=enabled,.a=gain,.b=audible,
-                            .pad={.gate=reset},.mix=fx});
+                            .pad={.gate=reset},.mix=fx,.longEcho=e->allocatedEcho[65+slot]});
 }
 bool cr_perform(CREngine *e,int target,int param,float value) {
     if(target<0 || target>64 || param<0 || param>=15 || (target==64 && param<2)) return false;
@@ -607,7 +640,8 @@ bool cr_scene_automation(CREngine *e,int scene,int target,int param,const float 
 }
 bool cr_pad(CREngine *e,int n,CRPad p) { return n>=0 && n<CR_PADS && send(e,(Command){.kind=SET_PAD,.index=n,.pad=p}); }
 bool cr_pad_fx(CREngine *e,int n,CRMix fx) {
-    return n>=0 && n<CR_PADS && send(e,(Command){.kind=PAD_FX,.index=n,.mix=fx});
+    return n>=0 && n<CR_PADS && prepare_long_echo(e,n,fx) &&
+        send(e,(Command){.kind=PAD_FX,.index=n,.mix=fx,.longEcho=e->allocatedEcho[n]});
 }
 bool cr_pattern_beats(CREngine *e,int b,int beats) {
     return b>=0 && b<CR_PATTERNS && beats>=1 && beats<=32 &&
@@ -746,7 +780,9 @@ void cr_scale_output(CREngine *e,float *left,float *right,int frames) {
         e->peakFrames=0;
     }
 }
-bool cr_mix(CREngine *e,CRMix fx) { return send(e,(Command){.kind=MIX,.mix=fx}); }
+bool cr_mix(CREngine *e,CRMix fx) {
+    return prepare_long_echo(e,64,fx) && send(e,(Command){.kind=MIX,.mix=fx,.longEcho=e->allocatedEcho[64]});
+}
 bool cr_clock(CREngine *e,double bpm,double swing,int p) {
     return p>=0 && p<CR_PATTERNS && send(e,(Command){.kind=CLOCK,.index=p,.a=bpm,.b=swing});
 }
@@ -1219,7 +1255,7 @@ static void set_rack(CREngine *e,int n,CRMix m) {
                 if (has_fx(m)) {
                     apply_mix(&e->strips[n],m); e->wet |= bit;
                 } else if (e->wet & bit) {
-                    memset(&e->strips[n],0,sizeof(RackDSP)); e->wet &= ~bit;
+                    reset_rack(&e->strips[n]); e->wet &= ~bit;
                 }
 }
 static void recall(CREngine *e,int n) {
@@ -1332,7 +1368,8 @@ static void consume(CREngine *e) {
                 if(!c.bank) {e->activeGroups &= ~bit;e->groups[c.index]=NULL;break;}
                 Submix *g=e->allocatedGroups[c.index];e->groups[c.index]=g;
                 bool wet=has_fx(c.mix);
-                if(c.pad.gate || (g->wet && !wet)) memset(&g->rack,0,sizeof(g->rack));
+                if(c.pad.gate || (g->wet && !wet))reset_rack(&g->rack);
+                install_long_echo(&g->rack,c.longEcho);
                 g->wet=wet;g->audible=c.b!=0;g->gain=clampf(c.a,0,1);
                 if(wet) apply_mix(&g->rack,c.mix);
                 e->activeGroups |= bit;break;
@@ -1383,6 +1420,7 @@ static void consume(CREngine *e) {
                 break;
             }
             case PAD_FX: {
+                install_long_echo(&e->strips[c.index],c.longEcho);
                 e->baseMix[c.index]=c.mix; recall(e,c.index);
                 break;
             }
@@ -1416,7 +1454,7 @@ static void consume(CREngine *e) {
             }
             case LIMITER_MONITOR:e->limiter.monitorMode=c.index;break;
             case OUTPUT_LEVEL:e->outputLevel=(float)c.a;break;
-            case MIX: e->baseMix[64]=c.mix; recall(e,64); break;
+            case MIX: install_long_echo(&e->master,c.longEcho);e->baseMix[64]=c.mix; recall(e,64); break;
             case CLOCK: {
                 if(e->pattern!=c.index) {memset(e->admitted,0,sizeof(e->admitted));e->nextPhase=12;}
                 double phase=e->position/step_length(e);
@@ -1713,6 +1751,9 @@ static void rack_order(uint64_t packed,int order[11]) {
 static void process_rack(RackDSP *e,double bpm,double beatStart,float *left,float *right,int frames,bool master,ScopeTap *scope) {
     int order[11];rack_order(e->mix.effectOrder,order);
     int echoFrames=(int)(CR_RATE*30./bpm);
+    int echoSize=e->longEcho?LONG_ECHO:ECHO;
+    float *echo[2]={e->longEcho?e->longEcho:e->echo[0],
+                    e->longEcho?e->longEcho+LONG_ECHO:e->echo[1]};
     float levels=powf(2,15-11*e->mix.crush);
     float threshold=powf(10,(-6-24*e->mix.compression)/20.f);
     for (int f=0;f<frames;f++) {
@@ -1728,7 +1769,7 @@ static void process_rack(RackDSP *e,double bpm,double beatStart,float *left,floa
         bool capture=e->phase<=0;
         if(capture) e->phase+=1;
         e->phase-=clampf(e->mix.crusher.rate,200,CR_RATE)/CR_RATE;
-        int read=(e->echoPos+ECHO-echoFrames)%ECHO;
+        int read=(e->echoPos+echoSize-echoFrames)%echoSize;
         for(int slot=0;slot<11;slot++) {
             int stage=order[slot];
             // Scope taps follow the effect identity, not its position in the rack.
@@ -1799,14 +1840,16 @@ static void process_rack(RackDSP *e,double bpm,double beatStart,float *left,floa
                     CRDelay d=e->mix.echo;
                     if(e->mix.delay>0 && !(e->mix.bypassMask&CR_BYPASS_DELAY)) {
                         float wet[2],dry[2]={pair[0],pair[1]};
-                        double frames=d.sync ? CR_RATE*60./bpm*clampf(d.beats,.125f,2.f) : CR_RATE*clampf(d.timeMS,1,1999)/1000.;
+                        double frames=d.sync ? CR_RATE*60./bpm*clampf(d.beats,.125f,8.f) : CR_RATE*clampf(d.timeMS,1,12000)/1000.;
                         for(int ch=0;ch<2;ch++) {
-                            double target=fmax(1,fmin(ECHO-2,frames+(ch&&!d.pingPong?CR_RATE*clampf(d.spreadMS,0,40)/1000.:0)));
+                            double target=fmax(1,fmin(echoSize-2,frames+(ch&&!d.pingPong?CR_RATE*clampf(d.spreadMS,0,40)/1000.:0)));
                             if(e->echoTime[ch]<=0)e->echoTime[ch]=target;
                             e->echoTime[ch]+=.001*(target-e->echoTime[ch]);
                             int delay=(int)e->echoTime[ch];double frac=e->echoTime[ch]-delay;
-                            int a=(e->echoPos+ECHO-delay)%ECHO,b=(a+ECHO-1)%ECHO;
-                            float tap=(float)(e->echo[ch][a]*(1-frac)+e->echo[ch][b]*frac);
+                            int a=(e->echoPos+echoSize-delay)%echoSize,b=(a+echoSize-1)%echoSize;
+                            float newer=delay<=e->echoValid?echo[ch][a]:0;
+                            float older=delay+1<=e->echoValid?echo[ch][b]:0;
+                            float tap=(float)(newer*(1-frac)+older*frac);
                             e->echoHP[ch]+=e->echoLC*(tap-e->echoHP[ch]);
                             e->echoLP[ch]+=e->echoHC*(tap-e->echoHP[ch]-e->echoLP[ch]);
                             wet[ch]=e->echoLP[ch];
@@ -1816,14 +1859,14 @@ static void process_rack(RackDSP *e,double bpm,double beatStart,float *left,floa
                             float input=d.pingPong?(ch==0?(dry[0]+dry[1])*.5f:0):dry[ch];
                             float f=wet[d.pingPong?1-ch:ch]*feedback;
                             if(d.drive>0)f=tanhf(f*e->echoDrive)/e->echoDrive;
-                            e->echo[ch][e->echoPos]=clampf(input+f,-4,4);
+                            echo[ch][e->echoPos]=clampf(input+f,-4,4);
                             pair[ch]=dry[ch]*(1-mix)+wet[ch]*mix;
                         }
-                    } else for(int ch=0;ch<2;ch++){e->echo[ch][e->echoPos]=0;e->echoHP[ch]=0;e->echoLP[ch]=0;}
+                    } else for(int ch=0;ch<2;ch++){echo[ch][e->echoPos]=0;e->echoHP[ch]=0;e->echoLP[ch]=0;}
                 } else {
                     for(int ch=0;ch<2;ch++){
-                        float x=pair[ch],wet=e->echo[ch][read];
-                        e->echo[ch][e->echoPos]=x*e->mix.delay+wet*.38f;
+                        float x=pair[ch],wet=echoFrames<=e->echoValid?echo[ch][read]:0;
+                        echo[ch][e->echoPos]=x*e->mix.delay+wet*.38f;
                         pair[ch]=(e->mix.bypassMask&CR_BYPASS_DELAY)?x:x+wet;
                     }
                 }
@@ -1862,7 +1905,8 @@ static void process_rack(RackDSP *e,double bpm,double beatStart,float *left,floa
         mod_advance(&e->chorus,e->mix.chorus);
         mod_advance(&e->flanger,e->mix.flanger);
         phaser_advance(&e->phaser,e->mix.phaser);
-        e->echoPos=(e->echoPos+1)%ECHO;
+        e->echoPos=(e->echoPos+1)%echoSize;
+        if(e->echoValid<echoSize-1)e->echoValid++;
         e->prePos=(e->prePos+1)%PREDELAY;
     }
 }

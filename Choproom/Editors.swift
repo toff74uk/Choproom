@@ -452,6 +452,57 @@ struct ValueSlider: View {
     }
 }
 
+// Timing units share one conversion model across tracks, buses and master.
+// Except for explicitly synchronized processors, entering a beat value stores
+// its equivalent physical duration at the current song tempo.
+enum FXTiming:CaseIterable {
+    case milliseconds,seconds,hertz,beats
+    static func beatMS(_ bpm:Double)->Double{60000/min(240,max(40,bpm))}
+    func display(_ raw:Double,bpm:Double,inBeats:Bool)->Double {
+        let ms=Self.beatMS(bpm)
+        switch self {
+        case .milliseconds:return inBeats ? raw/ms:raw
+        case .seconds:return inBeats ? raw*1000/ms:raw
+        case .hertz:return inBeats ? 1000/(raw*ms):raw
+        case .beats:return inBeats ? raw:raw*ms
+        }
+    }
+    func native(_ value:Double,bpm:Double,inBeats:Bool)->Double {
+        let ms=Self.beatMS(bpm)
+        switch self {
+        case .milliseconds:return inBeats ? value*ms:value
+        case .seconds:return inBeats ? value*ms/1000:value
+        case .hertz:return inBeats ? 1000/(value*ms):value
+        case .beats:return inBeats ? value:value/ms
+        }
+    }
+    func range(_ limits:ClosedRange<Double>,bpm:Double,inBeats:Bool)->ClosedRange<Double> {
+        let a=display(limits.lowerBound,bpm:bpm,inBeats:inBeats),b=display(limits.upperBound,bpm:bpm,inBeats:inBeats)
+        return min(a,b)...max(a,b)
+    }
+    func text(_ raw:Double,bpm:Double,inBeats:Bool)->String {
+        let v=display(raw,bpm:bpm,inBeats:inBeats)
+        if inBeats{return String(format:"%.4g beat%@",v,abs(v-1)<1e-6 ? "":"s")}
+        if self == .seconds{return String(format:"%.2f s",v)}
+        if self == .hertz{return String(format:"%.2f Hz",v)}
+        return String(format:v<10 ? "%.2f ms":"%.0f ms",v)
+    }
+}
+struct FXTimingKnob:View {
+    let label:String
+    @Binding var value:Double
+    let range:ClosedRange<Double>,timing:FXTiming,bpm:Double,inBeats:Bool
+    var logarithmic=false
+    var body:some View {
+        ParameterKnob(label:label,readout:timing.text(value,bpm:bpm,inBeats:inBeats),
+                      value:Binding(get:{timing.display(value,bpm:bpm,inBeats:inBeats)},set:{v in
+                          value=min(range.upperBound,max(range.lowerBound,timing.native(v,bpm:bpm,inBeats:inBeats)))
+                      }),range:timing.range(range,bpm:bpm,inBeats:inBeats),logarithmic:logarithmic,
+                      entryScale:.actual(timing.range(range,bpm:bpm,inBeats:inBeats),logarithmic:logarithmic,
+                                         unit:inBeats ? "beats":timing == .seconds ? "s":timing == .hertz ? "Hz":"ms"))
+    }
+}
+
 struct ParameterKnob: View {
     let label: String, readout: String
     @Binding var value: Double
@@ -716,6 +767,7 @@ struct EffectsView: View {
     @State private var showLimiter:Bool
     @State private var editingOrder = false
     @State private var displayMode=FXDisplayMode.spectrum
+    @AppStorage("fx.timeInBeats") private var timeInBeats=false
     @State private var eqNode = EQNode.one
     @State private var scopeOwner = UUID()
     init(studio: Studio, pad: Int? = nil, busID: UUID? = nil, initialEffect: RackEffect? = nil, initialLimiter: Bool = false) {
@@ -918,6 +970,11 @@ struct EffectsView: View {
         ParameterKnob(label: title, readout: String(format: format, binding.wrappedValue),
                       value: binding, range: range, logarithmic: log)
     }
+    private func timeKnob(_ title:String,_ binding:Binding<Double>,_ range:ClosedRange<Double>,
+                          _ timing:FXTiming = .milliseconds,log:Bool=false)->some View {
+        FXTimingKnob(label:title,value:binding,range:range,timing:timing,bpm:studio.session.tempo,
+                     inBeats:timeInBeats,logarithmic:log)
+    }
     private func satBinding(_ key:WritableKeyPath<SaturationSettings,Double>) -> Binding<Double> {
         Binding(get:{ (rack.saturation ?? SaturationSettings())[keyPath:key] },set:{ value in
             var next=rack, s=rack.saturation ?? SaturationSettings()
@@ -1013,8 +1070,8 @@ struct EffectsView: View {
         } else if effect == .compression {
             knob("Threshold", compressorBinding(\.threshold), -60...0, "%.1f dB")
             knob("Ratio", compressorBinding(\.ratio), 1...20, "%.1f:1", log: true)
-            knob("Attack", compressorBinding(\.attack), 0.1...200, "%.1f ms", log: true)
-            knob("Release", compressorBinding(\.release), 10...2000, "%.0f ms", log: true)
+            timeKnob("Attack",compressorBinding(\.attack),0.1...200,log:true)
+            timeKnob("Release",compressorBinding(\.release),10...2000,log:true)
             knob("Knee", compressorBinding(\.knee), 0...24, "%.1f dB")
             knob("Makeup", compressorBinding(\.makeup), -12...24, "%+.1f dB")
             wetKnob(effect)
@@ -1048,22 +1105,23 @@ struct EffectsView: View {
             }
         } else if effect == .chorus || effect == .flanger {
             let flange=effect == .flanger
-            knob("Rate",modulationBinding(effect,\.rate),0.01...10,"%.2f Hz",log:true)
-            knob("Depth",modulationBinding(effect,\.depth),0...(flange ? 8.0 : 10.0),"%.1f ms")
-            knob("Delay",modulationBinding(effect,\.delayMS),(flange ? 0.5 : 5.0)...(flange ? 8.0 : 30.0),"%.1f ms")
+            timeKnob("Rate",modulationBinding(effect,\.rate),0.01...10,.hertz,log:true)
+            timeKnob("Depth",modulationBinding(effect,\.depth),0...(flange ? 8.0 : 10.0))
+            timeKnob("Delay",modulationBinding(effect,\.delayMS),(flange ? 0.5 : 5.0)...(flange ? 8.0 : 30.0))
             knob("Feedback",modulationBinding(effect,\.feedback),-0.85...0.85,"%+.2f")
             knob("Spread",modulationBinding(effect,\.width),0...1,"%.2f")
             wetKnob(effect)
         } else if effect == .phaser {
-            knob("Rate",phaseBinding(\.rate),0.01...10,"%.2f Hz",log:true)
+            timeKnob("Rate",phaseBinding(\.rate),0.01...10,.hertz,log:true)
             knob("Depth",phaseBinding(\.depth),0...1,"%.2f")
             knob("Centre",phaseBinding(\.centre),80...6000,"%.0f Hz",log:true)
             knob("Feedback",phaseBinding(\.feedback),-0.8...0.8,"%+.2f")
             knob("Spread",phaseBinding(\.width),0...1,"%.2f")
             wetKnob(effect)
         } else if effect == .shape {
-            fxChoice("Sync", selection: shapeBinding(\.beats), values: [0.25,0.5,1.0,2.0,4.0,8.0]) { b in
-                b < 1 ? "1/"+String(Int(4/b)) : String(format:"%g beat",b)
+            timeKnob("Cycle",shapeBinding(\.beats),0.0625...16,.beats,log:true)
+            fxChoice("Cycle preset",selection:shapeBinding(\.beats),values:[0.0625,0.125,0.25,0.5,1,2,3,4,5,6,8,12,16]){b in
+                FXTiming.beats.text(b,bpm:studio.session.tempo,inBeats:timeInBeats)
             }
             knob("Phase",shapeBinding(\.phase),0...1,"%.2f")
             wetKnob(effect)
@@ -1074,33 +1132,33 @@ struct EffectsView: View {
             knob("Low-pass", crusherBinding(\.cutoff), 200...20000, "%.0f Hz", log: true)
             wetKnob(effect)
         } else if effect == .delay {
-            Button(echo.sync ? "SYNC":"FREE"){editEcho{$0.sync.toggle()}}.buttonStyle(FXButtonStyle(active:echo.sync))
-            if echo.sync {
-                fxChoice("Division",selection:echoBinding(\.beats),values:[0.125,0.25,1.0/3,0.375,0.5,2.0/3,0.75,1,1.5,2],width:90){b in
-                    switch b{
-                    case 0.125:return "1/32"
-                    case 0.25:return "1/16"
-                    case 1.0/3:return "1/8 T"
-                    case 0.375:return "1/16 D"
-                    case 0.5:return "1/8"
-                    case 2.0/3:return "1/4 T"
-                    case 0.75:return "1/8 D"
-                    case 1:return "1/4"
-                    case 1.5:return "1/4 D"
-                    default:return "1/2"
-                    }
+            Button(echo.sync ? "SYNC":"FREE"){
+                let beatMS=FXTiming.beatMS(studio.session.tempo)
+                let wasSynced=echo.sync
+                editEcho{d in
+                    if d.sync {d.time=min(12000,max(1,d.beats*beatMS))}
+                    else{d.beats=min(8,max(0.125,d.time/beatMS))}
+                    d.sync.toggle()
                 }
-            } else {knob("Time",echoBinding(\.time),1...1999,"%.0f ms",log:true)}
+                timeInBeats = !wasSynced
+            }.buttonStyle(FXButtonStyle(active:echo.sync))
+            if echo.sync {
+                timeKnob("Time",echoBinding(\.beats),DelaySettings.beatRange,.beats,log:true)
+                fxChoice("Beat preset",selection:echoBinding(\.beats),
+                         values:[0.125,0.25,1.0/3,0.375,0.5,2.0/3,0.75,1,1.5,2,3,4,5,6,7,8],width:90){b in
+                    FXTiming.beats.text(b,bpm:studio.session.tempo,inBeats:timeInBeats)
+                }
+            }else{timeKnob("Time",echoBinding(\.time),DelaySettings.timeRange,log:true)}
             Button(echo.pingPong ? "PING PONG":"STEREO"){editEcho{$0.pingPong.toggle()}}.buttonStyle(FXButtonStyle(active:echo.pingPong))
             knob("Feedback",echoBinding(\.feedback),0...0.95,"%.2f")
             knob("Low cut",echoBinding(\.lowCut),20...2000,"%.0f Hz",log:true)
             knob("High cut",echoBinding(\.highCut),200...20000,"%.0f Hz",log:true)
-            if !echo.pingPong{knob("Spread",echoBinding(\.spread),0...40,"%.0f ms")}
+            if !echo.pingPong{timeKnob("Spread",echoBinding(\.spread),0...40)}
             knob("Colour",echoBinding(\.drive),0...1,"%.2f")
             wetKnob(effect)
         } else if effect == .reverb {
-            knob("Decay", roomBinding(\.decay), 0.2...12, "%.2f s", log: true)
-            knob("Pre-delay", roomBinding(\.preDelay), 0...200, "%.0f ms")
+            timeKnob("Decay",roomBinding(\.decay),0.2...12,.seconds,log:true)
+            timeKnob("Pre-delay",roomBinding(\.preDelay),0...200)
             knob("Size", roomBinding(\.size), 0.5...1.4, "%.2f×")
             knob("Damping", roomBinding(\.damping), 500...18000, "%.0f Hz", log: true)
             knob("Low-cut", roomBinding(\.lowCut), 20...1000, "%.0f Hz", log: true)
@@ -1239,7 +1297,7 @@ struct EffectsView: View {
             if isMaster && showLimiter {
                 if let settings=studio.session.limiter {
                     LimiterPanel(studio:studio,settings:settings,compact:true,
-                                 displayHeight:min(180,max(70,height*0.38)))
+                                 displayHeight:min(180,max(70,height*0.38)),inBeats:timeInBeats)
                 }else{
                     VStack(spacing:8){
                         Text("Master limiter").font(.headline)
@@ -1286,6 +1344,10 @@ struct EffectsView: View {
                     .lineLimit(1).minimumScaleFactor(0.7)
             }
             HStack(spacing:3){addMenu;orderButton}
+            Button(timeInBeats ? "Units: beats":"Units: time"){
+                timeInBeats.toggle()
+            }.buttonStyle(FXButtonStyle(active:timeInBeats))
+                .accessibilityLabel("Effect time units").accessibilityValue(timeInBeats ? "Beats":"Milliseconds, seconds or hertz")
             ScrollView(.vertical){
                 LazyVStack(alignment:.leading,spacing:3){
                     ForEach(chainEffects,id:\.self){effect in
@@ -2121,6 +2183,7 @@ private struct LimiterPanel: View {
     let settings: MasterLimit
     var compact = false
     var displayHeight: CGFloat = 130
+    var inBeats=false
     @State private var monitor=0
     @State private var advanced=true
     @State private var loudnessMode=2
@@ -2170,7 +2233,7 @@ private struct LimiterPanel: View {
                     HStack(spacing: 4) {
                         ParameterKnob(label: "Input", readout: String(format: "%+.1f dB", settings.drive), value: bind(\.drive), range: -12...24)
                         ParameterKnob(label: "Ceiling", readout: String(format:settings.truePeak == true ? "%.1f dBTP":"%.1f dBFS",settings.ceiling), value: bind(\.ceiling), range: -12...0)
-                        ParameterKnob(label: "Release", readout: String(format: "%.0f ms", settings.release), value: bind(\.release), range: 10...2000, logarithmic: true)
+                        FXTimingKnob(label:"Release",value:bind(\.release),range:10...2000,timing:.milliseconds,bpm:studio.session.tempo,inBeats:inBeats,logarithmic:true)
                     }
                     HStack(spacing:4) {
                         Button("Advanced"){advanced.toggle()}.buttonStyle(FXButtonStyle(active:advanced))
@@ -2179,7 +2242,7 @@ private struct LimiterPanel: View {
                     }
                     if advanced {
                         HStack(spacing:4) {
-                            ParameterKnob(label:"Hold",readout:String(format:"%.0f ms",settings.hold),value:bind(\.hold),range:0...200)
+                            FXTimingKnob(label:"Hold",value:bind(\.hold),range:0...200,timing:.milliseconds,bpm:studio.session.tempo,inBeats:inBeats)
                             ParameterKnob(label:"Stereo link",readout:settings.truePeak == true ? "100% TP":String(format:"%.0f%%",settings.link*100),value:bind(\.link),range:0...1,entryScale:.linear(0...100,unit:"%"))
                                 .disabled(settings.truePeak == true)
                             Button(settings.dcFilter == true ? "DC ON":"DC OFF"){var n=settings;n.dcFilter=settings.dcFilter != true;studio.setLimiter(n)}
@@ -2193,9 +2256,9 @@ private struct LimiterPanel: View {
                         if settings.truePeak == true {
                             fxChoice("Oversampling", selection: Binding(get:{settings.oversampling},set:{v in var n=settings;n.factor=v;studio.setLimiter(n)}), values: [4,8,16], width: 76) { "\($0)×" }
                                 .disabled(studio.playing)
-                            fxChoice("Lookahead", selection: Binding(get:{settings.lookaheadHop},set:{v in var n=settings;n.guardHop=v;studio.setLimiter(n)}), values: [128,192,256], width: 76) { String(format:"%.1f ms",Double($0)*1000/44100) }
+                            fxChoice("Lookahead", selection: Binding(get:{settings.lookaheadHop},set:{v in var n=settings;n.guardHop=v;studio.setLimiter(n)}), values: [128,192,256], width: 76) { FXTiming.milliseconds.text(Double($0)*1000/44100,bpm:studio.session.tempo,inBeats:inBeats) }
                                 .disabled(studio.playing)
-                            Text(String(format:"Delay %.1f ms",Double(settings.latencyFrames)*1000/44100)).font(.caption2).foregroundStyle(.secondary)
+                            Text("Delay "+FXTiming.milliseconds.text(Double(settings.latencyFrames)*1000/44100,bpm:studio.session.tempo,inBeats:inBeats)).font(.caption2).foregroundStyle(.secondary)
                         }
                     }.font(.caption2)
                     HStack {

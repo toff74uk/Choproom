@@ -381,8 +381,10 @@ struct ShapeSettings:Codable,Equatable {
 struct DelaySettings:Codable,Equatable {
     var sync=true,pingPong=false
     var time=350.0,beats=0.5,feedback=0.38,lowCut=120.0,highCut=6500.0,spread=0.0,drive=0.0
+    static let timeRange:ClosedRange<Double> = 1...12000
+    static let beatRange:ClosedRange<Double> = 0.125...8
     var valid:Bool {
-        (1...1999).contains(time) && (0.125...2).contains(beats) && (0...0.95).contains(feedback) &&
+        Self.timeRange.contains(time) && Self.beatRange.contains(beats) && (0...0.95).contains(feedback) &&
         (20...2000).contains(lowCut) && (200...20000).contains(highCut) && (0...40).contains(spread) && (0...1).contains(drive)
     }
     var native:CRDelay {
