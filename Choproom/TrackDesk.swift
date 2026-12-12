@@ -648,8 +648,8 @@ struct TrackDesk:View {
                                 Button("Pad FX"){rackFX=RackPadChoice(id:slot)}
                             }.buttonStyle(FXButtonStyle()).disabled(studio.playing)
                             LazyVGrid(columns:[GridItem(.adaptive(minimum:70),spacing:3)],spacing:3) {
-                                ParameterKnob(label:"Level",readout:mixerDB(p.level),value:Binding(get:{studio.session.pads[slot].level},set:{studio.mixPad(slot,\.level,$0)}),range:0...1)
-                                ParameterKnob(label:"Pan",readout:AutoControl.pan.display(p.pan),value:Binding(get:{studio.session.pads[slot].pan},set:{studio.mixPad(slot,\.pan,$0)}),range:-1...1)
+                                ParameterKnob(label:"Level",readout:mixerDB(p.level),value:Binding(get:{studio.session.pads[slot].level},set:{studio.mixPad(slot,\.level,$0)}),range:0...1,entryScale:.gain)
+                                ParameterKnob(label:"Pan",readout:AutoControl.pan.display(p.pan),value:Binding(get:{studio.session.pads[slot].pan},set:{studio.mixPad(slot,\.pan,$0)}),range:-1...1,entryScale:.pan)
                                 ParameterKnob(label:"Pitch",readout:String(format:"%+d st",p.semitones),value:Binding(get:{Double(studio.session.pads[slot].semitones)},set:{studio.mixPad(slot,\.semitones,Int($0.rounded()))}),range:-24...24)
                                 ParameterKnob(label:"Choke",readout:p.choke==0 ? "Off":String(p.choke),value:Binding(get:{Double(studio.session.pads[slot].choke)},set:{studio.mixPad(slot,\.choke,Int($0.rounded()))}),range:0...8)
                                 ParameterKnob(label:"Rack swing",readout:String(format:"%.0f%%",tr.rackSwing ?? 50),value:Binding(get:{studio.song.track(tr.id)?.rackSwing ?? 50},set:{v in studio.changeSong{draft in if let i=draft.tracks.firstIndex(where:{$0.id==tr.id}){draft.tracks[i].rackSwing=v}}}),range:50...75)
@@ -887,10 +887,10 @@ struct SongEventControls: View {
                     .buttonStyle(.bordered).font(.caption2)
             }
             DeskDial(label:"Velocity",valueText:"\(Int((velocity*127).rounded()))",
-                     value:Binding(get:{(velocity-0.01)/0.99},set:{setVelocity((1+($0*99).rounded())/100)}),compact:true)
+                     value:Binding(get:{max(0,min(1,(velocity*127-1)/126))},set:{setVelocity(max(0.01,(1+126*$0).rounded()/127))}),compact:true,entryScale:.linear(1...127))
                 .frame(width:83)
             DeskDial(label:"Chance",valueText:"\(probability)%",
-                     value:Binding(get:{Double(probability)/100},set:{setProbability(Int(($0*100).rounded()))}),compact:true)
+                     value:Binding(get:{Double(probability)/100},set:{setProbability(Int(($0*100).rounded()))}),compact:true,entryScale:.linear(0...100,unit:"%"))
                 .frame(width:83)
             Menu {
                 ForEach([0,10,25,50,75,90,100],id:\.self){p in Button("\(p)%"){setProbability(p)}}
@@ -901,7 +901,7 @@ struct SongEventControls: View {
     private var lengthControl:some View {
         DeskDial(label:"Length",valueText:lengthLabel,
                  value:Binding(get:{Double(length-1)/Double(max(1,maxLength-1))},
-                               set:{setLength(1+Int(($0*Double(max(1,maxLength-1))).rounded()))}),compact:true)
+                               set:{setLength(min(maxLength,1+Int(($0*Double(max(1,maxLength-1))).rounded())))}),compact:true,entryScale:.linear(1...Double(max(1,maxLength)),unit:"steps"))
             .frame(width:90)
     }
 }
@@ -1011,7 +1011,7 @@ struct SongNoteDesk:View {
                     groupDial("Velocity",key:\.velocity,range:0.01...1,format:{String(Int(($0*127).rounded()))})
                     groupDial("Chance",key:\.chancePercent,range:0...100,format:{String(Int($0.rounded()))+"%"})
                     groupDial("Shift",key:\.shiftMS,range:-60...60,format:{String(format:"%+.0f ms",$0)})
-                    groupDial("Length",key:\.length,range:1...Double(max(2,current.length)),format:{String(Int($0.rounded()))+" st"})
+                    groupDial("Length",key:\.length,range:1...Double(max(2,current.length)),format:{String(Int($0.rounded()))+" steps"})
                     groupDial("Ratchets",key:\.repeatCount,range:1...8,format:{String(Int($0.rounded()))+"×"})
                     if isSample {
                         Button(selected.allSatisfy{$0.gateSample==true} ? "Gate":"Full tail"){
@@ -1108,7 +1108,8 @@ struct SongNoteDesk:View {
                 let value=min(range.upperBound,max(range.lowerBound,relative ? note[keyPath:key]+delta:target))
                 if label=="Shift"{note.microShiftMS=value.rounded()}else{note.velocity=value}
             }
-        }),compact:true,onEditingChanged:editKnob,resetValue:(label=="Shift" ? (0-range.lowerBound)/span : (100.0/127-range.lowerBound)/span)).frame(width:88)
+        }),compact:true,onEditingChanged:editKnob,resetValue:(label=="Shift" ? (0-range.lowerBound)/span : (100.0/127-range.lowerBound)/span),
+           entryScale:label=="Velocity" ? .linear(1...127):.linear(range,unit:"ms")).frame(width:88)
     }
     private func groupDial(_ label:String,key:KeyPath<SongNote,Int>,range:ClosedRange<Double>,format:@escaping(Double)->String)->some View {
         let span=range.upperBound-range.lowerBound
@@ -1121,7 +1122,8 @@ struct SongNoteDesk:View {
                 else if label=="Ratchets"{note.ratchets=value}
                 else {note.length=min(current.length-note.tick,value);if isSample{note.gateSample=true};if note.region?.timing.fitted==true{note.region?.fit = .note}}
             }
-        }),compact:true,onEditingChanged:editKnob,resetValue:label=="Chance" ? 1:0).frame(width:88)
+        }),compact:true,onEditingChanged:editKnob,resetValue:label=="Chance" ? 1:0,
+           entryScale:.linear(range,unit:label=="Chance" ? "%":label=="Length" ? "steps":"×")).frame(width:88)
     }
     private func applyPrecise() {
         guard let parameter=preciseParameter,let value=Double(preciseText.replacingOccurrences(of:",",with:".")),value.isFinite else{return}
@@ -1713,8 +1715,8 @@ private struct SongSampleDesk:View{
                         }
                     },assist:assists.settings,handlesEnabled:!studio.playing)
                     HStack(spacing:5){
-                        ParameterKnob(label:"Start",readout:String(format:"%.3fs",Double(r.start)/Double(sampleRate)),value:Binding(get:{Double(r.start)},set:{v in updateRegion{$0.start=min($0.end-1,max(0,Int(v)))}}),range:0...Double(max(1,s.frames-1)))
-                        ParameterKnob(label:"End",readout:String(format:"%.3fs",Double(r.end)/Double(sampleRate)),value:Binding(get:{Double(r.end)},set:{v in updateRegion{$0.end=min(s.frames,max($0.start+1,Int(v)))}}),range:1...Double(max(2,s.frames)))
+                        ParameterKnob(label:"Start",readout:String(format:"%.3fs",Double(r.start)/Double(sampleRate)),value:Binding(get:{Double(r.start)},set:{v in updateRegion{$0.start=min($0.end-1,max(0,Int(v.rounded())))}}),range:0...Double(max(1,s.frames-1)),entryScale:.seconds(0...Double(max(1,s.frames-1))))
+                        ParameterKnob(label:"End",readout:String(format:"%.3fs",Double(r.end)/Double(sampleRate)),value:Binding(get:{Double(r.end)},set:{v in updateRegion{$0.end=min(s.frames,max($0.start+1,Int(v.rounded())))}}),range:1...Double(max(2,s.frames)),entryScale:.seconds(1...Double(max(2,s.frames))))
                         ParameterKnob(label:"Pitch",readout:String(format:"%+d st",r.pitch),value:Binding(get:{Double(r.pitch)},set:{v in updateRegion{$0.pitch=Int(v.rounded())}}),range:-24...24)
                         Toggle("Reverse",isOn:Binding(get:{r.reverse},set:{v in updateRegion{$0.reverse=v}})).toggleStyle(.button)
                         Toggle("Stretch",isOn:Binding(get:{r.stretch},set:{v in updateRegion{$0.stretch=v}})).toggleStyle(.button)
@@ -1816,9 +1818,9 @@ private struct SongSampleDesk:View{
             }.font(.caption2)
             if let r=selectedChop {
                 HStack(spacing:5){
-                    DeskDial(label:"Start",valueText:String(format:"%.3f s",Double(r.start)/Double(sampleRate)),value:Binding(get:{Double(r.start)/Double(max(1,s.frames-1))},set:{v in editSelectedChop{$0.start=min($0.end-1,Int(v*Double(s.frames-1)))}}),compact:true).frame(minWidth:80,maxWidth:115)
-                    DeskDial(label:"End",valueText:String(format:"%.3f s",Double(r.end)/Double(sampleRate)),value:Binding(get:{Double(r.end)/Double(s.frames)},set:{v in editSelectedChop{$0.end=max($0.start+1,Int(v*Double(s.frames)))}}),compact:true).frame(minWidth:80,maxWidth:115)
-                    DeskDial(label:"Pitch",valueText:String(format:"%+d st",r.pitch),value:Binding(get:{Double(r.pitch+24)/48},set:{v in editSelectedChop{$0.pitch=Int((v*48).rounded())-24}}),compact:true).frame(minWidth:65,maxWidth:85)
+                    DeskDial(label:"Start",valueText:String(format:"%.3f s",Double(r.start)/Double(sampleRate)),value:Binding(get:{Double(r.start)/Double(max(1,s.frames-1))},set:{v in editSelectedChop{$0.start=min($0.end-1,Int((v*Double(s.frames-1)).rounded()))}}),compact:true,entryScale:.seconds(0...Double(max(1,s.frames-1)))).frame(minWidth:80,maxWidth:115)
+                    DeskDial(label:"End",valueText:String(format:"%.3f s",Double(r.end)/Double(sampleRate)),value:Binding(get:{Double(r.end)/Double(s.frames)},set:{v in editSelectedChop{$0.end=max($0.start+1,Int((v*Double(s.frames)).rounded()))}}),compact:true,entryScale:.seconds(0...Double(s.frames))).frame(minWidth:80,maxWidth:115)
+                    DeskDial(label:"Pitch",valueText:String(format:"%+d st",r.pitch),value:Binding(get:{Double(r.pitch+24)/48},set:{v in editSelectedChop{$0.pitch=Int((v*48).rounded())-24}}),compact:true,entryScale:.linear(-24...24,unit:"st")).frame(minWidth:65,maxWidth:85)
                     FXMenu(title:"Chop length",value:r.timing.title,width:86,showTitle:false,
                            options:ChopFit.allCases.map{fit in
                                FXMenuOption(title:fit.title,selected:r.timing==fit){editSelectedChop{$0.fit=fit;if fit.fitted{$0.stretch=true}}}
@@ -1850,6 +1852,7 @@ private struct SynthHardwareKnob:View {
     @Binding var value:Double
     var height:CGFloat
     var step:Double?=nil
+    var entryScale:KnobEntryScale
     @State private var origin:Double?
     private var diameter:CGFloat {min(47,max(18,height-34))}
     private var face:some View {
@@ -1872,23 +1875,25 @@ private struct SynthHardwareKnob:View {
                     face
                     VStack(alignment:.leading,spacing:2){
                         Text(label).font(.system(size:10,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.75)
-                        Text(readout).font(.system(size:10,weight:.medium,design:.monospaced)).lineLimit(1).minimumScaleFactor(0.75)
+                        KnobExactReadout(label:label,readout:readout,scale:entryScale,fraction:value,apply:apply,
+                            font:.system(size:10,weight:.medium,design:.monospaced))
                     }
                 }
             } else {
                 VStack(spacing:2){
                     Text(label).font(.system(size:11,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.75)
                     face
-                    Text(readout).font(.system(size:11,weight:.medium,design:.monospaced)).lineLimit(1).minimumScaleFactor(0.75)
+                    KnobExactReadout(label:label,readout:readout,scale:entryScale,fraction:value,apply:apply,
+                        font:.system(size:11,weight:.medium,design:.monospaced))
                 }
             }
         }.padding(.horizontal,3).frame(maxWidth:.infinity).frame(height:height)
         .background(Paint.raised,in:RoundedRectangle(cornerRadius:3))
         .contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance:0).onChanged{g in
+        .gesture(DragGesture(minimumDistance:5).onChanged{g in
             if origin==nil{origin=value};apply((origin ?? value)-g.translation.height/110)
         }.onEnded{_ in origin=nil})
-        .accessibilityElement(children:.ignore).accessibilityLabel(label).accessibilityValue(readout)
+        .accessibilityElement(children:.contain).accessibilityLabel(label).accessibilityValue(readout)
         .accessibilityAdjustableAction{d in apply(value+(d == .increment ? (step ?? 0.025):-(step ?? 0.025)))}
     }
 }
@@ -1942,7 +1947,7 @@ struct LightSynthDesk:View {
         },set:{fraction in
             let raw=low+fraction*(high-low),v=logarithmic ? exp(raw):raw
             activeParameter=label+"  "+String(format:format,v);edit{$0[keyPath:key]=v}
-        }),height:height)
+        }),height:height,entryScale:.actual(limits,logarithmic:logarithmic,unit:KnobEntryScale.unit(from:String(format:format,value))))
     }
     private func chooser<T:Hashable>(_ name:String,_ key:WritableKeyPath<SynthSettings,T>,_ choices:[T],_ title:@escaping(T)->String)->some View {
         SynthCompactChoice(title:name,value:title(settings[keyPath:key]),options:choices.map{choice in
@@ -2020,7 +2025,7 @@ struct LightSynthDesk:View {
                                 SynthHardwareKnob(label:"Octave",readout:String(format:"%+d",settings.oscillatorOctave ?? 0),
                                     value:Binding(get:{Double((settings.oscillatorOctave ?? 0)+2)/4},set:{v in
                                         let n=Int((v*4).rounded())-2;activeParameter="OSC 2 octave  \(n)";edit{$0.oscillatorOctave=n}
-                                    }),height:h,step:0.25)
+                                    }),height:h,step:0.25,entryScale:.linear(-2...2,unit:"octaves"))
                                 dial("Fine tune",\.detune,-50...50,"%+.0f ct",height:h)
                             }
                         }
@@ -2041,7 +2046,7 @@ struct LightSynthDesk:View {
                     ForEach(0..<8,id:\.self){i in
                         SynthHardwareKnob(label:"H\(i+1)",readout:String(format:"%.2f",settings.harmonics[i]),value:Binding(get:{(settings.harmonics[i]+1)/2},set:{v in
                             let x=2*v-1;activeParameter="Harmonic \(i+1)  "+String(format:"%.2f",x);edit{$0.harmonics[i]=x}
-                        }),height:full)
+                        }),height:full,entryScale:.linear(-1...1))
                     }
                 }
             } else {
@@ -2465,7 +2470,7 @@ private struct SongChannel: View {
             MixerLevelSection(studio: studio, target: track.strip, name: track.name,
                 value: Binding(get: { p.level }, set: { studio.mixPad(track.strip,\.level,$0) }))
             DeskDial(label:"Pan",valueText:AutoControl.pan.display(p.pan),
-                     value:Binding(get:{(p.pan+1)/2},set:{studio.mixPad(track.strip,\.pan,2*$0-1)}),compact:true)
+                     value:Binding(get:{(p.pan+1)/2},set:{studio.mixPad(track.strip,\.pan,2*$0-1)}),compact:true,entryScale:.pan)
                 .frame(height:24)
             Menu(studio.session.group(track.strip)?.name ?? "Master") {
                 Button("Master") {
@@ -2545,7 +2550,7 @@ private struct DrumPadChannel:View {
                 Button("FX",action:openFX).buttonStyle(FXButtonStyle())
             }.fixedSize(horizontal:true,vertical:false)
             MixerLevelSection(studio:studio,target:slot,name:studio.padTitle(slot),value:Binding(get:{p.level},set:{studio.mixPad(slot,\.level,$0)}))
-            DeskDial(label:"Pan",valueText:AutoControl.pan.display(p.pan),value:Binding(get:{(p.pan+1)/2},set:{studio.mixPad(slot,\.pan,2*$0-1)}),compact:true).frame(height:24)
+            DeskDial(label:"Pan",valueText:AutoControl.pan.display(p.pan),value:Binding(get:{(p.pan+1)/2},set:{studio.mixPad(slot,\.pan,2*$0-1)}),compact:true,entryScale:.pan).frame(height:24)
         }.padding(4).frame(width:104).frame(maxHeight:.infinity).background(Paint.panel)
     }
 }

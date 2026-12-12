@@ -255,6 +255,33 @@ import CoreMIDI
         attachment.name="Landscape scrollable synth options";attachment.lifetime = .keepAlways;add(attachment)
     }
 
+    func testKnobExactEntryUsesDisplayedUnits() throws {
+        let frequency=KnobEntryScale.actual(20...20000,logarithmic:true,unit:"Hz")
+        let f=try XCTUnwrap(frequency.fraction(for:"440 Hz"))
+        XCTAssertEqual(frequency.value(at:f),440,accuracy:0.00001)
+        XCTAssertNil(frequency.fraction(for:"0"))
+        XCTAssertNil(frequency.fraction(for:"NaN"))
+        XCTAssertNil(frequency.fraction(for:"Infinity"))
+        XCTAssertNil(frequency.fraction(for:"abc"))
+        XCTAssertNil(frequency.fraction(for:"20001"))
+        let threshold=KnobEntryScale.linear(-60...0,unit:"dB")
+        let db=try XCTUnwrap(threshold.fraction(for:"−12,5 dB"))
+        XCTAssertEqual(threshold.value(at:db),-12.5,accuracy:1e-8)
+        let seconds=KnobEntryScale.seconds(0...88200)
+        XCTAssertEqual(try XCTUnwrap(seconds.fraction(for:"1.25")),0.625,accuracy:1e-8)
+        XCTAssertEqual(try XCTUnwrap(KnobEntryScale.pan.fraction(for:"-25%")),0.375,accuracy:1e-8)
+        XCTAssertEqual(KnobEntryScale.pan.value(at:0.5),0,accuracy:1e-8)
+        XCTAssertEqual(try XCTUnwrap(KnobEntryScale.gain.fraction(for:"-6 dB")),pow(10,-6.0/20),accuracy:1e-8)
+        XCTAssertEqual(KnobEntryScale.gain.fraction(for:"-∞"),0)
+        XCTAssertEqual(try XCTUnwrap(KnobEntryScale.automatic(.resonance).fraction(for:"75")),0.75,accuracy:1e-8)
+        let bounded=KnobEntryScale.automatic(.cutoff,limits:100...1000)
+        XCTAssertEqual(bounded.value(at:0.5),sqrt(100*1000),accuracy:1e-8)
+        XCTAssertNil(bounded.fraction(for:"1200"))
+        XCTAssertEqual(KnobEntryScale.number(1.25),"1.25")
+        XCTAssertEqual(KnobEntryScale.number(0),"0")
+        XCTAssertEqual(KnobEntryScale.linear(4...4).fraction(for:"4"),0)
+    }
+
     func testLightStudioTerminologyKeepsSavedFormatCompatible() throws {
         // User-facing vocabulary must not change the persisted model keys or
         // legacy raw values used by existing projects.

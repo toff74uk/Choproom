@@ -32,7 +32,7 @@ struct ChopAssistBar:View {
                 .accessibilityLabel("Snap to transient markers").accessibilityValue(preferences.snapTransients ? "On":"Off")
             DeskDial(label:"Threshold",valueText:String(format:"%.0f dB",preferences.settings.thresholdDB),
                      value:Binding(get:{(preferences.settings.thresholdDB-3)/27},set:{preferences.thresholdDB=(3+27*$0).rounded()}),
-                     compact:true).frame(width:compact ? 92:102)
+                     compact:true,entryScale:.linear(3...30,unit:"dB")).frame(width:compact ? 92:102)
             if preferences.showTransients {
                 Text(compact ? String(count):"\(count) attacks").font(.system(size:10,weight:.medium,design:.monospaced))
                     .foregroundStyle(Paint.gold).lineLimit(1).minimumScaleFactor(0.7)
@@ -116,7 +116,7 @@ private struct ChopDesk: View {
                              value:Binding(get:{Double((options.pitch ?? 0)+24)/48},set:{fraction in
                         let pitch=Int((fraction*48).rounded())-24
                         if pitch != (options.pitch ?? 0) {studio.editChops{$0.options.pitch=pitch}}
-                    }),compact:true,onEditingChanged:chopGesture).frame(minWidth:65,maxWidth:85)
+                    }),compact:true,onEditingChanged:chopGesture,entryScale:.linear(-24...24,unit:"st")).frame(minWidth:65,maxWidth:85)
                     Menu(options.playbackMode == .stretch ? "Stretch":"Repitch"){
                         Button("Vinyl repitch"){studio.editChops{$0.options.playbackMode = .repitch}}
                         Button("Keep tempo"){studio.editChops{$0.options.playbackMode = .stretch}}
@@ -385,7 +385,8 @@ private struct ChopDesk: View {
         return DeskDial(label: title, valueText: String(format: "%.4f s", Double(frame)/Double(sampleRate)),
                         value: Binding(get: { Double(frame - bounds.lowerBound) / max(1, travel) }, set: { fraction in
                             studio.move(index,to:bounds.lowerBound+Int((fraction*travel).rounded()),assist:assists.settings)
-                        }), compact: true, onEditingChanged: chopGesture)
+                        }), compact:true,onEditingChanged:chopGesture,
+                        entryScale:.seconds(Double(bounds.lowerBound)...Double(bounds.upperBound)))
             .frame(minWidth: 70, maxWidth: 100, maxHeight: .infinity).layoutPriority(1).disabled(travel == 0)
     }
 

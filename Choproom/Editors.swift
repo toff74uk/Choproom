@@ -457,6 +457,7 @@ struct ParameterKnob: View {
     @Binding var value: Double
     let range: ClosedRange<Double>
     var logarithmic = false
+    var entryScale:KnobEntryScale?=nil
     private var lower: Double { logarithmic ? log(range.lowerBound) : range.lowerBound }
     private var upper: Double { logarithmic ? log(range.upperBound) : range.upperBound }
     var body: some View {
@@ -466,7 +467,8 @@ struct ParameterKnob: View {
         }, set: { fraction in
             let mapped = lower + fraction * (upper - lower)
             value = logarithmic ? exp(mapped) : mapped
-        })).frame(minWidth: 58, minHeight: 56)
+        }),entryScale:entryScale ?? .actual(range,logarithmic:logarithmic,unit:KnobEntryScale.unit(from:readout)))
+            .frame(minWidth: 58, minHeight: 56)
     }
 }
 struct PadSettings: View {
@@ -1714,7 +1716,9 @@ private struct PerformanceTile:View {
                     Circle().trim(from:0,to:0.75).stroke(Paint.raised,style:StrokeStyle(lineWidth:6,lineCap:.round))
                     Circle().trim(from:0,to:0.75*max(0,min(1,t))).stroke(Paint.mint,style:StrokeStyle(lineWidth:6,lineCap:.round))
                 }.rotationEffect(.degrees(135)).frame(width:46,height:46)
-                Text(c.parameter.display(value)).font(.caption.monospacedDigit())
+                KnobExactReadout(label:c.name,readout:c.parameter.display(value),
+                    scale:.automatic(c.parameter,limits:c.limits),fraction:t,
+                    apply:{studio.turn(c,c.mapped($0))},font:.caption.monospacedDigit())
             } else {
                 Image(systemName:active ? "button.horizontal.fill":"button.horizontal").font(.title2)
                 Text(active ? "Held" : "Hold").font(.caption)
@@ -1726,17 +1730,16 @@ private struct PerformanceTile:View {
         .overlay {
             if c.hold != nil {
                 PadTouch(label:c.name+", hold switch",press:{studio.hold(c)},release:{studio.lift(c)})
-            } else if c.fader != true {
-                Color.clear.contentShape(Rectangle())
-                    .gesture(DragGesture(minimumDistance:0).onChanged {g in
-                        if start==nil {start=t}
-                        studio.turn(c,c.mapped((start ?? t)-g.translation.height/140))
-                    }.onEnded {_ in start=nil})
-                    .accessibilityElement().accessibilityLabel(c.name).accessibilityValue(c.parameter.display(value))
-                    .accessibilityAdjustableAction { direction in
-                        studio.turn(c,c.mapped(t+(direction == .increment ? 0.025 : -0.025)))
-                    }
             }
+        }
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance:5).onChanged{g in
+            if start==nil{start=t}
+            studio.turn(c,c.mapped((start ?? t)-g.translation.height/140))
+        }.onEnded{_ in start=nil},including:c.hold==nil && c.fader != true ? .all:.none)
+        .accessibilityElement(children:.contain).accessibilityLabel(c.name).accessibilityValue(c.parameter.display(value))
+        .accessibilityAdjustableAction{direction in
+            if c.hold==nil {studio.turn(c,c.mapped(t+(direction == .increment ? 0.025 : -0.025)))}
         }
     }
 }
@@ -2177,7 +2180,7 @@ private struct LimiterPanel: View {
                     if advanced {
                         HStack(spacing:4) {
                             ParameterKnob(label:"Hold",readout:String(format:"%.0f ms",settings.hold),value:bind(\.hold),range:0...200)
-                            ParameterKnob(label:"Stereo link",readout:settings.truePeak == true ? "100% TP":String(format:"%.0f%%",settings.link*100),value:bind(\.link),range:0...1)
+                            ParameterKnob(label:"Stereo link",readout:settings.truePeak == true ? "100% TP":String(format:"%.0f%%",settings.link*100),value:bind(\.link),range:0...1,entryScale:.linear(0...100,unit:"%"))
                                 .disabled(settings.truePeak == true)
                             Button(settings.dcFilter == true ? "DC ON":"DC OFF"){var n=settings;n.dcFilter=settings.dcFilter != true;studio.setLimiter(n)}
                                 .buttonStyle(FXButtonStyle(active:settings.dcFilter == true))
