@@ -235,8 +235,11 @@ struct KnobEntryScale {
         case .gainDB:return f<=0 ? range.lowerBound:max(range.lowerBound,20*log10(f))
         }
     }
-    func fraction(for value:Double)->Double? {
-        guard value.isFinite,range.contains(value) else{return nil}
+    func fraction(for entered:Double)->Double? {
+        guard entered.isFinite else{return nil}
+        let tolerance=5.000001e-9
+        guard entered>=range.lowerBound-tolerance,entered<=range.upperBound+tolerance else{return nil}
+        let value=min(range.upperBound,max(range.lowerBound,entered))
         switch mapping {
         case .linear:
             let span=range.upperBound-range.lowerBound

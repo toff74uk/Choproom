@@ -1101,15 +1101,18 @@ struct SongNoteDesk:View {
     }
     private func groupDial(_ label:String,key:KeyPath<SongNote,Double>,range:ClosedRange<Double>,format:@escaping(Double)->String)->some View {
         let span=range.upperBound-range.lowerBound
-        return DeskDial(label:label,valueText:format(dialValue(key)),value:Binding(get:{(dialValue(key)-range.lowerBound)/span},set:{fraction in
-            let target=range.lowerBound+fraction*span
+        let velocity=label=="Velocity"
+        return DeskDial(label:label,valueText:format(dialValue(key)),value:Binding(get:{
+            velocity ? min(1,max(0,(dialValue(key)*127-1)/126)):(dialValue(key)-range.lowerBound)/span
+        },set:{fraction in
+            let target=velocity ? max(range.lowerBound,(1+126*fraction).rounded()/127):range.lowerBound+fraction*span
             let delta=target-dialValue(key)
             editSelected{note in
                 let value=min(range.upperBound,max(range.lowerBound,relative ? note[keyPath:key]+delta:target))
                 if label=="Shift"{note.microShiftMS=value.rounded()}else{note.velocity=value}
             }
-        }),compact:true,onEditingChanged:editKnob,resetValue:(label=="Shift" ? (0-range.lowerBound)/span : (100.0/127-range.lowerBound)/span),
-           entryScale:label=="Velocity" ? .linear(1...127):.linear(range,unit:"ms")).frame(width:88)
+        }),compact:true,onEditingChanged:editKnob,resetValue:(velocity ? 99.0/126:(0-range.lowerBound)/span),
+           entryScale:velocity ? .linear(1...127):.linear(range,unit:"ms")).frame(width:88)
     }
     private func groupDial(_ label:String,key:KeyPath<SongNote,Int>,range:ClosedRange<Double>,format:@escaping(Double)->String)->some View {
         let span=range.upperBound-range.lowerBound

@@ -280,6 +280,10 @@ import CoreMIDI
         XCTAssertEqual(KnobEntryScale.number(1.25),"1.25")
         XCTAssertEqual(KnobEntryScale.number(0),"0")
         XCTAssertEqual(KnobEntryScale.linear(4...4).fraction(for:"4"),0)
+        let singleFrame=KnobEntryScale.seconds(1...100)
+        XCTAssertEqual(try XCTUnwrap(singleFrame.fraction(for:KnobEntryScale.number(singleFrame.range.upperBound))),1,accuracy:1e-8)
+        let velocity=KnobEntryScale.linear(1...127)
+        XCTAssertEqual((1+126*(try XCTUnwrap(velocity.fraction(for:"64")))).rounded(),64)
     }
 
     func testLightStudioTerminologyKeepsSavedFormatCompatible() throws {
