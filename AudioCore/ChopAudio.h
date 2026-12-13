@@ -23,7 +23,12 @@ typedef struct {
     float envAmount,filterAttack,filterDecay,filterSustain,filterRelease;
     int32_t waveC,lfoTarget,lfoShape,wheelTarget;
     float oscMixC,oscTuneC,keyTrack,lfoRate,lfoAmount,wheelAmount;
+    uint64_t wavetableKey; // zero selects the built-in morph table
 } CRSynth;
+// Producer-only immutable assets: 1024 samples per cycle, 1–32 cycles.
+// Builds band-limited mipmaps off the audio callback; keys live until engine destruction.
+bool cr_load_wavetable(CREngine *e,uint64_t key,const float *samples,int cycles);
+bool cr_has_wavetable(const CREngine *e,uint64_t key);
 typedef struct {
     int32_t clip, start, end, semitones, choke, midiNotePlusOne;
     float level, pan;

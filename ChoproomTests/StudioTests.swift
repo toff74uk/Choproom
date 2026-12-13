@@ -194,6 +194,45 @@ import CoreMIDI
         let copy=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(studio.session)).validated()
         XCTAssertTrue(SoundEngine.native(copy.pads[32],in:copy,number:32).synth.enabled)
     }
+    func testImportedWavetablePatchBankRoundTrip() throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let bank=root.appendingPathComponent("patches.json")
+        let waves=(0..<2048).map{i in Float(sin(2*Double.pi*Double(i%1024)/1024*Double(i<1024 ? 1:3)))}
+        let table=SynthWaveTable(name:"Test scan",cycles:2,sourceCycles:2,samples:waves,key:123)
+        XCTAssertTrue(table.valid);XCTAssertEqual(table.samples,waves)
+        XCTAssertNotEqual(table.preview(position:0),table.preview(position:1))
+        var settings=LightSynthPreset.wtInit.settings;settings.wavetable=table;settings.patchName="My wave"
+        let patch=SavedSynthPatch(name:"My wave",settings:settings)
+        try SynthPatchLibrary.save([patch],to:bank)
+        XCTAssertEqual(try SynthPatchLibrary.load(from:bank),[patch])
+        XCTAssertEqual(settings.native(note:60).wavetableKey,123)
+        let engine=SoundEngine()
+        XCTAssertTrue(SoundEngine.registerWavetable(table,on:engine.core))
+        XCTAssertTrue(cr_has_wavetable(engine.core,123))
+        for mode in SynthMode.allCases{XCTAssertEqual(LightSynthPreset.initial(for:mode).settings.mode,mode)}
+    }
+
+    func testFactorySoundPacksAreBoundedAndIndependentlyPlayable() throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        defer{try? FileManager.default.removeItem(at:root)}
+        for pack in FactorySoundPack.allCases{
+            XCTAssertEqual(pack.names.count,16)
+            XCTAssertEqual(pack.cuts.count,17)
+            let url=root.appendingPathComponent(pack.rawValue+".wav")
+            try SampleIO.writeFactoryPack(pack,to:url)
+            let pcm=try SampleIO.read(url,budget:sampleRate*40)
+            XCTAssertEqual(pcm.frames,pack.cuts.last)
+            for index in 0..<16{
+                let range=pack.cuts[index]..<pack.cuts[index+1]
+                let peak=range.reduce(Float(0)){max($0,abs(pcm.data[$1*2]))}
+                XCTAssertGreaterThan(peak,0.3,pack.title+" "+pack.names[index])
+                XCTAssertLessThan(peak,1)
+            }
+        }
+    }
+
     func testNativeSynthRecall() throws {
         var p=Session()
         var synth=SynthSettings();synth.mode = .fm;synth.mono=true

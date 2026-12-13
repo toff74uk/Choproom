@@ -25,6 +25,8 @@ struct TrackDesk:View {
     @State private var rackPad=0
     @State private var rackMixer=false
     @State private var rackSampleEditing=false
+    @State private var factoryRackChoice:FactorySoundPack?
+    @State private var confirmFactoryRack=false
     @State private var rackFX:RackPadChoice?
     @State private var importPad=0
     @State private var selectedTrack:UUID?
@@ -625,6 +627,15 @@ struct TrackDesk:View {
         return VStack(spacing:4) {
             HStack(spacing:4) {
                 Button("Pads"){rackMixer=false;rackSampleEditing=false}.buttonStyle(FXButtonStyle(active: !rackMixer && !rackSampleEditing))
+                Menu("Kit",systemImage:"square.grid.2x2"){
+                    ForEach(FactorySoundPack.allCases){pack in
+                        Button{
+                            if tr.renderStrips.contains(where:{studio.session.pads[$0].sample != nil}){
+                                factoryRackChoice=pack;confirmFactoryRack=true
+                            }else{Task{await studio.loadFactoryRack(pack,track:tr.id)}}
+                        }label:{Label(pack.title+" · "+pack.detail,systemImage:pack.isDrumKit ? "circle.grid.3x3.fill":"waveform")}
+                    }
+                }.buttonStyle(FXButtonStyle()).disabled(studio.playing || studio.busy || studio.preparingStretch)
                 Button("Sample"){rackSampleEditing=true;rackMixer=false}.buttonStyle(FXButtonStyle(active:rackSampleEditing))
                 Button("Rack Mix"){rackMixer=true;rackSampleEditing=false}.buttonStyle(FXButtonStyle(active:rackMixer))
                 if studio.session.hasMixerSolo {
@@ -712,7 +723,10 @@ struct TrackDesk:View {
                     }.frame(maxWidth:340).background(Paint.panel)
                 }
             }
-        }
+        }.confirmationDialog("Replace the rack's 16 sounds?",isPresented:$confirmFactoryRack,titleVisibility:.visible,presenting:factoryRackChoice){pack in
+            Button("Load "+pack.title,role:.destructive){Task{await studio.loadFactoryRack(pack,track:tr.id)}}
+            Button("Cancel",role:.cancel){}
+        }message:{_ in Text("Your patterns, mixer levels, effects and routing are kept. Existing hits will use the new sounds.")}
     }
     private var mixer:some View {
         GeometryReader { geo in
@@ -775,24 +789,69 @@ struct TrackDesk:View {
             .toolbar{Button("Cancel"){addTrack=false}}
         }.presentationDetents([.large])
     }
+    private func loadLibrarySound(_ sample:Sample,slice:Int?=nil){
+        guard let id=importTrack else{return}
+        studio.assignSongSample(sample.id,to:id,padKey:importPad,slice:slice)
+        if song.track(id)?.kind == .audio{selectedClip=studio.createSongClip(track:id)}
+        library=false
+    }
+    private func factorySoundRow(_ s:Sample,_ index:Int)->some View{
+        HStack(spacing:10){
+            Button{studio.previewChop(s,part:index)}label:{Image(systemName:"play.circle").font(.title2)}
+                .buttonStyle(.borderless).accessibilityLabel("Preview "+s.title(index))
+            VStack(alignment:.leading,spacing:2){
+                Text(s.title(index)).font(.subheadline)
+                Text(String(format:"%.2f s",Double(s.cuts[index+1]-s.cuts[index])/Double(sampleRate)))
+                    .font(.caption2).foregroundStyle(.secondary)
+            }.frame(maxWidth:.infinity,alignment:.leading)
+            Button("Load"){loadLibrarySound(s,slice:index)}.buttonStyle(FXButtonStyle()).disabled(studio.playing || studio.busy)
+        }
+    }
     private var sampleLibrary:some View {
         NavigationStack{
             List{
-                if studio.session.samples.isEmpty{Text("Import a sample from Files first.").foregroundStyle(.secondary)}
-                ForEach(studio.session.samples){s in
-                    HStack(spacing:8){
-                        Button{studio.previewChop(s,part:0,whole:true)}label:{Image(systemName:"play.circle").font(.title2)}
-                            .buttonStyle(.borderless).accessibilityLabel("Preview "+s.name)
-                        VStack(alignment:.leading){Text(s.name);Text(String(format:"%.2f s",Double(s.frames)/Double(sampleRate))).font(.caption2).foregroundStyle(.secondary)}
-                            .frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
-                            .onLongPressGesture(minimumDuration:0.35){studio.previewChop(s,part:0,whole:true)}
-                        Button("Load"){
-                            if let id=importTrack{studio.assignSongSample(s.id,to:id,padKey:importPad);if song.track(id)?.kind == .audio{selectedClip=studio.createSongClip(track:id)}}
-                            library=false
-                        }.buttonStyle(FXButtonStyle()).disabled(studio.playing)
+                Section("Factory sounds · original synthesis"){
+                    ForEach(FactorySoundPack.allCases){pack in
+                        if let asset=studio.factoryAsset(pack){
+                            DisclosureGroup{
+                                ForEach(0..<asset.count,id:\.self){index in factorySoundRow(asset,index)}
+                            }label:{
+                                VStack(alignment:.leading,spacing:2){
+                                    Text(pack.title).font(.subheadline.bold())
+                                    Text(pack.detail+" · 16 sounds").font(.caption2).foregroundStyle(.secondary)
+                                }
+                            }
+                        }else{
+                            Button{
+                                Task{await studio.prepareFactoryPack(pack)}
+                            }label:{
+                                HStack{
+                                    VStack(alignment:.leading,spacing:2){
+                                        Text(pack.title).font(.subheadline.bold()).foregroundStyle(.primary)
+                                        Text(pack.detail+" · 16 sounds").font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if studio.busy{ProgressView().controlSize(.small)}
+                                    else{Label("Prepare",systemImage:"arrow.down.circle").font(.caption)}
+                                }
+                            }.buttonStyle(.plain).disabled(studio.playing || studio.busy || studio.preparingStretch)
+                        }
                     }
                 }
-            }.navigationTitle("Sample library").toolbar{
+                Section("Project samples"){
+                    if studio.session.samples.filter({$0.factoryPack==nil}).isEmpty{Text("Import your own samples from Files.").foregroundStyle(.secondary)}
+                    ForEach(studio.session.samples.filter{$0.factoryPack==nil}){s in
+                        HStack(spacing:8){
+                            Button{studio.previewChop(s,part:0,whole:true)}label:{Image(systemName:"play.circle").font(.title2)}
+                                .buttonStyle(.borderless).accessibilityLabel("Preview "+s.name)
+                            VStack(alignment:.leading){Text(s.name);Text(String(format:"%.2f s",Double(s.frames)/Double(sampleRate))).font(.caption2).foregroundStyle(.secondary)}
+                                .frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+                                .onLongPressGesture(minimumDuration:0.35){studio.previewChop(s,part:0,whole:true)}
+                            Button("Load"){loadLibrarySound(s)}.buttonStyle(FXButtonStyle()).disabled(studio.playing || studio.busy)
+                        }
+                    }
+                }
+            }.navigationTitle("Sound library").toolbar{
                 Button("Stop preview"){studio.stopChopPreview()}
                 Button("Done"){library=false}
             }
@@ -1899,7 +1958,7 @@ private struct SongSampleDesk:View{
     var body:some View{
         VStack(spacing:4){
             HStack(spacing:4){
-                Text(source?.name ?? "No sample loaded").font(.caption.bold()).lineLimit(1)
+                Text(source.map{s in s.factoryPack != nil && track.kind != .chops ? s.name+" · "+s.title(pad.slice):s.name} ?? "No sample loaded").font(.caption.bold()).lineLimit(1)
                 Spacer(minLength:0)
                 if let s=source{
                     ChopAssistBar(preferences:assists,count:s.transients(threshold:assists.settings.thresholdDB).count,compact:true)
@@ -2138,12 +2197,14 @@ private struct SynthHardwareKnob:View {
     var height:CGFloat
     var step:Double?=nil
     var entryScale:KnobEntryScale
+    var accent:Color=Paint.wave
+    var panel:Color=Paint.raised
     @State private var origin:Double?
     private var diameter:CGFloat {min(47,max(18,height-34))}
     private var face:some View {
         ZStack{
             Circle().trim(from:0,to:0.75).stroke(Color(white:0.12),lineWidth:2.5).rotationEffect(.degrees(135))
-            Circle().trim(from:0,to:0.75*max(0,min(1,value))).stroke(Paint.wave,lineWidth:2.5).rotationEffect(.degrees(135))
+            Circle().trim(from:0,to:0.75*max(0,min(1,value))).stroke(accent,lineWidth:2.5).rotationEffect(.degrees(135))
             Circle().fill(Paint.panel).padding(5)
             Capsule().fill(.white).frame(width:2,height:max(5,diameter*0.22))
                 .offset(y:-diameter*0.24).rotationEffect(.degrees(-135+270*value))
@@ -2173,7 +2234,7 @@ private struct SynthHardwareKnob:View {
                 }
             }
         }.padding(.horizontal,3).frame(maxWidth:.infinity).frame(height:height)
-        .background(Paint.raised,in:RoundedRectangle(cornerRadius:3))
+        .background(panel,in:RoundedRectangle(cornerRadius:3))
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance:5).onChanged{g in
             if origin==nil{origin=value};apply((origin ?? value)-g.translation.height/110)
@@ -2212,8 +2273,18 @@ struct LightSynthDesk:View {
     var instrumentOptions:[FXMenuOption]=[]
     var instrumentSelectionLocked=false
     @State private var page:Int
-    @State private var presetName="Patch"
     @State private var activeParameter=""
+    @State private var patches:[SavedSynthPatch]=[]
+    @State private var saveName=""
+    @State private var showSave=false
+    @State private var showPatchBank=false
+    @State private var errorMessage:String?
+    @State private var waveCycleSize=2048
+    @State private var chooseCycle=false
+    @State private var importingWave=false
+    @State private var waveBusy=false
+    private var accent:Color{settings.mode.panelAccent}
+    private var panel:Color{settings.mode.panelBackground}
     init(settings:SynthSettings,update:@escaping(SynthSettings)->Void,
          instrumentOptions:[FXMenuOption]=[],instrumentSelectionLocked:Bool=false,initialPage:Int=0) {
         self.settings=settings;self.update=update;self.instrumentOptions=instrumentOptions
@@ -2221,6 +2292,52 @@ struct LightSynthDesk:View {
     }
     private func edit(_ change:(inout SynthSettings)->Void) {
         var next=settings;change(&next);update(next)
+    }
+    private func changeEngine(_ mode:SynthMode){
+        guard settings.mode != mode else{return}
+        edit{$0.mode=mode;$0.patchName=nil}
+        activeParameter="";page=0
+    }
+    private func recall(_ settings:SynthSettings){
+        update(settings);activeParameter="";page=0
+    }
+    private func refreshPatches(){
+        do{patches=try SynthPatchLibrary.load()}catch{errorMessage=error.localizedDescription}
+    }
+    private func savePatch(){
+        let requested=String(saveName.trimmingCharacters(in:.whitespacesAndNewlines).prefix(64))
+        guard !requested.isEmpty else{return}
+        do{
+            var bank=try SynthPatchLibrary.load(),name=requested,number=2
+            // Save as a new patch; never silently overwrite an existing sound.
+            while bank.contains(where:{$0.name==name && $0.settings.mode==settings.mode}){
+                let suffix=" \(number)";name=String(requested.prefix(64-suffix.count))+suffix;number+=1
+            }
+            var patch=settings;patch.patchName=name
+            bank.append(SavedSynthPatch(name:name,settings:patch))
+            try SynthPatchLibrary.save(bank);patches=bank;update(patch)
+        }catch{errorMessage=error.localizedDescription}
+    }
+    private func deletePatches(_ offsets:IndexSet){
+        let ids=Set(offsets.compactMap{patches.indices.contains($0) ? patches[$0].id:nil})
+        do{
+            let bank=try SynthPatchLibrary.load().filter{!ids.contains($0.id)}
+            try SynthPatchLibrary.save(bank);patches=bank
+        }catch{errorMessage=error.localizedDescription}
+    }
+    private func importTable(_ result:Result<URL,Error>){
+        do{
+            let url=try result.get(),size=waveCycleSize
+            waveBusy=true
+            Task{
+                defer{waveBusy=false}
+                do{
+                    let table=try await Task.detached(priority:.userInitiated){try SampleIO.readWavetable(url,cycleSize:size)}.value
+                    edit{$0.wavetable=table;$0.mode = .wavetable;$0.patchName=nil}
+                    activeParameter="Loaded "+table.name
+                }catch{errorMessage=error.localizedDescription}
+            }
+        }catch{errorMessage=error.localizedDescription}
     }
     private func dial(_ label:String,_ key:WritableKeyPath<SynthSettings,Double>,_ limits:ClosedRange<Double>,_ format:String,height:CGFloat,log logarithmic:Bool=false)->some View{
         let value=settings[keyPath:key]
@@ -2232,7 +2349,7 @@ struct LightSynthDesk:View {
         },set:{fraction in
             let raw=low+fraction*(high-low),v=logarithmic ? exp(raw):raw
             activeParameter=label+"  "+String(format:format,v);edit{$0[keyPath:key]=v}
-        }),height:height,entryScale:.actual(limits,logarithmic:logarithmic,unit:KnobEntryScale.unit(from:String(format:format,value))))
+        }),height:height,entryScale:.actual(limits,logarithmic:logarithmic,unit:KnobEntryScale.unit(from:String(format:format,value))),accent:accent,panel:panel)
     }
     private func chooser<T:Hashable>(_ name:String,_ key:WritableKeyPath<SynthSettings,T>,_ choices:[T],_ title:@escaping(T)->String)->some View {
         SynthCompactChoice(title:name,value:title(settings[keyPath:key]),options:choices.map{choice in
@@ -2243,37 +2360,62 @@ struct LightSynthDesk:View {
         VStack(spacing:3) {
             HStack(spacing:3) {
                 if !instrumentOptions.isEmpty {
-                    SynthCompactChoice(title:"Instrument source",value:"Light Synth",options:instrumentOptions,width:90)
+                    SynthCompactChoice(title:"Instrument source",value:"Light Synth",options:instrumentOptions,width:75)
                         .disabled(instrumentSelectionLocked)
                 }
-                SynthCompactChoice(title:"Engine",value:settings.mode.title,options:SynthMode.allCases.map{mode in
-                    FXMenuOption(title:mode.title,selected:settings.mode==mode){edit{$0.mode=mode};page=0}
-                },width:110)
+                ForEach(SynthMode.displayOrder,id:\.self){mode in
+                    Button{changeEngine(mode)}label:{
+                        Text(mode.panelTitle).font(.system(size:10,weight:.bold,design:.monospaced))
+                            .lineLimit(1).minimumScaleFactor(0.6)
+                            .frame(maxWidth:.infinity).frame(height:26)
+                            .foregroundStyle(settings.mode==mode ? Color.black:mode.panelAccent)
+                            .background(settings.mode==mode ? mode.panelAccent:mode.panelBackground,in:RoundedRectangle(cornerRadius:3))
+                    }.buttonStyle(.plain).accessibilityLabel(mode.title+" engine")
+                        .accessibilityAddTraits(settings.mode==mode ? .isSelected:[])
+                }
                 SynthCompactChoice(title:"Voices",value:settings.voiceCount==1 ? "Mono":settings.voiceCount==0 ? "Poly auto":"Poly \(settings.voiceCount)",options:[1,4,8,16,0].map{count in
                     FXMenuOption(title:count==1 ? "Mono":count==0 ? "Poly shared":"\(count) voices",selected:settings.voiceCount==count){edit{$0.setVoices(count)}}
-                },width:75)
-                SynthCompactChoice(title:"Presets",value:presetName,options:LightSynthPreset.allCases.map{preset in
-                    FXMenuOption(title:preset.rawValue){presetName=preset.rawValue;update(preset.settings);page=0}
-                },width:100)
-                Spacer(minLength:1)
-                Text(activeParameter.isEmpty ? "LIGHT SYNTH":activeParameter)
-                    .font(.system(size:11,weight:.semibold,design:.monospaced)).foregroundStyle(Paint.wave)
-                    .lineLimit(1).minimumScaleFactor(0.7)
-            }.frame(height:25)
+                },width:64)
+                Menu {
+                    Section("Factory · "+settings.mode.title){
+                        ForEach(LightSynthPreset.allCases.filter{$0.engine==settings.mode},id:\.self){preset in
+                            Button(preset.rawValue){recall(preset.settings)}
+                        }
+                    }
+                    if !patches.isEmpty{
+                        Section("My patches · all engines"){
+                            ForEach(patches){patch in Button(patch.name+" · "+patch.settings.mode.title){recall(patch.settings)}}
+                        }
+                    }
+                    Button("Manage patches",systemImage:"folder"){refreshPatches();showPatchBank=true}
+                    Button("Init "+settings.mode.title,systemImage:"arrow.counterclockwise"){recall(LightSynthPreset.initial(for:settings.mode).settings)}
+                }label:{
+                    HStack(spacing:3){
+                        Text(settings.patchName ?? "Patch").lineLimit(1).minimumScaleFactor(0.6)
+                        Image(systemName:"chevron.down").font(.system(size:8))
+                    }.font(.system(size:10,weight:.semibold)).padding(.horizontal,4)
+                        .frame(width:92,height:26).background(Paint.raised,in:RoundedRectangle(cornerRadius:3))
+                }.buttonStyle(.plain).accessibilityLabel("Choose patch")
+                Button{
+                    saveName=settings.patchName ?? "My "+settings.mode.title;showSave=true
+                }label:{Image(systemName:"square.and.arrow.down").font(.system(size:14,weight:.semibold)).frame(width:30,height:26).background(Paint.raised,in:RoundedRectangle(cornerRadius:3))}
+                    .buttonStyle(.plain).accessibilityLabel("Save patch")
+            }.frame(height:26)
             HStack(spacing:3) {
-                ForEach(Array(["OSCILLATORS","MIXER","FILTER","ENVELOPES","MODULATION"].enumerated()),id:\.offset){item in
+                let first=settings.mode == .analogue ? "OSCILLATORS":settings.mode == .wavetable ? "TABLE":settings.mode == .fm ? "OPERATORS":"PARTIALS"
+                ForEach(Array([first,"MIXER","FILTER","ENVELOPES","MODULATION"].enumerated()),id:\.offset){item in
                     Button{page=item.offset}label:{
                         Text(item.element).font(.system(size:10,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.7)
                             .frame(maxWidth:.infinity).frame(height:23)
-                            .background(page==item.offset ? Paint.raised:Paint.ground,in:RoundedRectangle(cornerRadius:3))
-                            .overlay(alignment:.bottom){Rectangle().fill(page==item.offset ? Paint.wave:Color.clear).frame(height:1.5)}
+                            .background(page==item.offset ? panel:Paint.ground,in:RoundedRectangle(cornerRadius:3))
+                            .overlay(alignment:.bottom){Rectangle().fill(page==item.offset ? accent:Color.clear).frame(height:1.5)}
                     }.buttonStyle(.plain).accessibilityAddTraits(page==item.offset ? .isSelected:[])
                 }
             }.frame(height:23)
             GeometryReader{geo in
                 let h=max(24,geo.size.height-6)
-                let withHeader=max(24,min(104,h-28))
-                let withoutHeader=max(24,min(112,h))
+                let withHeader=max(24,min(112,h-25))
+                let withoutHeader=max(24,min(125,h))
                 Group {
                     switch page {
                     case 0:oscillatorPanel(withHeader:withHeader,full:withoutHeader)
@@ -2283,8 +2425,44 @@ struct LightSynthDesk:View {
                     default:modulationPanel(height:withHeader)
                     }
                 }.padding(3).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
-            }.background(Paint.panel)
-        }.controlSize(.small)
+            }.background(panel.opacity(0.45))
+        }.controlSize(.small).disabled(waveBusy)
+            .onAppear{refreshPatches()}
+            .alert("Save synth patch",isPresented:$showSave){
+                TextField("Patch name",text:$saveName)
+                Button("Save as new",action:savePatch)
+                Button("Cancel",role:.cancel){}
+            }message:{Text("Saves the engine, parameters and any imported wavetable for use in other projects.")}
+            .alert("Light Synth",isPresented:Binding(get:{errorMessage != nil},set:{if !$0{errorMessage=nil}})){
+                Button("OK",role:.cancel){errorMessage=nil}
+            }message:{Text(errorMessage ?? "")}
+            .confirmationDialog("WAV/AIFF samples per cycle",isPresented:$chooseCycle,titleVisibility:.visible){
+                ForEach([256,512,1024,2048,4096],id:\.self){size in
+                    Button("\(size) samples"+(size==2048 ? " · common format":"")){waveCycleSize=size;importingWave=true}
+                }
+                Button("Cancel",role:.cancel){}
+            }message:{Text("Select the frame size used by your wavetable. Long tables are condensed to 32 scan positions.")}
+            .fileImporter(isPresented:$importingWave,allowedContentTypes:[.audio],onCompletion:importTable)
+            .sheet(isPresented:$showPatchBank){
+                NavigationStack{
+                    List{
+                        if patches.isEmpty{Text("Save a patch using the save button.").foregroundStyle(.secondary)}
+                        ForEach(patches){patch in
+                            Button{
+                                recall(patch.settings);showPatchBank=false
+                            }label:{
+                                HStack{
+                                    VStack(alignment:.leading){Text(patch.name).font(.subheadline.bold());Text(patch.settings.mode.title).font(.caption2).foregroundStyle(.secondary)}
+                                    Spacer();if patch.settings.wavetable != nil{Image(systemName:"waveform")}
+                                }
+                            }.buttonStyle(.plain)
+                        }.onDelete(perform:deletePatches)
+                    }.navigationTitle("My synth patches").toolbar{
+                        EditButton()
+                        Button("Done"){showPatchBank=false}
+                    }
+                }
+            }
     }
     private func oscillatorPanel(withHeader h:CGFloat,full:CGFloat)->some View {
         Group {
@@ -2302,7 +2480,11 @@ struct LightSynthDesk:View {
                     HStack(alignment:.top,spacing:4) {
                         oscillatorCard("OSC 1",wave:\.wave){
                             HStack(spacing:3){
-                                dial("Pulse width",\.width,0.05...0.95,"%.2f",height:h)
+                                AnalogueWaveDisplay(wave:settings.wave,accent:accent,width:settings.width)
+                                    .frame(height:h)
+                                if [settings.wave,settings.secondWave,settings.thirdWave].contains(.pulse){
+                                    dial("Pulse width",\.width,0.05...0.95,"%.2f",height:h)
+                                }
                             }
                         }
                         oscillatorCard("OSC 2",wave:\.secondWave) {
@@ -2310,7 +2492,7 @@ struct LightSynthDesk:View {
                                 SynthHardwareKnob(label:"Octave",readout:String(format:"%+d",settings.oscillatorOctave ?? 0),
                                     value:Binding(get:{Double((settings.oscillatorOctave ?? 0)+2)/4},set:{v in
                                         let n=Int((v*4).rounded())-2;activeParameter="OSC 2 octave  \(n)";edit{$0.oscillatorOctave=n}
-                                    }),height:h,step:0.25,entryScale:.linear(-2...2,unit:"octaves"))
+                                    }),height:h,step:0.25,entryScale:.linear(-2...2,unit:"octaves"),accent:accent,panel:panel)
                                 dial("Fine tune",\.detune,-50...50,"%+.0f ct",height:h)
                             }
                         }
@@ -2322,32 +2504,63 @@ struct LightSynthDesk:View {
                     }
                 }
             } else if settings.mode == .fm {
-                HStack(spacing:4){
-                    dial("FM ratio",\.ratio,0.25...16,"%.2f",height:full,log:true)
-                    dial("FM index",\.index,0...12,"%.2f",height:full)
+                HStack(spacing:5){
+                    VStack(alignment:.leading,spacing:4){
+                        Text("FM DIGITAL").font(.system(size:12,weight:.bold,design:.monospaced)).foregroundStyle(accent)
+                        Text("2 OPERATORS").font(.system(size:9,weight:.semibold,design:.monospaced)).foregroundStyle(.secondary)
+                        HStack(spacing:4){
+                            Text("MOD").padding(5).background(panel,in:RoundedRectangle(cornerRadius:3))
+                            Image(systemName:"arrow.right")
+                            Text("CAR").padding(5).background(panel,in:RoundedRectangle(cornerRadius:3))
+                            Image(systemName:"arrow.right")
+                            Image(systemName:"speaker.wave.2")
+                        }.font(.system(size:10,weight:.bold,design:.monospaced)).foregroundStyle(accent)
+                        Text(String(format:"RATIO %.2f  INDEX %.2f",settings.ratio,settings.index))
+                            .font(.system(size:10,weight:.medium,design:.monospaced)).foregroundStyle(accent).lineLimit(1).minimumScaleFactor(0.6)
+                    }.padding(6).frame(maxWidth:.infinity,maxHeight:full,alignment:.leading)
+                        .background(Color(red:0.07,green:0.14,blue:0.12),in:RoundedRectangle(cornerRadius:4))
+                    dial("Mod ratio",\.ratio,0.25...16,"%.2f",height:full,log:true)
+                    dial("Mod index",\.index,0...12,"%.2f",height:full)
                 }
             } else if settings.mode == .additive {
-                HStack(spacing:3) {
+                HStack(spacing:4) {
                     ForEach(0..<8,id:\.self){i in
-                        SynthHardwareKnob(label:"H\(i+1)",readout:String(format:"%.2f",settings.harmonics[i]),value:Binding(get:{(settings.harmonics[i]+1)/2},set:{v in
-                            let x=2*v-1;activeParameter="Harmonic \(i+1)  "+String(format:"%.2f",x);edit{$0.harmonics[i]=x}
-                        }),height:full,entryScale:.linear(-1...1))
+                        HarmonicFader(index:i,value:settings.harmonics[i],height:full,accent:accent){value in
+                            activeParameter="Partial \(i+1)  "+String(format:"%.2f",value);edit{$0.harmonics[i]=value}
+                        }
                     }
                 }
             } else {
-                HStack{dial("Wavetable morph",\.morph,0...1,"%.2f",height:full)}
+                HStack(spacing:5){
+                    VStack(alignment:.leading,spacing:3){
+                        HStack(spacing:4){
+                            Text(settings.wavetable?.name ?? "Classic morph").font(.system(size:11,weight:.bold,design:.monospaced)).foregroundStyle(accent).lineLimit(1)
+                            Spacer(minLength:0)
+                            if waveBusy{ProgressView().controlSize(.small)}
+                            Button("Load",systemImage:"folder"){chooseCycle=true}.buttonStyle(FXButtonStyle())
+                            if settings.wavetable != nil{Button("Reset"){edit{$0.wavetable=nil;$0.patchName=nil}}.buttonStyle(FXButtonStyle())}
+                        }.frame(height:23)
+                        SynthTableDisplay(settings:settings,accent:accent)
+                        Text(settings.wavetable.map{"\($0.cycles) scan frames"+($0.sourceCycles>$0.cycles ? " · from \($0.sourceCycles)":"")} ?? "Triangle → Saw → Square")
+                            .font(.system(size:9,design:.monospaced)).lineLimit(1).foregroundStyle(.secondary)
+                    }.padding(4).frame(maxWidth:.infinity,maxHeight:full).background(Paint.ground,in:RoundedRectangle(cornerRadius:4))
+                    dial("Table position",\.morph,0...1,"%.2f",height:full)
+                        .frame(maxWidth:140)
+                }
             }
         }
     }
     private func oscillatorCard<Content:View>(_ name:String,wave:WritableKeyPath<SynthSettings,SynthWave>,@ViewBuilder content:()->Content)->some View {
         VStack(alignment:.leading,spacing:3) {
             HStack(spacing:4){
-                Text(name).font(.system(size:11,weight:.bold,design:.monospaced)).foregroundStyle(Paint.wave)
+                Text(name).font(.system(size:11,weight:.bold,design:.monospaced)).foregroundStyle(accent)
                 Spacer(minLength:0)
                 chooser("Wave · "+name,wave,SynthWave.oscillatorChoices){$0.title}
             }.frame(height:25)
             content()
-        }.padding(.horizontal,3).frame(maxWidth:.infinity,alignment:.topLeading).background(Paint.ground)
+        }.padding(.horizontal,3).frame(maxWidth:.infinity,alignment:.topLeading)
+            .background(Paint.ground)
+            .overlay(Rectangle().strokeBorder(accent.opacity(0.35),lineWidth:1))
     }
     private func mixerPanel(height h:CGFloat)->some View {
         HStack(spacing:4) {
@@ -2364,7 +2577,7 @@ struct LightSynthDesk:View {
     private func filterPanel(height h:CGFloat)->some View {
         VStack(alignment:.leading,spacing:3){
             HStack(spacing:4){
-                Text("CHARACTER").font(.system(size:10,weight:.semibold)).foregroundStyle(Paint.wave)
+                Text("CHARACTER").font(.system(size:10,weight:.semibold)).foregroundStyle(accent)
                 chooser("Filter character",\.model,Array(SynthCharacter.allCases)){$0.title}.frame(width:150)
                 if settings.model != .ladder {
                     chooser("Filter mode",\.filter,Array(SynthFilterMode.allCases)){$0.title}.frame(width:70)
@@ -2383,7 +2596,7 @@ struct LightSynthDesk:View {
     private func envelopePanel(height h:CGFloat)->some View {
         HStack(alignment:.top,spacing:5){
             VStack(alignment:.leading,spacing:3){
-                Text("AMP ADSR").font(.system(size:11,weight:.bold)).foregroundStyle(Paint.wave).frame(height:25,alignment:.leading)
+                Text("AMP ADSR").font(.system(size:11,weight:.bold)).foregroundStyle(accent).frame(height:25,alignment:.leading)
                 HStack(spacing:3){
                     dial("Attack",\.attack,0.5...5000,"%.0f ms",height:h,log:true)
                     dial("Decay",\.decay,1...5000,"%.0f ms",height:h,log:true)
@@ -2393,7 +2606,7 @@ struct LightSynthDesk:View {
             }
             Divider()
             VStack(alignment:.leading,spacing:3){
-                Text("FILTER ADSR").font(.system(size:11,weight:.bold)).foregroundStyle(Paint.wave).frame(height:25,alignment:.leading)
+                Text("FILTER ADSR").font(.system(size:11,weight:.bold)).foregroundStyle(accent).frame(height:25,alignment:.leading)
                 HStack(spacing:3){
                     dial("Attack",\.envAttack,0.5...5000,"%.0f ms",height:h,log:true)
                     dial("Decay",\.envDecay,1...5000,"%.0f ms",height:h,log:true)
@@ -2407,7 +2620,7 @@ struct LightSynthDesk:View {
         HStack(alignment:.top,spacing:5){
             VStack(alignment:.leading,spacing:3){
                 HStack(spacing:3){
-                    Text("LFO").font(.system(size:11,weight:.bold)).foregroundStyle(Paint.wave)
+                    Text("LFO").font(.system(size:11,weight:.bold)).foregroundStyle(accent)
                     chooser("LFO shape",\.lfoShape,Array(SynthLFOShape.allCases)){$0.title}
                     chooser("LFO target",\.lfoTarget,Array(SynthModTarget.allCases)){$0.title}
                 }.frame(height:25)
@@ -2419,7 +2632,7 @@ struct LightSynthDesk:View {
             Divider()
             VStack(alignment:.leading,spacing:3){
                 HStack(spacing:3){
-                    Text("MOD").font(.system(size:11,weight:.bold)).foregroundStyle(Paint.wave)
+                    Text("MOD").font(.system(size:11,weight:.bold)).foregroundStyle(accent)
                     chooser("Rocker target",\.rockerTarget,Array(SynthModTarget.allCases)){$0.title}
                     chooser("Bend range",\.bendRange,[2,5,7,12]){"±\($0) st"}
                 }.frame(height:25)
@@ -2428,6 +2641,119 @@ struct LightSynthDesk:View {
                 }
             }
         }
+    }
+}
+private extension SynthMode {
+    var panelAccent:Color {
+        switch self {
+        case .analogue:return Color(red:0.94,green:0.71,blue:0.37)
+        case .wavetable:return Color(red:0.42,green:0.76,blue:0.97)
+        case .fm:return Color(red:0.49,green:0.91,blue:0.65)
+        case .additive:return Color(red:0.98,green:0.55,blue:0.37)
+        }
+    }
+    var panelBackground:Color{
+        switch self{
+        case .analogue:return Color(red:0.23,green:0.19,blue:0.15)
+        case .wavetable:return Color(red:0.13,green:0.21,blue:0.29)
+        case .fm:return Color(red:0.12,green:0.22,blue:0.19)
+        case .additive:return Color(red:0.28,green:0.17,blue:0.17)
+        }
+    }
+}
+private struct SynthTableDisplay:View {
+    let settings:SynthSettings,accent:Color
+    static func builtInWave(morph:Double)->[Float]{
+        var result=[Float]()
+        for i in 0..<128{
+            let phase=2*Double.pi*Double(i)/128
+            var sample=0.0
+            for n in 1...16{
+                let k=Double(n)
+                let tri=n%2==0 ? 0.0:(n%4==1 ? 1.0:-1.0)/(k*k)
+                let saw=(n%2==1 ? 1.0:-1.0)/k
+                let pulse=n%2==1 ? 1.0/k:0.0
+                let weight=morph<0.5 ? tri+(saw-tri)*2*morph:saw+(pulse-saw)*(2*morph-1)
+                sample+=weight*sin(phase*k)
+            }
+            result.append(Float(sample*0.55))
+        }
+        return result
+    }
+    var body:some View{
+        Canvas{ctx,size in
+            for i in 1...3{
+                var grid=Path();let y=size.height*CGFloat(i)/4
+                grid.move(to:CGPoint(x:0,y:y));grid.addLine(to:CGPoint(x:size.width,y:y))
+                ctx.stroke(grid,with:.color(accent.opacity(0.13)),lineWidth:0.6)
+            }
+            let wave:[Float]
+            if let table=settings.wavetable{wave=table.preview(position:settings.morph)}
+            else{wave=Self.builtInWave(morph:settings.morph)}
+            guard wave.count>1 else{return}
+            var line=Path()
+            for (i,v) in wave.enumerated(){
+                let point=CGPoint(x:size.width*CGFloat(i)/CGFloat(wave.count-1),
+                                  y:size.height*(0.5-0.44*CGFloat(max(-1,min(1,v)))))
+                if i==0{line.move(to:point)}else{line.addLine(to:point)}
+            }
+            ctx.stroke(line,with:.color(accent),lineWidth:1.6)
+        }.accessibilityLabel("Wavetable waveform at current scan position")
+    }
+}
+private struct AnalogueWaveDisplay:View {
+    let wave:SynthWave,accent:Color,width:Double
+    var body:some View{
+        VStack(spacing:2){
+            Text(wave.title.uppercased()).font(.system(size:10,weight:.semibold,design:.monospaced)).lineLimit(1)
+            Canvas{ctx,size in
+                var trace=Path(),axis=Path()
+                axis.move(to:CGPoint(x:0,y:size.height/2));axis.addLine(to:CGPoint(x:size.width,y:size.height/2))
+                ctx.stroke(axis,with:.color(accent.opacity(0.2)),lineWidth:0.5)
+                for i in 0...128{
+                    let t=Double(i%64)/64
+                    let v:Double
+                    switch wave{
+                    case .legacy,.saw:v=2*t-1
+                    case .sine:v=sin(2*Double.pi*t)
+                    case .triangle:v=1-4*abs(t-0.5)
+                    case .square:v=t<0.5 ? 1:-1
+                    case .pulse:v=t<width ? 1:-1
+                    }
+                    let point=CGPoint(x:size.width*CGFloat(i)/128,y:size.height*(0.5-0.39*CGFloat(v)))
+                    if i==0{trace.move(to:point)}else{trace.addLine(to:point)}
+                }
+                ctx.stroke(trace,with:.color(accent),lineWidth:1.6)
+            }
+        }.padding(5).frame(maxWidth:.infinity)
+            .background(SynthMode.analogue.panelBackground,in:RoundedRectangle(cornerRadius:3))
+            .accessibilityLabel(wave.title+" waveform")
+    }
+}
+private struct HarmonicFader:View {
+    let index:Int,value:Double,height:CGFloat,accent:Color
+    let update:(Double)->Void
+    var body:some View{
+        VStack(spacing:2){
+            Text("H\(index+1)").font(.system(size:10,weight:.semibold,design:.monospaced))
+            GeometryReader{geo in
+                let h=max(1,geo.size.height-8)
+                ZStack(alignment:.top){
+                    RoundedRectangle(cornerRadius:2).fill(Paint.ground).frame(width:12)
+                    Rectangle().fill(accent.opacity(0.35)).frame(height:1).position(x:geo.size.width/2,y:geo.size.height/2)
+                    RoundedRectangle(cornerRadius:2).fill(accent)
+                        .frame(width:max(1,min(30,geo.size.width-4)),height:8)
+                        .position(x:geo.size.width/2,y:4+(1-value)*h/2)
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                    .contentShape(Rectangle()).gesture(DragGesture(minimumDistance:0).onChanged{g in
+                        update(min(1,max(-1,1-2*Double((g.location.y-4)/h))))
+                    })
+            }
+            KnobExactReadout(label:"Harmonic \(index+1)",readout:String(format:"%.2f",value),scale:.linear(-1...1),fraction:(value+1)/2,apply:{update(2*$0-1)},font:.system(size:9,design:.monospaced))
+        }.padding(3).frame(maxWidth:.infinity).frame(height:height)
+            .background(SynthMode.additive.panelBackground,in:RoundedRectangle(cornerRadius:3))
+            .accessibilityLabel("Harmonic \(index+1)").accessibilityValue(String(format:"%.2f",value))
+            .accessibilityAdjustableAction{d in update(min(1,max(-1,value+(d == .increment ? 0.05:-0.05))))}
     }
 }
 // One shared hit-test geometry for drawing and playing the entire keybed.
@@ -2685,7 +3011,8 @@ struct SongInstrumentDesk:View {
     }
     var body:some View {
         GeometryReader{geo in
-            let keyHeight:CGFloat=geo.size.height<210 ? 56:geo.size.height<290 ? 64:76
+            // Reserve more of the unused panel space for playing the keys.
+            let keyHeight:CGFloat=min(116,max(62,geo.size.height*0.35))
             VStack(spacing:3) {
                 if track.plugin != nil {
                     HStack(spacing:3) {

@@ -963,7 +963,31 @@ static void chop_assist_tests(void) {
     memset(data,0,sizeof(data));assert(cr_detect_transients(data,T,markers,64)==0);
     puts("Stereo zero crossings, cut bounds, silent/DC behavior and thresholded transient detection passed.");
 }
+static void imported_wavetable_tests(void) {
+    CREngine *e=cr_create();assert(e);
+    float samples[2048];
+    for(int i=0;i<1024;i++){
+        samples[i]=sinf(6.28318530718f*i/1024);
+        samples[1024+i]=sinf(6.28318530718f*3*i/1024);
+    }
+    assert(cr_load_wavetable(e,123,samples,2));
+    assert(cr_has_wavetable(e,123) && !cr_has_wavetable(e,124));
+    assert(cr_load_wavetable(e,123,samples,2));
+    assert(!cr_load_wavetable(e,0,samples,2));
+    CRPad p={.clip=-1,.level=.6f,.gate=true};
+    p.synth=(CRSynth){.enabled=true,.mode=3,.note=69,.wavetableKey=123,.attack=1,.decay=100,.sustain=1,.release=50,.cutoff=16000,.morph=0};
+    assert(cr_pad(e,0,p));assert(cr_hit(e,0,1));cr_render(e,left,right,1024);
+    double a=0,b=0;
+    for(int i=128;i<1024;i++){a+=left[i]*sin(6.28318530718*440*i/CR_RATE);b+=left[i]*sin(6.28318530718*1320*i/CR_RATE);}
+    assert(fabs(a)>fabs(b)*2 && fabs(a)>1);
+    p.synth.morph=1;assert(cr_pad(e,0,p));cr_render(e,left,right,1024);
+    a=0;b=0;
+    for(int i=128;i<1024;i++){a+=left[i]*sin(6.28318530718*440*(1024+i)/CR_RATE);b+=left[i]*sin(6.28318530718*1320*(1024+i)/CR_RATE);}
+    assert(fabs(b)>fabs(a)*2 && fabs(b)>1);
+    cr_destroy(e);puts("Imported wavetable frames, live position and band-limited playback passed.");
+}
 int main(void) {
+    imported_wavetable_tests();
     chop_assist_tests();
     hq_polyphonic_stretch_tests();
     selected_chop_fit_tests();

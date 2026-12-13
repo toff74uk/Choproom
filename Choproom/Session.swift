@@ -23,6 +23,7 @@ struct Sample: Codable, Identifiable {
     var cuts: [Int]
     var demo = false
     var discoKit: Bool?
+    var factoryPack:FactorySoundPack?
     var chopOptions: ChopOptions?
     // Rebuilt from the immutable audio on load, including for legacy sessions.
     var attackOrder: [Int]?
@@ -41,15 +42,116 @@ struct Sample: Codable, Identifiable {
         return lo...hi
     }
     func title(_ slice: Int) -> String {
-        demo && cuts == Self.equal(16, frames: frames) ? (discoKit == true ? discoVoices[slice] : demoVoices[slice]) : String(format: "Chop %02d", slice + 1)
+        if let pack=factoryPack,pack.names.indices.contains(slice){return pack.names[slice]}
+        return demo && cuts == Self.equal(16, frames: frames) ? (discoKit == true ? discoVoices[slice] : demoVoices[slice]) : String(format: "Chop %02d", slice + 1)
     }
 }
 
+// Original synthesized factory sounds. Style references are descriptive;
+ // no third-party ROM samples, recordings, logos or preset data are included.
+enum FactorySoundPack:String,Codable,CaseIterable,Identifiable {
+    case voltage="voltage-08",circuit="circuit-09",digital="digital-12",motion="motion-fx",house="house-hits"
+    var id:String{rawValue}
+    var title:String{
+        switch self{case .voltage:return "Voltage 08";case .circuit:return "Circuit 09";case .digital:return "Digital 12";case .motion:return "Motion FX";case .house:return "House Hits"}
+    }
+    var detail:String{
+        switch self{
+        case .voltage:return "808-style deep analogue drums"
+        case .circuit:return "909-style punch and dance percussion"
+        case .digital:return "DMX-style crunchy digital drums"
+        case .motion:return "Transitions, impacts and synth FX"
+        case .house:return "Pitched bass, chords and keyboard stabs · C"
+        }
+    }
+    var names:[String]{
+        switch self{
+        case .voltage:return ["Deep kick","Short kick","Snare","Clap","Closed hat","Open hat","Low tom","Mid tom","High tom","Rim","Cowbell","Maraca","Cymbal","Clave","Sub hit C","Hand percussion"]
+        case .circuit:return ["Punch kick","Hard kick","Snare","Clap","Closed hat","Open hat","Low tom","Mid tom","High tom","Rim","Ride","Shaker","Crash","Tambourine","Low conga","High conga"]
+        case .digital:return ["Digital kick","Short kick","Snare","Clap","Closed hat","Open hat","Low tom","Mid tom","High tom","Rim","Cowbell","Shaker","Crash","Tambourine","Low conga","High conga"]
+        case .motion:return ["Noise riser","Noise fall","Sub impact","Reverse swell","Laser up","Laser down","Filter stab","Digital zap","Air burst","Tape stop","Metal hit","Space bell","Vinyl tick","Sweep hit","White noise","Transition"]
+        case .house:return ["Sub bass C","Saw bass C","Acid bass C","FM bass C","Minor stab Cm","Major stab C","Minor 7 Cm7","Major 7 Cmaj7","Piano C","Electric keys C","Organ C","Brass C","Pluck C","Strings Cm","Bell C","Disco hit Cm"]
+        }
+    }
+    var isDrumKit:Bool {self == .voltage || self == .circuit || self == .digital}
+    func duration(_ index:Int)->Double {
+        if self == .motion{return [2,2,1.6,1.8,0.7,0.7,0.5,0.35,0.4,1.1,0.9,1.5,0.16,0.8,0.8,2][index]}
+        if self == .house{return [0.8,0.7,0.65,0.7,0.8,0.8,0.85,0.85,1.4,1.4,1.1,0.85,0.55,1.6,1.6,0.75][index]}
+        return [self == .voltage ? 1.25:0.7,0.38,0.44,0.42,0.14,0.8,0.55,0.45,0.37,0.17,0.55,0.22,1.45,0.23,0.7,0.42][index]
+    }
+    var cuts:[Int] {
+        var result=[0];for i in 0..<names.count{result.append(result.last!+Int((duration(i)*Double(sampleRate)).rounded()))};return result
+    }
+}
 enum SampleMode: String, Codable { case stretch, repitch }
 
 enum SynthMode:Int,Codable,CaseIterable {
     case analogue,additive,fm,wavetable
-    var title:String {["Virtual analogue","Additive","FM","Wavetable morph"][rawValue]}
+    var title:String {["Virtual analogue","Additive","FM","Wavetable"][rawValue]}
+    var panelTitle:String {["ANALOGUE","ADDITIVE","FM DIGITAL","WAVETABLE"][rawValue]}
+    var detail:String {["3 oscillators · subtractive","8 harmonic partials","2-operator phase modulation","Cycle scan · spectral morph"][rawValue]}
+    static var displayOrder:[Self]{[.analogue,.wavetable,.fm,.additive]}
+}
+// Raw normalized 1024-sample cycles, stored as compact little-endian float
+// data, so a patch remains portable even if its original WAV is removed.
+struct SynthWaveTable:Codable,Equatable {
+    static let cycleSize=1024,maxCycles=32
+    let key:UInt64
+    let name:String
+    let cycles:Int
+    let sourceCycles:Int
+    let pcm:Data
+    init(name:String,cycles:Int,sourceCycles:Int,samples:[Float],key:UInt64=UInt64.random(in:1...UInt64.max)){
+        self.key=key;self.name=String(name.prefix(80));self.cycles=cycles;self.sourceCycles=sourceCycles
+        pcm=samples.withUnsafeBufferPointer{Data(buffer:$0)}
+    }
+    var samples:[Float]{
+        guard pcm.count%4==0 else{return []}
+        return pcm.withUnsafeBytes{raw in
+            (0..<raw.count/4).map{raw.loadUnaligned(fromByteOffset:$0*4,as:Float.self)}
+        }
+    }
+    var valid:Bool {
+        guard key != 0,!name.isEmpty,name.count<=80,(1...Self.maxCycles).contains(cycles),
+              sourceCycles>=cycles,sourceCycles<=4096,pcm.count==cycles*Self.cycleSize*4 else{return false}
+        return samples.allSatisfy{$0.isFinite && abs($0)<=1.001}
+    }
+    func preview(position:Double,count:Int=128)->[Float]{
+        guard (1...Self.maxCycles).contains(cycles),position.isFinite,(1...1024).contains(count),
+              pcm.count==cycles*Self.cycleSize*4 else{return []}
+        let data=samples,at=min(1,max(0,position))*Double(cycles-1)
+        let a=Int(at),b=min(cycles-1,a+1),blend=Float(at-Double(a))
+        return (0..<count).map{i in
+            let offset=i*Self.cycleSize/max(1,count)
+            return data[a*Self.cycleSize+offset]*(1-blend)+data[b*Self.cycleSize+offset]*blend
+        }
+    }
+}
+struct SavedSynthPatch:Codable,Identifiable,Equatable {
+    var id=UUID()
+    var name:String
+    var settings:SynthSettings
+    var valid:Bool{!name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && name.count<=64 && settings.valid}
+}
+// Independent from song folders; every project can recall the same user bank.
+enum SynthPatchLibrary {
+    static var url:URL {
+        FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
+            .appendingPathComponent("LightStudio",isDirectory:true).appendingPathComponent("SynthPatches.json")
+    }
+    static func load(from url:URL=Self.url)throws->[SavedSynthPatch]{
+        guard FileManager.default.fileExists(atPath:url.path) else{return []}
+        let data=try Data(contentsOf:url)
+        guard data.count<=32*1024*1024 else{throw StudioError("The patch bank exceeds the size limit.")}
+        let patches=try JSONDecoder().decode([SavedSynthPatch].self,from:data)
+        guard patches.count<=64,Set(patches.map(\.id)).count==patches.count,patches.allSatisfy(\.valid) else{throw StudioError("Invalid saved patch bank.")}
+        return patches
+    }
+    static func save(_ patches:[SavedSynthPatch],to url:URL=Self.url)throws{
+        guard patches.count<=64,Set(patches.map(\.id)).count==patches.count,patches.allSatisfy(\.valid) else{throw StudioError("Save up to 64 valid patches.")}
+        try FileManager.default.createDirectory(at:url.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try JSONEncoder().encode(patches).write(to:url,options:.atomic)
+    }
 }
 enum SynthWave:Int,Codable,CaseIterable {
     case legacy,sine,triangle,saw,square,pulse
@@ -74,6 +176,8 @@ enum SynthLFOShape:Int,Codable,CaseIterable {
 }
 struct SynthSettings:Codable,Equatable {
     var mode=SynthMode.analogue
+    var wavetable:SynthWaveTable?
+    var patchName:String?
     var morph=0.25,ratio=2.0,index=1.8
     var attack=4.0,decay=180.0,sustain=0.5,release=100.0
     var cutoff=3500.0,resonance=0.15
@@ -134,11 +238,12 @@ struct SynthSettings:Codable,Equatable {
         let extraOK=(0...1).contains(mixC) && (-24...24).contains(tuneC) && (0...1).contains(tracking)
         let modOK=(0.1...20).contains(lfoRate) && (0...1).contains(lfoAmount) && (0...1).contains(rockerAmount) && [2,5,7,12].contains(bendRange)
         return engineOK && ampOK && filterOK && oscillatorOK && shapeOK && envOK && extraOK && modOK &&
+            (wavetable?.valid ?? true) && (patchName?.count ?? 0)<=64 &&
             harmonics.count==8 && harmonics.allSatisfy{(-1...1).contains($0)} && [0,1,4,8,16].contains(voices ?? 0)
     }
     func native(note:Int)->CRSynth {
         var s=CRSynth();s.enabled=true;s.note=Int32(note);s.mode=Int32(mode.rawValue)
-        s.morph=Float(morph);s.ratio=Float(ratio);s.index=Float(index)
+        s.morph=Float(morph);s.ratio=Float(ratio);s.index=Float(index);s.wavetableKey=wavetable?.key ?? 0
         s.attack=Float(attack);s.decay=Float(decay);s.sustain=Float(sustain);s.release=Float(release)
         s.cutoff=Float(cutoff);s.resonance=Float(resonance)
         s.waveA=Int32(wave.rawValue);s.waveB=Int32(secondWave.rawValue)
@@ -161,9 +266,24 @@ struct SynthSettings:Codable,Equatable {
 }
 enum LightSynthPreset:String,CaseIterable {
     case initial="Init analogue",sub="Deep sub",bass="Rubber bass",acid="Resonant acid",stab="Disco chord stab",
-         pad="Silky pad",brass="Poly brass",lead="Wide lead",keys="Soft keys"
+         pad="Silky pad",brass="Poly brass",lead="Wide lead",keys="Soft keys",
+         wtInit="Init wavetable",wtPad="Glass motion",wtLead="Digital sweep",
+         fmInit="Init FM",fmKeys="Electric keys",fmBass="Metal bass",
+         addInit="Init additive",addOrgan="Harmonic organ",addBell="Crystal partials"
+    var engine:SynthMode {
+        switch self{
+        case .wtInit,.wtPad,.wtLead:return .wavetable
+        case .fmInit,.fmKeys,.fmBass:return .fm
+        case .addInit,.addOrgan,.addBell:return .additive
+        default:return .analogue
+        }
+    }
+    static func initial(for mode:SynthMode)->Self {
+        switch mode{case .analogue:return .initial;case .wavetable:return .wtInit;case .fm:return .fmInit;case .additive:return .addInit}
+    }
     var settings:SynthSettings {
         var p=SynthSettings.productionInit
+        p.mode=engine;p.patchName=rawValue
         switch self {
         case .initial:break
         case .sub:
@@ -195,6 +315,15 @@ enum LightSynthPreset:String,CaseIterable {
         case .keys:
             p.wave = .triangle;p.secondWave = .sine;p.mixB=0.35;p.oscillatorOctave=1
             p.cutoff=3200;p.envelopeAmount=1.2;p.envDecay=320;p.attack=4;p.decay=600;p.sustain=0.28;p.release=280;p.setVoices(8)
+        case .wtInit:p.morph=0.5;p.cutoff=10000
+        case .wtPad:p.morph=0.18;p.attack=650;p.decay=1100;p.sustain=0.78;p.release=1600;p.cutoff=4800;p.lfoTarget = .blend;p.lfoRate=0.35;p.lfoAmount=0.6
+        case .wtLead:p.morph=0.7;p.cutoff=7500;p.envelopeAmount=1.2;p.envDecay=450;p.release=220
+        case .fmInit:p.ratio=1;p.index=0.8;p.cutoff=16000
+        case .fmKeys:p.ratio=2;p.index=2.6;p.attack=3;p.decay=740;p.sustain=0.25;p.release=300;p.cutoff=8500
+        case .fmBass:p.ratio=1.5;p.index=3.4;p.cutoff=3800;p.setVoices(1);p.decay=240;p.sustain=0.45;p.release=90
+        case .addInit:p.harmonics=[1,0,0,0,0,0,0,0];p.cutoff=14000
+        case .addOrgan:p.harmonics=[1,0.45,0.7,0.35,0.2,0.12,0.2,0.08];p.attack=8;p.sustain=0.9;p.release=70;p.cutoff=12000
+        case .addBell:p.harmonics=[0.45,0.15,0.9,0.08,0.65,0.05,0.36,0.3];p.attack=2;p.decay=1600;p.sustain=0.08;p.release=780;p.cutoff=15000
         }
         return p
     }

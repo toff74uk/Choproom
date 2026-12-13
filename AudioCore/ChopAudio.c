@@ -22,16 +22,68 @@ static void free_events(PreparedEvent *events,int count) {
     free(events);
 }
 enum { STRETCH_CACHE_ENTRIES=192 };
+enum { WT_SIZE=1024, WT_LEVELS=10, WT_CAPACITY=32 };
+typedef struct {
+    uint64_t key;
+    int cycles;
+    float data[]; // level, cycle, phase
+} WaveTable;
+static void wt_fft(double *real,double *imag,bool inverse) {
+    for(unsigned i=1,j=0;i<WT_SIZE;i++) {
+        unsigned bit=WT_SIZE/2;
+        for(;j&bit;bit>>=1)j^=bit;
+        j^=bit;
+        if(i<j){double r=real[i],v=imag[i];real[i]=real[j];imag[i]=imag[j];real[j]=r;imag[j]=v;}
+    }
+    for(int span=2;span<=WT_SIZE;span*=2){
+        double angle=(inverse?1:-1)*6.283185307179586/span,stepR=cos(angle),stepI=sin(angle);
+        for(int base=0;base<WT_SIZE;base+=span){
+            double wr=1,wi=0;
+            for(int k=0;k<span/2;k++){
+                int a=base+k,b=a+span/2;
+                double r=wr*real[b]-wi*imag[b],v=wr*imag[b]+wi*real[b];
+                real[b]=real[a]-r;imag[b]=imag[a]-v;real[a]+=r;imag[a]+=v;
+                double next=wr*stepR-wi*stepI;wi=wr*stepI+wi*stepR;wr=next;
+            }
+        }
+    }
+}
+static float wt_sample(const WaveTable *t,double phase,float morph,double hz) {
+    if(!t || hz<=0 || hz>=CR_RATE*.45)return 0;
+    double limit=.45*CR_RATE/hz;
+    int level=0;
+    while(level<WT_LEVELS-1 && (WT_SIZE/2-1)/(1<<level)>limit)level++;
+    // Fade in the brighter mip only when both mip levels are below Nyquist.
+    int darker=level<WT_LEVELS-1?level+1:level;
+    double upper=(double)((WT_SIZE/2-1)/(1<<level));
+    float blend=(float)fmin(1,fmax(0,(limit-upper)/fmax(1,upper)));
+    if(level==darker)blend=1;
+    float at=fminf(1,fmaxf(0,morph))*(t->cycles-1);
+    int a=(int)at,b=a<t->cycles-1?a+1:a;
+    float between=at-a;
+    double x=(phase-floor(phase))*WT_SIZE;
+    int i=(int)x,j=(i+1)%WT_SIZE;
+    float fraction=(float)(x-i),values[2];
+    for(int k=0;k<2;k++){
+        int l=k?darker:level;
+        const float *u=t->data+((size_t)l*t->cycles+a)*WT_SIZE;
+        const float *v=t->data+((size_t)l*t->cycles+b)*WT_SIZE;
+        float pre=u[i]+(u[j]-u[i])*fraction,post=v[i]+(v[j]-v[i])*fraction;
+        values[k]=pre+(post-pre)*between;
+    }
+    return values[1]+(values[0]-values[1])*blend;
+}
 typedef struct {
     CRPad pad; double cursor, rate; float left, right, envelope;
     int number, age, token; bool active, releasing;
     int outputFrames, hop, phase;
     CRPreparedAudio *preparedAudio;
+    const WaveTable *wavetable;
     double pitch, grain, previousGrain,oscPhase,modPhase,frequency;
     float attackFrames,decayFrames,sustain,releaseCoeff,svfA,svfG,ic1,ic2,oscNorm;
     double oscBPhase,subPhase,oscBRate,driftRate;
     double oscCPhase,oscCRate,lfoPhase,performanceRate;
-    float modBlend,modWidth,modDamping;
+    float modBlend,modWidth,modDamping,modMorph;
     float filterEnv,filterEnvRelease,ic3,ic4,svfA2;
     uint32_t noiseState;
 } Voice;
@@ -217,6 +269,7 @@ struct CREngine {
     CRPeak pendingPeaks[129];
     _Atomic uint64_t publishedPeaks[129];
     Clip clips[CR_CLIPS];
+    _Atomic(WaveTable *) waveTables[WT_CAPACITY];
     atomic_flag stretchLock;
     CRPreparedAudio *stretchCache[STRETCH_CACHE_ENTRIES];
     size_t stretchBytes;
@@ -362,6 +415,7 @@ CREngine *cr_create(void) {
     if (!e) return NULL;
     atomic_init(&e->head, 0); atomic_init(&e->tail, 0);
     atomic_flag_clear(&e->stretchLock);
+    for(int i=0;i<WT_CAPACITY;i++)atomic_init(&e->waveTables[i],NULL);
     atomic_init(&e->pendingTimeline,NULL);atomic_init(&e->pendingSoundEdit,NULL);atomic_init(&e->visibleScheduleSignature,0);atomic_init(&e->retiredTimeline,NULL);atomic_init(&e->timelineStop,false);
     atomic_init(&e->auditionFrame, -1); atomic_init(&e->visibleStep, -1);atomic_init(&e->visibleTimeline,-1); atomic_init(&e->nearest, 0);atomic_init(&e->visibleSection,-1);
     for (int i = 0; i < CR_PADS; i++) {
@@ -395,10 +449,48 @@ void cr_destroy(CREngine *e) {
     for(int i=0;i<64;i++) free(e->allocatedGroups[i]);
     for(int i=0;i<129;i++) free(e->allocatedEcho[i]);
     cancel_timeline_swap(e);free_events(e->timeline,e->timelineCount);
+    for(int i=0;i<WT_CAPACITY;i++)free(atomic_load(&e->waveTables[i]));
     for(int i=0;i<STRETCH_CACHE_ENTRIES;i++)if(e->stretchCache[i]){
         free(e->stretchCache[i]->data);free(e->stretchCache[i]);
     }
     free(e);
+}
+static const WaveTable *find_wavetable(const CREngine *e,uint64_t key) {
+    if(!e || !key)return NULL;
+    for(int i=0;i<WT_CAPACITY;i++){
+        const WaveTable *t=atomic_load_explicit(&e->waveTables[i],memory_order_acquire);
+        if(t && t->key==key)return t;
+    }
+    return NULL;
+}
+bool cr_has_wavetable(const CREngine *e,uint64_t key){return find_wavetable(e,key)!=NULL;}
+bool cr_load_wavetable(CREngine *e,uint64_t key,const float *samples,int cycles) {
+    if(!e||!key||!samples||cycles<1||cycles>32)return false;
+    if(find_wavetable(e,key))return true;
+    int slot=0;
+    while(slot<WT_CAPACITY && atomic_load(&e->waveTables[slot]))slot++;
+    if(slot==WT_CAPACITY)return false;
+    for(int i=0;i<cycles*WT_SIZE;i++)if(!isfinite(samples[i])||fabsf(samples[i])>1.01f)return false;
+    WaveTable *t=malloc(sizeof(*t)+(size_t)cycles*WT_SIZE*WT_LEVELS*sizeof(float));
+    if(!t)return false;
+    t->key=key;t->cycles=cycles;
+    double real[WT_SIZE],imag[WT_SIZE],r[WT_SIZE],v[WT_SIZE];
+    for(int c=0;c<cycles;c++){
+        for(int i=0;i<WT_SIZE;i++){real[i]=samples[c*WT_SIZE+i];imag[i]=0;}
+        wt_fft(real,imag,false);
+        for(int level=0;level<WT_LEVELS;level++){
+            int maxH=(WT_SIZE/2-1)/(1<<level);if(maxH<1)maxH=1;
+            for(int i=0;i<WT_SIZE;i++){
+                bool keep=i>0 && (i<=maxH || i>=WT_SIZE-maxH);
+                r[i]=keep?real[i]:0;v[i]=keep?imag[i]:0;
+            }
+            wt_fft(r,v,true);
+            float *dst=t->data+((size_t)level*cycles+c)*WT_SIZE;
+            for(int i=0;i<WT_SIZE;i++)dst[i]=(float)(r[i]/WT_SIZE);
+        }
+    }
+    atomic_store_explicit(&e->waveTables[slot],t,memory_order_release);
+    return true;
 }
 bool cr_load(CREngine *e, int slot, const float *samples, int frames) {
     if (!samples || slot < 0 || slot >= CR_CLIPS || e->clips[slot].data || frames <= 0 || frames > CR_RATE * 600) return false;
@@ -1078,6 +1170,7 @@ static void synth_modulation(CREngine *e,Voice *v,CRSynth s) {
         value[s.wheelTarget]+=wheel*clampf(s.wheelAmount,0,1)*(s.wheelTarget==0?wave:1);
     v->performanceRate=base*(value[0]==0?1:exp2(clampf(value[0],-1,1)/6.));
     v->modBlend=clampf(s.oscMix+.65f*value[3],0,1);
+    v->modMorph=clampf(s.morph+.65f*value[3],0,1);
     v->modWidth=clampf(s.pulseWidth+.35f*value[4],.05f,.95f);
     s.resonance=clampf(s.resonance+.7f*value[2],0,1);
     v->modDamping=synth_damping(s);
@@ -1118,6 +1211,8 @@ static float synth_sample(CREngine *e,Voice *v) {
             x+=.18f*clampf(s.noiseLevel,0,1)*((float)(r>>8)/8388607.5f-1);
         }
         x/=1+.45f*clampf(s.subLevel,0,1)+.18f*clampf(s.noiseLevel,0,1);
+    } else if(s.mode==3 && v->wavetable) {
+        x=.72f*wt_sample(v->wavetable,v->oscPhase,v->modMorph,f);
     } else if(s.mode==2) {
         double ratio=clampf(s.ratio,.25f,16);
         double index=fmin(clampf(s.index,0,12),fmax(0,(.44*CR_RATE/f-1)/ratio-1));
@@ -1125,7 +1220,7 @@ static float synth_sample(CREngine *e,Voice *v) {
         v->modPhase+=f*ratio/CR_RATE;v->modPhase-=floor(v->modPhase);
     } else {
         int maxH=(int)fmin(s.mode==1?8:16,floor(.45*CR_RATE/f));
-        float morph=clampf(s.morph,0,1);
+        float morph=s.mode==3?v->modMorph:clampf(s.morph,0,1);
         for(int n=1;n<=maxH;n++) {
             float w,saw=(n%2?1.f:-1.f)/n,pulse=n%2?1.f/n:0;
             if(s.mode==1)w=clampf(s.harmonics[n-1],-1,1);
@@ -1206,6 +1301,7 @@ static Voice *trigger_prepared(CREngine *e,int number,CRPad p,float velocity,CRP
         cr_discard_audio(v->preparedAudio);
         *v=(Voice){.pad=p,.number=number,.active=true,.left=voiceGain,.right=voiceGain};
         v->frequency=440*pow(2,(clampf(p.synth.note+p.semitones,0,127)-69)/12.);
+        v->wavetable=p.synth.mode==3?find_wavetable(e,p.synth.wavetableKey):NULL;
         v->attackFrames=fmaxf(1,clampf(p.synth.attack,.5f,5000)*CR_RATE/1000);
         v->decayFrames=fmaxf(1,clampf(p.synth.decay,1,5000)*CR_RATE/1000);
         v->sustain=clampf(p.synth.sustain,0,1);
@@ -1216,7 +1312,7 @@ static Voice *trigger_prepared(CREngine *e,int number,CRPad p,float velocity,CRP
         v->driftRate=exp2(offset/1200);
         v->oscBRate=exp2((clampf(p.synth.detuneCents,-50,50)-offset*.7)/1200+clampf(p.synth.oscOctave,-2,2));
         v->oscCRate=exp2(clampf(p.synth.oscTuneC,-24,24)/12.);
-        v->performanceRate=1;v->modBlend=clampf(p.synth.oscMix,0,1);
+        v->performanceRate=1;v->modBlend=clampf(p.synth.oscMix,0,1);v->modMorph=clampf(p.synth.morph,0,1);
         v->modWidth=clampf(p.synth.pulseWidth,.05f,.95f);v->modDamping=synth_damping(p.synth);
         v->filterEnvRelease=expf(-6.907755f/(clampf(p.synth.filterRelease,1,5000)*CR_RATE/1000));
         float norm=0;for(int i=0;i<8;i++)norm+=fabsf(clampf(p.synth.harmonics[i],-1,1));
@@ -1502,6 +1598,9 @@ static void consume(CREngine *e) {
                         old->characterDrive=next.characterDrive;old->filterMode=next.filterMode;
                         old->oscMix=next.oscMix;old->pulseWidth=next.pulseWidth;old->subLevel=next.subLevel;old->noiseLevel=next.noiseLevel;
                         old->envAmount=next.envAmount;
+                        if(old->mode==3 && next.mode==3 && old->wavetableKey==next.wavetableKey)old->morph=next.morph;
+                        if(old->mode==2 && next.mode==2){old->ratio=next.ratio;old->index=next.index;}
+                        if(old->mode==1 && next.mode==1){float sum=0;for(int k=0;k<8;k++){old->harmonics[k]=next.harmonics[k];sum+=fabsf(next.harmonics[k]);}v->oscNorm=1/fmaxf(1,sum);}
                         old->oscMixC=next.oscMixC;old->keyTrack=next.keyTrack;
                         old->lfoRate=next.lfoRate;old->lfoAmount=next.lfoAmount;old->lfoTarget=next.lfoTarget;old->lfoShape=next.lfoShape;
                         old->wheelTarget=next.wheelTarget;old->wheelAmount=next.wheelAmount;

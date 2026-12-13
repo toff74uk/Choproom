@@ -88,6 +88,12 @@ final class SoundEngine {
             throw StudioError("There is no room for this sample.")
         }
     }
+    @discardableResult static func registerWavetable(_ table:SynthWaveTable?,on target:OpaquePointer)->Bool {
+        guard let table else{return true}
+        if cr_has_wavetable(target,table.key){return true}
+        guard table.valid else{return false}
+        return table.samples.withUnsafeBufferPointer{cr_load_wavetable(target,table.key,$0.baseAddress,Int32(table.cycles))}
+    }
     static func native(_ pad: Pad, in project: Session, number:Int?=nil) -> CRPad {
         var p = CRPad()
         p.clip = -1
@@ -130,6 +136,7 @@ final class SoundEngine {
         }
         for b in project.patterns.indices { cr_pattern_beats(target,Int32(b),Int32(project.beats(b))) }
         for n in project.pads.indices {
+            registerWavetable(project.pads[n].synth?.wavetable,on:target)
             cr_pad(target, Int32(n), native(project.pads[n], in: project, number:n))
             if let fx = project.pads[n].fx { cr_pad_fx(target, Int32(n), fx.native) }
             for b in project.patterns.indices { project.patterns[b][n].sync(target,pattern:b,pad:n) }

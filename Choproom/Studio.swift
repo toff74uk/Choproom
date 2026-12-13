@@ -67,6 +67,7 @@ import SwiftUI
     }
     func configureSynth(bank:Int,settings:SynthSettings = SynthSettings.productionInit,root:Int=48) {
         guard !playing,(0..<4).contains(bank),settings.valid else{return}
+        guard SoundEngine.registerWavetable(settings.wavetable,on:sound.core) else{message="Wavetable memory is full. Reopen the project before loading another table.";return}
         let range=bank*16..<bank*16+16
         guard range.allSatisfy({n in
             let p=session.pads[n];return p.synth != nil || (!p.hasSound && p.insert==nil)
@@ -1385,14 +1386,59 @@ import SwiftUI
             draft.clips[i]=c
         }
     }
-    func assignSongSample(_ asset:UUID,to trackID:UUID,padKey:Int=0){
+    func assignSongSample(_ asset:UUID,to trackID:UUID,padKey:Int=0,slice:Int?=nil){
         guard !playing,let tr=song.track(trackID),tr.kind != .instrument,
-              let slot=tr.renderStrip(padKey),let sample=session.samples.first(where:{$0.id==asset}) else{return}
-        var p=session.pads[slot];p.sample=asset;p.slice=0;p.chopRegion=ChopRegion(start:0,end:sample.frames)
+              let slot=tr.renderStrip(padKey),let sample=session.samples.first(where:{$0.id==asset}),
+              slice.map({(0..<sample.count).contains($0)}) ?? true else{return}
+        var p=session.pads[slot];p.sample=asset;p.slice=slice ?? 0
+        p.chopRegion=slice.map{sample.region($0)} ?? ChopRegion(start:0,end:sample.frames)
         p.sampleMode = .repitch;p.semitones=0;p.reverse=false;p.stretchPercent=nil
-        if tr.kind == .drumRack {p.customName=sample.name}
+        if tr.kind == .drumRack {p.customName=slice.map{sample.title($0)} ?? sample.name}
         session.pads[slot]=p;selectSongTrack(trackID);selectSample(asset);syncPad(slot)
-        changed()
+        changed();flush()
+    }
+    func factoryAsset(_ pack:FactorySoundPack)->Sample? {
+        session.samples.first{$0.factoryPack==pack && $0.cuts==pack.cuts}
+    }
+    private func ensureFactoryAsset(_ pack:FactorySoundPack) async throws->Sample {
+        if let existing=factoryAsset(pack){return existing}
+        guard session.samples.count<32,let frames=pack.cuts.last,frames<=available else{
+            throw StudioError("This project does not have room for another sound pack.")
+        }
+        let url=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".wav")
+        defer{try? FileManager.default.removeItem(at:url)}
+        try await Task.detached(priority:.userInitiated){try SampleIO.writeFactoryPack(pack,to:url)}.value
+        let asset=try await addFile(url,name:pack.title)
+        guard let i=session.samples.firstIndex(where:{$0.id==asset.id}),asset.frames==frames else{
+            throw StudioError("Factory sound generation returned an unexpected duration.")
+        }
+        session.samples[i].cuts=pack.cuts;session.samples[i].factoryPack=pack
+        changed();flush()
+        return session.samples[i]
+    }
+    func prepareFactoryPack(_ pack:FactorySoundPack) async {
+        guard ready,!busy,!playing,!preparingStretch else{return}
+        busy=true;defer{busy=false}
+        do{_=try await ensureFactoryAsset(pack)}catch{message=error.localizedDescription}
+    }
+    func loadFactoryRack(_ pack:FactorySoundPack,track id:UUID) async {
+        guard ready,!busy,!playing,!preparingStretch,let tr=song.track(id),tr.kind == .drumRack,
+              tr.renderStrips.count==16 else{return}
+        busy=true;defer{busy=false}
+        do {
+            let asset=try await ensureFactoryAsset(pack)
+            guard let current=song.track(id),current.renderStrips==tr.renderStrips,!playing else{return}
+            // Keep routing, levels, mixer effects, and existing sequenced hits.
+            for (key,slot) in tr.renderStrips.enumerated(){
+                var p=session.pads[slot]
+                p.sample=asset.id;p.slice=key;p.chopRegion=asset.region(key)
+                p.customName=asset.title(key);p.semitones=0;p.reverse=false
+                p.sampleMode = .repitch;p.stretchPercent=nil;p.fitBeats=nil;p.chopLoop=nil
+                p.choke=pack.isDrumKit && (key==4 || key==5) ? 1:0
+                session.pads[slot]=p;syncPad(slot)
+            }
+            selectSongTrack(id);changed();flush()
+        }catch{message=error.localizedDescription}
     }
     func importSongSample(_ url:URL,to trackID:UUID,padKey:Int=0) async {
         guard !playing,!preparingStretch,!busy,ready,let tr=song.track(trackID),tr.kind != .instrument else{return}
@@ -1406,6 +1452,7 @@ import SwiftUI
     }
     func setSongSynth(_ id:UUID,_ settings:SynthSettings){
         guard let tr=song.track(id),tr.kind == .instrument,tr.plugin==nil,settings.valid else{return}
+        guard SoundEngine.registerWavetable(settings.wavetable,on:sound.core) else{message="Wavetable memory is full. Reopen the project before loading another table.";return}
         session.pads[tr.strip].synth=settings;syncPad(tr.strip);changed()
     }
     func chooseSongInstrument(_ id:UUID,_ choice:PluginChoice?) async {
