@@ -5,7 +5,7 @@ import SwiftUI
     private var custom:[TrackProjectEntry]{(try? JSONDecoder().decode([TrackProjectEntry].self,from:catalogData)) ?? []}
     private var projects:[TrackProjectEntry]{
         let builtIn = [TrackProjectEntry(id:"main",name:"My song"), TrackProjectEntry(id:"demo",name:"Disco Circuit")]
-        let legacy = [TrackProjectEntry(id:"legacy",name:"Previous workspace"), TrackProjectEntry(id:"legacy-demo",name:"Original demo")]
+        let legacy = [TrackProjectEntry(id:"legacy-demo",name:"Original demo"), TrackProjectEntry(id:"legacy",name:"Previous workspace (archive)")]
         return builtIn + custom + legacy
     }
     var body:some Scene{
@@ -24,12 +24,15 @@ private struct ProjectWindow:View{
     @Environment(\.scenePhase) private var phase
     let project:String,name:String,projects:[TrackProjectEntry]
     let switchProject:(String)->Void,newProject:(String)->Void
-    private var legacy:Bool{project=="legacy" || project=="legacy-demo"}
+    private var legacy:Bool{project=="legacy"}
     init(project:String,name:String,projects:[TrackProjectEntry],switchProject:@escaping(String)->Void,newProject:@escaping(String)->Void){
         self.project=project;self.name=name;self.projects=projects;self.switchProject=switchProject;self.newProject=newProject
-        let old=project=="legacy" || project=="legacy-demo"
+        let old=project=="legacy"
         let demo=project=="demo" || project=="legacy-demo"
-        if old || demo || project=="main"{
+        if project=="legacy-demo" {
+            let root=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("LightStudio/TrackSongs/OriginalDemo",isDirectory:true)
+            _studio=StateObject(wrappedValue:Studio(folder:root,factoryDemo:true,trackFirst:true,migrateOriginalDemo:true))
+        }else if old || demo || project=="main"{
             _studio=StateObject(wrappedValue:Studio(factoryDemo:demo,trackFirst:!old))
         }else{
             let root=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("LightStudio/TrackSongs/Projects",isDirectory:true)
@@ -39,7 +42,7 @@ private struct ProjectWindow:View{
     var body:some View{
         Group{
             if legacy{
-                Console(studio:studio,initialPage:project=="legacy-demo" ? .arrange:.clips,projectAction:{studio.suspend();switchProject("main")},projectLabel:"Return to track studio")
+                Console(studio:studio,initialPage:.clips,projectAction:{studio.suspend();switchProject("main")},projectLabel:"Return to track studio")
             }else{
                 TrackDesk(studio:studio,projectName:name,projects:projects,currentProject:project,switchProject:switchProject,newProject:newProject)
             }

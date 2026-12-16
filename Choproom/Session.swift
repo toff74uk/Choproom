@@ -717,6 +717,8 @@ struct Session: Codable {
         if slot == .instrument { instrument = state } else { insert = state }
     }
 
+    var surfaceLayouts:[SurfaceLayout]?
+    var activeSurfaceID:UUID?
     var performanceSheets:[String:[PerformanceControl]]?
     var selectedSheet:String?
     var automation:[AutoLane]?
@@ -751,6 +753,11 @@ struct Session: Codable {
         else { throw StudioError("An effect contains an invalid parameter value.") }
         let mixerGroups=groups ?? []
         guard mixerGroups.count<=64, Set(mixerGroups.map(\.id)).count==mixerGroups.count else {throw StudioError("Invalid mixer bus list.")}
+        if let layouts=surfaceLayouts {
+            guard layouts.count<=32,Set(layouts.map(\.id)).count==layouts.count,layouts.allSatisfy(\.valid),
+                  Set(layouts.flatMap{$0.controls.map(\.id)}).count==layouts.flatMap(\.controls).count
+            else{throw StudioError("Invalid performance layout.")}
+        }
         for sheet in (performanceSheets ?? [:]).values {
             guard sheet.allSatisfy({(0...64).contains($0.target) && ($0.target<64 || $0.parameter.rawValue>=2)})
             else {throw StudioError("A performance control has an invalid destination.")}

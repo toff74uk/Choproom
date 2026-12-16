@@ -5,12 +5,16 @@ enum KeyboardMode:String,Codable,CaseIterable { case pads="Pads", instrument="In
 enum MixParameter:String,Codable { case volume,pan,mute,solo }
 enum MIDITarget:Hashable,Codable {
     case strip(Int,MixParameter),bus(UUID,MixParameter),master,performance(UUID)
+    case track(UUID,MixParameter),rackPad(UUID,Int,MixParameter),surface(UUID,Int)
     var label:String {
         switch self {
         case let .strip(i,p):return "Strip \(i+1) "+p.rawValue
         case let .bus(_,p):return "Bus "+p.rawValue
         case .master:return "Master volume"
         case .performance:return "Performance control"
+        case let .track(_,p):return "Track "+p.rawValue
+        case let .rackPad(_,key,p):return "Drum pad \(key+1) "+p.rawValue
+        case let .surface(_,axis):return axis==1 ? "Perform Y":"Perform control"
         }
     }
 }
@@ -103,24 +107,65 @@ extension Studio {
     private func resolvedPad(_ strip:Int)->Int {bank*16+midiPage+strip}
     private func button(_ target:MIDITarget)->Bool {
         switch target {
-        case let .strip(_,p),let .bus(_,p):return p == .mute || p == .solo
+        case let .strip(_,p),let .bus(_,p),let .track(_,p),let .rackPad(_,_,p):return p == .mute || p == .solo
+        case let .surface(id,_):
+            guard let c=surfaceControl(id) else{return false}
+            return [.toggle,.momentary,.drum,.transport].contains(c.kind)
         case let .performance(id):return controls.first {$0.id==id}?.hold != nil
         case .master:return false
         }
     }
+    private func trackStrip(_ target:MIDITarget)->(Int,MixParameter)? {
+        switch target {
+        case let .track(id,p):
+            guard let tr=song.track(id),tr.kind != .drumRack else{return nil}
+            return (tr.strip,p)
+        case let .rackPad(id,key,p):
+            guard let tr=song.track(id),tr.kind == .drumRack,let strip=tr.renderStrip(key) else{return nil}
+            return (strip,p)
+        default:return nil
+        }
+    }
+    func midiTargetLabel(_ target:MIDITarget)->String {
+        switch target{
+        case let .track(id,p):return (song.track(id)?.name ?? "Missing track")+" · "+p.rawValue
+        case let .rackPad(id,key,p):return (song.track(id)?.name ?? "Missing rack")+" / \(key+1) · "+p.rawValue
+        case let .bus(id,p):return (session.groups?.first{$0.id==id}?.name ?? "Missing bus")+" · "+p.rawValue
+        case let .surface(id,axis):
+            if let c=surfaceControl(id){return c.name+(c.kind == .xy ? (axis==1 ? " · Y":" · X"):"")}
+            return "Missing control"
+        default:return target.label
+        }
+    }
+    private func stripLevel(_ n:Int,_ p:MixParameter)->Double? {
+        guard session.pads.indices.contains(n) else{return nil}
+        let pad=session.pads[n]
+        guard pad.instrumentNote==nil || sound.chain.padInstruments[n] != nil else{return nil}
+        return p == .pan ? (pad.pan+1)/2 : pad.level
+    }
     private func level(_ target:MIDITarget)->Double? {
         switch target {
         case .master:return session.outputLevel ?? 1
-        case let .strip(i,p):
-            let n=resolvedPad(i)
-            guard session.pads.indices.contains(n) else {return nil}
-            let pad=session.pads[n]
-            guard pad.instrumentNote==nil || sound.chain.padInstruments[n] != nil else {return nil}
-            return p == .pan ? (pad.pan+1)/2 : pad.level
+        case let .strip(i,p):return stripLevel(resolvedPad(i),p)
+        case .track,.rackPad:
+            guard let (n,p)=trackStrip(target) else{return nil}
+            return stripLevel(n,p)
+        case let .surface(id,axis):
+            guard let c=surfaceControl(id) else{return nil}
+            return surfaceFraction(c,axis:axis)
         case let .bus(id,_):return session.groups?.first {$0.id==id}?.volume
         case let .performance(id):
             guard let c=controls.first(where:{$0.id==id}) else {return nil}
             return c.fraction(performanceValue(c))
+        }
+    }
+    private func applyStripMIDI(_ n:Int,_ p:MixParameter,value:Double,down:Bool) {
+        guard session.pads.indices.contains(n) else{return}
+        switch p {
+        case .volume:mixPad(n,\.level,value)
+        case .pan:mixPad(n,\.pan,2*value-1)
+        case .mute:if down {mixPad(n,\.mute,!session.pads[n].mute)}
+        case .solo:if down {mixPad(n,\.solo,session.pads[n].solo != true)}
         }
     }
     private func applyMIDI(_ target:MIDITarget,value:Double,down:Bool) {
@@ -133,15 +178,12 @@ extension Studio {
             guard var g=session.groups?.first(where:{$0.id==id}) else {return}
             switch p {case .mute:if down {g.mute.toggle()};case .solo:if down {g.solo.toggle()};case .volume:g.volume=value;case .pan:return}
             setGroup(g)
-        case let .strip(i,p):
-            let n=resolvedPad(i)
-            guard session.pads.indices.contains(n) else {return}
-            switch p {
-            case .volume:mixPad(n,\.level,value)
-            case .pan:mixPad(n,\.pan,2*value-1)
-            case .mute:if down {mixPad(n,\.mute,!session.pads[n].mute)}
-            case .solo:if down {mixPad(n,\.solo,session.pads[n].solo != true)}
-            }
+        case let .strip(i,p):applyStripMIDI(resolvedPad(i),p,value:value,down:down)
+        case .track,.rackPad:
+            if let (n,p)=trackStrip(target){applyStripMIDI(n,p,value:value,down:down)}
+        case let .surface(id,axis):
+            guard let c=surfaceControl(id) else{return}
+            if button(target){surfacePress(c,down:down)}else{surfaceTurn(c,value,axis:axis)}
         }
     }
     private func endNote(_ key:MIDIAddress) {
@@ -155,8 +197,11 @@ extension Studio {
     func releaseMIDI(source:Int32?=nil) {
         for key in Array(midiNotes.keys) where source==nil || key.source==source {endNote(key)}
         for key in Array(midiButtons) where source==nil || key.source==source {
-            if let target=session.midiMappings?.first(where:{$0.address==key})?.target,case .performance=target {
-                applyMIDI(target,value:0,down:false)
+            if let target=session.midiMappings?.first(where:{$0.address==key})?.target {
+                switch target {
+                case .performance,.surface:applyMIDI(target,value:0,down:false)
+                default:break
+                }
             }
             midiButtons.remove(key)
         }
@@ -170,16 +215,18 @@ extension Studio {
             if busy && v>0 {continue}
             if midiLearning,let target=midiTarget {
                 guard key.cc || (button(target) && v>0) else {continue}
-                if button(target) && v==0 {continue}
+                if button(target) && (key.cc ? v<64:v==0) {continue}
                 releaseMIDI();learn(key,target);midiTarget=nil;midiLearning=false
                 if button(target) {midiButtons.insert(key)}
-                midiHint="Assigned "+target.label
+                midiHint="Assigned "+midiTargetLabel(target)
                 continue
             }
             if let target=session.midiMappings?.first(where:{$0.address==key})?.target {
+                if case let .surface(id,_)=target,activeSurface?.controls.contains(where:{$0.id==id}) != true {continue}
                 if button(target) {
-                    if v>0,midiButtons.insert(key).inserted {applyMIDI(target,value:1,down:true)}
-                    if v==0,midiButtons.remove(key) != nil {applyMIDI(target,value:0,down:false)}
+                    let down=key.cc ? v>=64:v>0
+                    if down,midiButtons.insert(key).inserted {applyMIDI(target,value:1,down:true)}
+                    if !down,midiButtons.remove(key) != nil {applyMIDI(target,value:0,down:false)}
                 } else if let current=level(target) {
                     let next=Double(v)/127
                     if midiPickup[key,default:Pickup()].accepts(next,current:current) {
@@ -220,7 +267,7 @@ extension View {
                 Button {studio.midiTarget=target} label:{
                     RoundedRectangle(cornerRadius:4).fill(Color.white.opacity(0.06))
                         .overlay(RoundedRectangle(cornerRadius:4).stroke(studio.midiTarget==target ? Paint.gold : Paint.mint))
-                }.buttonStyle(.plain).accessibilityLabel("Assign "+target.label)
+                }.buttonStyle(.plain).accessibilityLabel("Assign "+studio.midiTargetLabel(target))
             }
         }
     }
@@ -245,6 +292,9 @@ struct MIDISettings:View {
                     if !studio.midiHint.isEmpty {Text(studio.midiHint)}
                 }
                 Section("Keyboard") {
+                    if studio.session.trackSong != nil {
+                        Text("Keys play the selected track. Select a track in Song or tap MIDI keys on a Perform keyboard.")
+                    } else {
                     Picker("Play",selection:Binding(get:{studio.session.keyboardMode ?? .pads},set:studio.setKeyboard)) {
                         ForEach(KeyboardMode.allCases,id:\.self) {Text($0.rawValue).tag($0)}
                     }.pickerStyle(.segmented)
@@ -252,12 +302,13 @@ struct MIDISettings:View {
                         let n=studio.session.firstMIDINote ?? 36
                         Stepper("First pad: "+Studio.noteName(n)+" (\(n))",value:Binding(get:{studio.session.firstMIDINote ?? 36},set:studio.setFirstNote),in:0...112)
                     } else {Text("Load an AUv3 instrument in Plug-ins and select one of its pads to play it chromatically.")}
+                    }
                 }
                 Section("MIDI Learn") {
-                    Text("In Mixer or Perform, tap Learn, tap a control, then move its hardware knob, fader or button. Faders take over when they reach the screen value.")
+                    Text("In Mix or Perform, tap Learn, tap a control, then move its hardware knob, fader or button. Continuous controls take over when they reach the screen value.")
                     ForEach(studio.session.midiMappings ?? [],id:\.address) {b in
                         HStack {
-                            Text("\(b.address.cc ? "CC":"Note") \(b.address.number) · Ch \(b.address.channel+1) → "+b.target.label)
+                            Text("\(b.address.cc ? "CC":"Note") \(b.address.number) · Ch \(b.address.channel+1) → "+studio.midiTargetLabel(b.target))
                             Spacer()
                             Button("Remove") {studio.forget(b)}
                         }

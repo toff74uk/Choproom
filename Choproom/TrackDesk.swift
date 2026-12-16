@@ -7,7 +7,7 @@ struct TrackProjectEntry:Codable,Identifiable {
     let id:String
     var name:String
 }
-private enum SongPage:String,CaseIterable {case arrange="Song",clips="Jam",edit="Edit",mix="Mix",master="Master"}
+private enum SongPage:String,CaseIterable {case arrange="Song",clips="Jam",edit="Edit",mix="Mix",master="Master",perform="Perform"}
 private enum SongEdit:String,CaseIterable {case notes="Part",source="Sound",effects="FX"}
 private struct BusChoice:Identifiable{let id:UUID}
 private struct RackPadChoice:Identifiable{let id:Int}
@@ -73,6 +73,7 @@ struct TrackDesk:View {
                 case .edit:editPage
                 case .mix:mixer
                 case .master:EffectsView(studio:studio)
+                case .perform:PerformDesk(studio:studio,selectTrack:{select($0)})
                 }
             }.padding(5).frame(maxWidth:.infinity,maxHeight:.infinity)
             Divider()
@@ -97,8 +98,10 @@ struct TrackDesk:View {
                 try? await Task.sleep(for:.milliseconds(100))
             }
         }
+        .onChange(of:rackMixer){_,active in if !active{studio.midiLearning=false}}
         .onChange(of:page){old,p in
             if p == .edit && old != .edit {editOrigin=old}
+            studio.midiLearning=false
             cr_monitor_peaks(studio.sound.core,p == .mix || p == .master || p == .edit)
         }
         .onDisappear{cr_monitor_peaks(studio.sound.core,false)}
@@ -638,6 +641,7 @@ struct TrackDesk:View {
                 }.buttonStyle(FXButtonStyle()).disabled(studio.playing || studio.busy || studio.preparingStretch)
                 Button("Sample"){rackSampleEditing=true;rackMixer=false}.buttonStyle(FXButtonStyle(active:rackSampleEditing))
                 Button("Rack Mix"){rackMixer=true;rackSampleEditing=false}.buttonStyle(FXButtonStyle(active:rackMixer))
+                if rackMixer{MIDILearnButton(studio:studio).buttonStyle(FXButtonStyle(active:studio.midiLearning))}
                 if studio.session.hasMixerSolo {
                     Button("Clear solos"){studio.clearMixerSolos()}.buttonStyle(FXButtonStyle(active:true))
                 }
@@ -658,7 +662,7 @@ struct TrackDesk:View {
                     ScrollView(.horizontal) {
                         HStack(spacing:4) {
                             ForEach(Array(tr.renderStrips.enumerated()),id:\.offset){item in
-                                DrumPadChannel(studio:studio,slot:item.element,key:item.offset,openFX:{rackFX=RackPadChoice(id:item.element)})
+                                DrumPadChannel(studio:studio,trackID:tr.id,slot:item.element,key:item.offset,openFX:{rackFX=RackPadChoice(id:item.element)})
                             }
                         }.frame(height:geo.size.height)
                     }
@@ -733,6 +737,7 @@ struct TrackDesk:View {
             VStack(spacing: 3) {
                 HStack(spacing: 5) {
                     DeskCaption("Mixer")
+                    MIDILearnButton(studio:studio).buttonStyle(FXButtonStyle(active:studio.midiLearning))
                     if studio.session.hasMixerSolo {
                         Button("Clear solos",systemImage:"speaker.wave.2"){studio.clearMixerSolos()}
                             .buttonStyle(FXButtonStyle(active:true))
@@ -2960,7 +2965,7 @@ private struct SynthRocker:View {
             .accessibilityAdjustableAction{d in value=min(1,max(0,value+(d == .increment ? 0.05:-0.05)))}
     }
 }
-private struct SynthPerformanceKeyboard:View {
+struct SynthPerformanceKeyboard:View {
     let studio:Studio,track:SongTrack,settings:SynthSettings
     var height:CGFloat=76
     @State private var octave=4
@@ -3073,17 +3078,17 @@ private struct SongChannel: View {
             MixerChannelTitle(name: track.name)
             HStack(spacing: 2) {
                 Button("M") { studio.mixPad(track.strip,\.mute,!p.mute) }
-                    .buttonStyle(FXButtonStyle(active: p.mute)).accessibilityLabel("Mute "+track.name)
+                    .buttonStyle(FXButtonStyle(active: p.mute)).accessibilityLabel("Mute "+track.name).midiAssignment(studio,.track(track.id,.mute))
                 Button("S") { studio.mixPad(track.strip,\.solo,p.solo != true) }
-                    .buttonStyle(FXButtonStyle(active: p.solo == true)).accessibilityLabel("Solo "+track.name)
+                    .buttonStyle(FXButtonStyle(active: p.solo == true)).accessibilityLabel("Solo "+track.name).midiAssignment(studio,.track(track.id,.solo))
                 Button("FX",action:openFX).buttonStyle(FXButtonStyle())
                     .accessibilityLabel("Effects for "+track.name)
             }.fixedSize(horizontal: true, vertical: false)
             MixerLevelSection(studio: studio, target: track.strip, name: track.name,
-                value: Binding(get: { p.level }, set: { studio.mixPad(track.strip,\.level,$0) }))
+                value: Binding(get: { p.level }, set: { studio.mixPad(track.strip,\.level,$0) })).midiAssignment(studio,.track(track.id,.volume))
             DeskDial(label:"Pan",valueText:AutoControl.pan.display(p.pan),
                      value:Binding(get:{(p.pan+1)/2},set:{studio.mixPad(track.strip,\.pan,2*$0-1)}),compact:true,entryScale:.pan)
-                .frame(height:24)
+                .frame(height:24).midiAssignment(studio,.track(track.id,.pan))
             Menu(studio.session.group(track.strip)?.name ?? "Master") {
                 Button("Master") {
                     if var g=studio.session.group(track.strip) {g.members.remove(track.strip);studio.setGroup(g)}
@@ -3105,15 +3110,15 @@ private struct SongBusChannel: View {
             MixerChannelTitle(name: current.name)
             HStack(spacing: 2) {
                 Button("M") {var g=current;g.mute.toggle();studio.setGroup(g)}
-                    .buttonStyle(FXButtonStyle(active: current.mute)).accessibilityLabel("Mute "+current.name)
+                    .buttonStyle(FXButtonStyle(active: current.mute)).accessibilityLabel("Mute "+current.name).midiAssignment(studio,.bus(current.id,.mute))
                 Button("S") {var g=current;g.solo.toggle();studio.setGroup(g)}
-                    .buttonStyle(FXButtonStyle(active: current.solo)).accessibilityLabel("Solo "+current.name)
+                    .buttonStyle(FXButtonStyle(active: current.solo)).accessibilityLabel("Solo "+current.name).midiAssignment(studio,.bus(current.id,.solo))
                 Button("FX",action:openFX).buttonStyle(FXButtonStyle())
                     .accessibilityLabel("Effects for "+current.name)
             }.fixedSize(horizontal: true, vertical: false)
             if let i=studio.session.groups?.firstIndex(where:{$0.id==group.id}) {
                 MixerLevelSection(studio: studio, target: 65+i, name: current.name,
-                    value: Binding(get: { current.volume }, set: { v in var g=current;g.volume=v;studio.setGroup(g) }))
+                    value: Binding(get: { current.volume }, set: { v in var g=current;g.volume=v;studio.setGroup(g) })).midiAssignment(studio,.bus(current.id,.volume))
             }
             Text("BUS").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary).frame(height: 24)
             Menu("Routing") {
@@ -3137,12 +3142,12 @@ private struct SongRackChannel: View {
         VStack(spacing:3) {
             MixerChannelTitle(name:track.name)
             HStack(spacing:2) {
-                Button("M"){var g=current;g.mute.toggle();studio.setGroup(g)}.buttonStyle(FXButtonStyle(active:current.mute))
-                Button("S"){var g=current;g.solo.toggle();studio.setGroup(g)}.buttonStyle(FXButtonStyle(active:current.solo))
+                Button("M"){var g=current;g.mute.toggle();studio.setGroup(g)}.buttonStyle(FXButtonStyle(active:current.mute)).midiAssignment(studio,.bus(current.id,.mute))
+                Button("S"){var g=current;g.solo.toggle();studio.setGroup(g)}.buttonStyle(FXButtonStyle(active:current.solo)).midiAssignment(studio,.bus(current.id,.solo))
                 Button("FX",action:openFX).buttonStyle(FXButtonStyle())
             }.fixedSize(horizontal:true,vertical:false)
             if let i=studio.session.groups?.firstIndex(where:{$0.id==group.id}) {
-                MixerLevelSection(studio:studio,target:65+i,name:track.name,value:Binding(get:{current.volume},set:{v in var g=current;g.volume=v;studio.setGroup(g)}))
+                MixerLevelSection(studio:studio,target:65+i,name:track.name,value:Binding(get:{current.volume},set:{v in var g=current;g.volume=v;studio.setGroup(g)})).midiAssignment(studio,.bus(current.id,.volume))
             }
             Button("Open Rack",systemImage:"square.grid.3x3",action:openRack).buttonStyle(FXButtonStyle())
             Text("16 PADS").font(.system(size:9)).foregroundStyle(.secondary).frame(height:15)
@@ -3151,18 +3156,18 @@ private struct SongRackChannel: View {
 }
 private struct DrumPadChannel:View {
     @ObservedObject var studio:Studio
-    let slot:Int,key:Int,openFX:()->Void
+    let trackID:UUID,slot:Int,key:Int,openFX:()->Void
     private var p:Pad {studio.session.pads[slot]}
     var body:some View {
         VStack(spacing:3) {
             MixerChannelTitle(name:String(key+1)+" "+studio.padTitle(slot))
             HStack(spacing:2){
-                Button("M"){studio.mixPad(slot,\.mute,!p.mute)}.buttonStyle(FXButtonStyle(active:p.mute))
-                Button("S"){studio.mixPad(slot,\.solo,p.solo != true)}.buttonStyle(FXButtonStyle(active:p.solo == true))
+                Button("M"){studio.mixPad(slot,\.mute,!p.mute)}.buttonStyle(FXButtonStyle(active:p.mute)).midiAssignment(studio,.rackPad(trackID,key,.mute))
+                Button("S"){studio.mixPad(slot,\.solo,p.solo != true)}.buttonStyle(FXButtonStyle(active:p.solo == true)).midiAssignment(studio,.rackPad(trackID,key,.solo))
                 Button("FX",action:openFX).buttonStyle(FXButtonStyle())
             }.fixedSize(horizontal:true,vertical:false)
-            MixerLevelSection(studio:studio,target:slot,name:studio.padTitle(slot),value:Binding(get:{p.level},set:{studio.mixPad(slot,\.level,$0)}))
-            DeskDial(label:"Pan",valueText:AutoControl.pan.display(p.pan),value:Binding(get:{(p.pan+1)/2},set:{studio.mixPad(slot,\.pan,2*$0-1)}),compact:true,entryScale:.pan).frame(height:24)
+            MixerLevelSection(studio:studio,target:slot,name:studio.padTitle(slot),value:Binding(get:{p.level},set:{studio.mixPad(slot,\.level,$0)})).midiAssignment(studio,.rackPad(trackID,key,.volume))
+            DeskDial(label:"Pan",valueText:AutoControl.pan.display(p.pan),value:Binding(get:{(p.pan+1)/2},set:{studio.mixPad(slot,\.pan,2*$0-1)}),compact:true,entryScale:.pan).frame(height:24).midiAssignment(studio,.rackPad(trackID,key,.pan))
         }.padding(4).frame(width:104).frame(maxHeight:.infinity).background(Paint.panel)
     }
 }
@@ -3174,7 +3179,7 @@ private struct SongMasterChannel: View {
             MixerChannelTitle(name: "MASTER")
             Button("Master FX", action: openFX).buttonStyle(FXButtonStyle())
             MixerLevelSection(studio: studio, target: 64, name: "Master",
-                value: Binding(get: { studio.session.outputLevel ?? 1 }, set: studio.setOutputLevel))
+                value: Binding(get: { studio.session.outputLevel ?? 1 }, set: studio.setOutputLevel)).midiAssignment(studio,.master)
             Text("STEREO").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary).frame(height: 24)
             Text("OUTPUT").font(.system(size: 10)).foregroundStyle(.secondary).frame(height: 23)
         }.padding(4).frame(width: 100).frame(maxHeight: .infinity).background(Paint.panel)

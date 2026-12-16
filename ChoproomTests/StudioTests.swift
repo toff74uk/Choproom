@@ -1395,6 +1395,80 @@ import CoreMIDI
         XCTAssertEqual(disk.midiMappings?.first?.target,.strip(0,.volume))
     }
 
+    func testPerformLayoutGeometryAndRoundTrip() throws {
+        var layout=SurfaceLayout(name:"My live keys")
+        var keys=SurfaceControl.make(.keyboard)
+        keys.name="Keys";keys.y=1
+        layout.controls=[keys]
+        var cutoff=SurfaceControl.make(.knob)
+        cutoff.name="Sweep";cutoff.primary.parameter = .synthCutoff
+        cutoff.primary.minimum=0.8;cutoff.primary.maximum=0.1
+        XCTAssertTrue(layout.fits(cutoff))
+        cutoff.y=1;XCTAssertFalse(layout.fits(cutoff))
+        cutoff=try XCTUnwrap(layout.place(cutoff));layout.controls.append(cutoff)
+        XCTAssertTrue(layout.valid)
+        XCTAssertEqual(cutoff.primary.fraction(cutoff.primary.value(0.4)),0.4,accuracy:0.0001)
+        var session=Session();session.surfaceLayouts=[layout];session.activeSurfaceID=layout.id
+        let copy=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(session)).validated()
+        XCTAssertEqual(copy.surfaceLayouts,[layout])
+        XCTAssertEqual(copy.activeSurfaceID,layout.id)
+    }
+
+    func testPerformMIDITrackIdentityAndMomentaryRestore() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root,trackFirst:true);await studio.open()
+        defer{studio.suspend()}
+        let a=try XCTUnwrap(studio.addSongTrack(.instrument,name:"Bass"))
+        let b=try XCTUnwrap(studio.addSongTrack(.instrument,name:"Keys"))
+        let track=try XCTUnwrap(studio.song.track(a))
+        let other=try XCTUnwrap(studio.song.track(b))
+        studio.mixPad(track.strip,\.level,0.5)
+        studio.selectSongTrack(b)
+        func send(_ word:UInt32){studio.receiveMIDI([MIDIInputEvent(source:17,word:word)!])}
+        studio.midiLearning=true;studio.midiTarget = .track(a,.volume)
+        send(0x20b03040)
+        send(0x20b0307f);send(0x20b03020)
+        XCTAssertEqual(studio.session.pads[track.strip].level,32.0/127,accuracy:0.0001)
+        XCTAssertEqual(studio.session.pads[other.strip].level,0.35,accuracy:0.0001)
+        studio.ensureSurface()
+        var layout=try XCTUnwrap(studio.activeSurface)
+        var hold=SurfaceControl.make(.momentary);hold.name="Mute Bass"
+        hold.primary=SurfaceBinding(target:.track(a),targetName:"Bass",parameter:.mute)
+        hold=try XCTUnwrap(layout.place(hold));layout.controls.append(hold);studio.saveSurface(layout)
+        studio.surfacePress(hold,down:true)
+        XCTAssertTrue(studio.session.pads[track.strip].mute)
+        studio.releaseSurfaceHolds()
+        XCTAssertFalse(studio.session.pads[track.strip].mute)
+        studio.midiLearning=true;studio.midiTarget = .surface(hold.id,0)
+        send(0x20b0317f);send(0x20b03100)
+        send(0x20b0317f);XCTAssertTrue(studio.session.pads[track.strip].mute)
+        send(0x20b03100);XCTAssertFalse(studio.session.pads[track.strip].mute)
+        studio.surfaceTurn(SurfaceControl(name:"Bass cutoff",kind:.knob,primary:SurfaceBinding(target:.track(a),targetName:"Bass",parameter:.synthCutoff)),0.5)
+        XCTAssertLessThan(studio.session.pads[track.strip].synth!.cutoff,2000)
+        studio.flush()
+        let disk=try JSONDecoder().decode(Session.self,from:Data(contentsOf:root.appendingPathComponent("session.json"))).validated()
+        XCTAssertEqual(disk.surfaceLayouts?.first?.controls.last?.id,hold.id)
+        XCTAssertTrue(disk.midiMappings?.contains(where:{$0.target == .surface(hold.id,0)}) == true)
+        studio.addSurface("Preset copy",template:layout)
+        XCTAssertNotEqual(studio.activeSurface?.id,layout.id)
+        XCTAssertNotEqual(studio.activeSurface?.controls.last?.id,hold.id)
+    }
+
+    func testPreviouslySavedDemoConvertsToTrackWorkspace() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let old=Studio(folder:root,factoryDemo:true)
+        await old.open();XCTAssertNotNil(old.session.arrangement);XCTAssertNil(old.session.trackSong);old.suspend()
+        let new=Studio(folder:root,factoryDemo:true,trackFirst:true)
+        await new.open()
+        defer{new.suspend()}
+        XCTAssertTrue(new.ready);XCTAssertNotNil(new.session.trackSong)
+        XCTAssertGreaterThan(new.song.tracks.count,4)
+        XCTAssertEqual(new.song.endTick,64*16)
+        XCTAssertGreaterThan(try new.song.schedule(project:new.session).events.count,100)
+    }
+
     func testStudioDeclaresBothLandscapeDirections() throws {
         let expected:Set<String>=["UIInterfaceOrientationLandscapeLeft","UIInterfaceOrientationLandscapeRight"]
         let values=try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey:"UISupportedInterfaceOrientations") as? [String])

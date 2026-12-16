@@ -16,6 +16,7 @@ import SwiftUI
     private var gestureRecorded: Bool?
     @Published var slice = 0
     @Published var pad = 0 { didSet { if oldValue/16 != pad/16 { midiPickup.removeAll() } } }
+    @Published var surfaceHolds:[SurfaceHold]=[]
     @Published var midiLearning=false { didSet { if !midiLearning { midiTarget=nil } } }
     @Published var midiTarget:MIDITarget?
     @Published var midiDevices:[String]=[]
@@ -133,6 +134,7 @@ import SwiftUI
     }
     private let folder: URL
     private let factoryDemo:Bool
+    private let migrateOriginalDemo:Bool
     private let trackFirst:Bool
     private var saveWork: Task<Void, Never>?
     private var dirty = false
@@ -141,8 +143,8 @@ import SwiftUI
     private var interrupted: NSObjectProtocol?
     private var initialized = false
 
-    init(folder: URL? = nil,factoryDemo:Bool=false,trackFirst:Bool=false) {
-        self.factoryDemo=factoryDemo;self.trackFirst=trackFirst
+    init(folder: URL? = nil,factoryDemo:Bool=false,trackFirst:Bool=false,migrateOriginalDemo:Bool=false) {
+        self.factoryDemo=factoryDemo;self.trackFirst=trackFirst;self.migrateOriginalDemo=migrateOriginalDemo
         let base=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("LightStudio",isDirectory:true)
         let root=trackFirst ? base.appendingPathComponent("TrackSongs",isDirectory:true):base
         self.folder=folder ?? (factoryDemo ? root.appendingPathComponent("DiscoCircuit",isDirectory:true):root)
@@ -166,6 +168,20 @@ import SwiftUI
         guard !initialized else { return }; initialized = true
         defer { busy = false }
         do {
+            if migrateOriginalDemo && !FileManager.default.fileExists(atPath: manifest.path) {
+                let old=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("LightStudio/DiscoCircuit",isDirectory:true)
+                // Copy the original demo (including its audio assets) into a separate
+                // track-first project only once. The source is never modified.
+                if FileManager.default.fileExists(atPath:old.appendingPathComponent("session.json").path) {
+                    let parent=folder.deletingLastPathComponent()
+                    try FileManager.default.createDirectory(at:parent,withIntermediateDirectories:true)
+                    let staged=parent.appendingPathComponent(UUID().uuidString,isDirectory:true)
+                    defer{try? FileManager.default.removeItem(at:staged)}
+                    try FileManager.default.copyItem(at:old,to:staged)
+                    if FileManager.default.fileExists(atPath:folder.path) {throw StudioError("The original demo destination already exists. Its files have been preserved.")}
+                    try FileManager.default.moveItem(at:staged,to:folder)
+                }
+            }
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: manifest.path) {
                 var stored = try JSONDecoder().decode(Session.self, from: Data(contentsOf: manifest)).validated()
@@ -180,6 +196,10 @@ import SwiftUI
                     stored.samples[slot].transientAnalysis = decoded.transients
                 }
                 session = stored
+                if trackFirst && factoryDemo && session.trackSong==nil {
+                    convertCircuitToTracks()
+                    dirty=true
+                }
             } else {
                 if trackFirst && !factoryDemo {
                     session.trackSong=TrackSong();session.tempo=124;session.swing=0
@@ -432,7 +452,7 @@ import SwiftUI
         saveWork = Task { try? await Task.sleep(nanoseconds: 300_000_000); if !Task.isCancelled { flush() } }
     }
     func flush() {
-        guard ready, dirty else { return }
+        guard ready, dirty, surfaceHolds.isEmpty else { return }
         do { try JSONEncoder().encode(session).write(to: manifest, options: .atomic); dirty = false }
         catch { message = "Couldn't save this session. " + error.localizedDescription }
     }
@@ -636,6 +656,83 @@ import SwiftUI
         changed()
     }
     private func syncPad(_ n: Int) { cr_pad(sound.core, Int32(n), SoundEngine.native(session.pads[n], in: session, number:n)) }
+    func selectSurface(_ id:UUID) {
+        guard surfaceLayouts.contains(where:{$0.id==id}) else{return}
+        releaseMIDI();releaseSurfaceHolds();midiLearning=false
+        session.activeSurfaceID=id;changed()
+    }
+    func ensureSurface() {
+        guard surfaceLayouts.isEmpty else{return}
+        var layout=SurfaceLayout(name:"My controller")
+        let instrument=song.tracks.first{$0.kind == .instrument}
+        let target:SurfaceTarget = instrument.map{.track($0.id)} ?? .master
+        for (i,parameter) in [SurfaceParameter.volume,.cutoff,.resonance,.delay,.reverb,.drive].enumerated() {
+            var c=SurfaceControl.make(.knob);c.name=parameter.rawValue;c.x=i
+            c.primary=SurfaceBinding(target:parameter == .volume ? .master:target,targetName:parameter == .volume ? "Master":instrument?.name ?? "Master",parameter:parameter)
+            layout.controls.append(c)
+        }
+        for (i,action) in [SurfaceTransport.play,.stop,.record].enumerated() {
+            var c=SurfaceControl.make(.transport);c.x=i*2;c.y=1;c.w=2;c.name=action.rawValue;c.transport=action
+            if action == .record,let instrument{c.primary.target = .track(instrument.id);c.primary.targetName=instrument.name}
+            layout.controls.append(c)
+        }
+        if let instrument {
+            var c=SurfaceControl.make(.keyboard);c.name=instrument.name;c.y=2;c.primary.target = .track(instrument.id);c.primary.targetName=instrument.name
+            layout.controls.append(c)
+        }
+        session.surfaceLayouts=[layout];session.activeSurfaceID=layout.id;changed()
+    }
+    func addSurface(_ name:String,template:SurfaceLayout?=nil) {
+        guard surfaceLayouts.count<32 else{message="Maximum 32 controller layouts.";return}
+        var layout=SurfaceLayout(name:String(name.prefix(64)))
+        if let template {
+            // Different songs have different track UUIDs. Only bind an exact,
+            // unambiguous name match with the matching destination type.
+            func remap(_ b:SurfaceBinding)->SurfaceBinding {
+                var result=b
+                guard let old=b.target else{return b}
+                if old == .master{return b}
+                let options=surfaceTargets()
+                if let existing=options.first(where:{$0.0==old}) {result.targetName=existing.1;return result}
+                let hits=options.filter{candidate in
+                    guard candidate.1==b.targetName else{return false}
+                    switch (old,candidate.0) {case (.track,.track),(.bus,.bus):return true;default:return false}
+                }
+                result.target=hits.count==1 ? hits.first?.0:nil;return result
+            }
+            layout.controls=template.controls.map{source in
+                var c=source;c.id=UUID();c.primary=remap(c.primary);c.secondary=remap(c.secondary);return c
+            }
+        }
+        guard layout.valid else{return}
+        var layouts=surfaceLayouts;layouts.append(layout);session.surfaceLayouts=layouts
+        selectSurface(layout.id)
+    }
+    func saveSurface(_ layout:SurfaceLayout) {
+        guard layout.valid,var layouts=session.surfaceLayouts,let i=layouts.firstIndex(where:{$0.id==layout.id}) else{return}
+        releaseMIDI();releaseSurfaceHolds()
+        let removed=Set(layouts[i].controls.filter{old in
+            guard let next=layout.controls.first(where:{$0.id==old.id}) else{return true}
+            return old.kind != next.kind
+        }.map(\.id))
+        session.midiMappings?.removeAll{binding in
+            if case let .surface(id,_)=binding.target{return removed.contains(id)}
+            return false
+        }
+        layouts[i]=layout;session.surfaceLayouts=layouts;changed()
+    }
+    func deleteSurface(_ id:UUID) {
+        guard surfaceLayouts.count>1,let layout=surfaceLayouts.first(where:{$0.id==id}) else{return}
+        releaseMIDI();releaseSurfaceHolds();midiLearning=false
+        let removed=Set(layout.controls.map(\.id))
+        session.midiMappings?.removeAll{binding in
+            if case let .surface(id,_)=binding.target{return removed.contains(id)}
+            return false
+        }
+        session.surfaceLayouts?.removeAll{$0.id==id}
+        session.activeSurfaceID=surfaceLayouts.first?.id;changed()
+    }
+
     @Published private(set) var heldControls:[PerformanceControl]=[]
     var sheetType:PerformanceTemplate {PerformanceTemplate(rawValue:session.selectedSheet ?? "") ?? .house}
     var controls:[PerformanceControl] {session.performanceSheets?[sheetType.rawValue] ?? []}
@@ -808,7 +905,7 @@ import SwiftUI
     }
     private func capture(_ n:Int,_ old:Pad?,_ new:Pad?,_ oldRack:Rack,_ newRack:Rack) {
         let step=head
-        guard playing,writeAutomation,step>=0 else {return}
+        guard session.trackSong==nil,playing,writeAutomation,step>=0 else {return}
         for control in AutoControl.allCases {
             let value=control.value(new,newRack)
             if control.value(old,oldRack) != value {point(n,control,step,value)}
@@ -987,7 +1084,7 @@ import SwiftUI
         if trackPlayback || preparingStretch {stopTrackSong()}
         stopChopPreview()
         midiActive=false;releaseMIDI()
-        releasePerformance()
+        releasePerformance();releaseSurfaceHolds()
         if recording { finishMic() }
         playing = false;songPlaying=false;songPosition = -1;songSeen=false
         cr_transport(sound.core,false);cr_arrange(sound.core,nil,0)
@@ -1293,7 +1390,20 @@ import SwiftUI
     }
     func deleteSongTrack(_ id:UUID) {
         guard !playing,let tr=song.track(id) else{return}
-        releaseMIDI()
+        releaseMIDI();releaseSurfaceHolds()
+        session.midiMappings?.removeAll{b in
+            switch b.target {
+            case .track(let target,_),.rackPad(let target,_,_):return target==id
+            default:return false
+            }
+        }
+        if var layouts=session.surfaceLayouts {
+            for i in layouts.indices {for j in layouts[i].controls.indices {
+                if layouts[i].controls[j].primary.target == .track(id) {layouts[i].controls[j].primary.target=nil}
+                if layouts[i].controls[j].secondary.target == .track(id) {layouts[i].controls[j].secondary.target=nil}
+            }}
+            session.surfaceLayouts=layouts
+        }
         do {try sound.updateRouting{
             for n in tr.renderStrips {
                 cr_release(sound.core,Int32(n))
@@ -1815,6 +1925,7 @@ import SwiftUI
         // This converted song has independent clips, original stock effects and source material.
         session.automation=[];session.patterns=Array(repeating:Array(repeating:Lane(),count:64),count:4)
         session.arrangement=nil;session.trackSong=draft
+        session.midiMappings=nil;session.performanceSheets=nil;session.selectedSheet=nil
     }
 
 }

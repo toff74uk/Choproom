@@ -43,7 +43,15 @@ Choose **Master → Add FX → Master limiter**. The stereo-linked limiter follo
 
 CD / PCM starts at −0.3 dBFS with a −9 LUFS reference, MP3 / lossy at −2 dBFS with a −14 LUFS reference, and Streaming at −1 dBFS with a −14 LUFS reference. These are editable mastering starting points. Loudness references do not change gain automatically. WAV export and resampling include the limiter. Check the decoded MP3 separately when delivering an encoded file.
 
-## Perform
+## Perform (track studio)
+
+The permanent **PERFORM** tab is a song controller surface. Open **Edit layout → Add** to place a knob, fader, toggle, momentary button, XY pad, instrument keyboard, sample trigger or transport button. Drag tiles to move them; tap an edited tile to name it, pick its destination, colour, range, position and size. Select **Done** to play. Knobs/faders control mixer levels, pan, native synth controls and stock FX macros; switches additionally support mute, solo and FX bypass. XY axes are separately assignable. A keyboard plays its instrument (including an AUv3 instrument), and its MIDI keys button routes incoming notes to that track. On-screen pitch and modulation are available for Light Synth.
+
+Layouts save with the song. The layout menu creates, duplicates, renames, deletes and saves reusable presets. Loading a preset remaps tracks or buses only by existing UUID or unambiguous matching name; reassign missing destinations in Edit. MIDI mappings are project-local. Learn in **Mix**, **Rack Mix** or **Perform**: tap Learn, tap the target (X or Y for the XY pad), then move or press the hardware control. Continuous controls use pickup. Physical mappings to tracks and rack pads use stable track IDs, not the selected bank. The song's MIDI Settings show assigned targets and let you remove them. Perform controls affect the live mix and stored parameter settings; native track timeline parameter automation is not yet implemented. Record captures notes/hits into an existing recordable part.
+
+**Original demo** now opens a separate track-based project. An existing original demo folder is copied once, without modifying the bank-based source; its notes, arrangement, source samples and stock mix are converted to the current track structure. Legacy scene automation is not converted into track automation. The old workspace remains labelled as an archive.
+
+## Legacy Perform
 
 Open **Perform** from Pads or the studio menu. French House and Hip Hop provide ready-mapped stock controls. **Load groove** adds an eight-beat stock rhythm to an empty pattern and sets its tempo. Choosing a sheet on its own keeps the current song playing. Drag a knob up or down, move a fader, or hold a switch and lift to release its effect. **Edit controls** lets you name each control, choose its pad or the master, select a parameter and set a switch’s held value. Set each control’s **Minimum** and **Maximum** by hand or capture either from the current mix. Rename pads in **Edit pad → Pad name**. **Custom** starts empty and saves with the session.
 
