@@ -1664,4 +1664,39 @@ import CoreMIDI
         XCTAssertEqual(restored.session.pads[48].instrumentNote,60)
         restored.suspend()
     }
+    func testStepGeneratorsAndSavedSettings() throws {
+        let mask=StepTools.euclidean(steps:16,pulses:5,rotation:0)
+        XCTAssertEqual(mask.filter{$0}.count,5)
+        XCTAssertEqual(StepTools.euclidean(steps:16,pulses:5,rotation:1)[1],mask[0])
+        var arp=StepArpSettings();arp.keys=[60,64,67];arp.order = .up
+        arp.velocityVariation=0;arp.timingVariation=0
+        let events=StepTools.arp(arp,range:0..<8,melodic:true)
+        XCTAssertEqual(events.map(\.key),[60,64,67,60,64,67,60,64])
+        XCTAssertEqual(events.allSatisfy{$0.gate==70 && $0.length==1},true)
+        arp.order = .noRepeat;arp.octaves=2;arp.seed=123;arp.velocityVariation=20
+        let first=StepTools.arp(arp,range:0..<32,melodic:true)
+        XCTAssertEqual(first,StepTools.arp(arp,range:0..<32,melodic:true))
+        XCTAssertTrue(zip(first,first.dropFirst()).allSatisfy{$0.0.key != $0.1.key})
+        arp.seed=124
+        XCTAssertNotEqual(first,StepTools.arp(arp,range:0..<32,melodic:true))
+        arp.mask[0]=false
+        XCTAssertFalse(StepTools.arp(arp,range:0..<32,melodic:true).contains{$0.tick==0 || $0.tick==16})
+        let original=SongNote(tick:0,length:1,key:3)
+        let other=SongNote(tick:1,length:1,key:4)
+        let repeated=StepTools.repeatLane([original,other],key:3,cycle:3,length:16)
+        XCTAssertEqual(repeated.filter{$0.key==3}.map(\.tick),[0,3,6,9,12,15])
+        XCTAssertEqual(repeated.filter{$0.key==4}.map(\.id),[other.id])
+        XCTAssertEqual(Set(repeated.map(\.id)).count,repeated.count)
+        var note=SongNote(tick:2,length:2,key:60)
+        note.gatePercent=45;note.pitchOffset=7;note.reverseOverride=true
+        var part=SongClip(track:UUID(),name:"Steps",position:nil,length:16,notes:[note])
+        part.stepSettings=StepSequencerSettings(rate:.sixteenth,swing:62,arp:arp)
+        let data=try JSONEncoder().encode(part)
+        let decoded=try JSONDecoder().decode(SongClip.self,from:data)
+        XCTAssertEqual(decoded.stepSettings,part.stepSettings)
+        XCTAssertEqual(decoded.notes.first?.gatePercent,45)
+        XCTAssertEqual(decoded.notes.first?.pitchOffset,7)
+        XCTAssertEqual(decoded.notes.first?.reverseOverride,true)
+    }
+
 }

@@ -27,6 +27,7 @@ import SwiftUI
     var midiActive=true
     var midiPage=0 { didSet { if oldValue != midiPage { midiPickup.removeAll() } } }
     var input:MIDIController?
+    var stepInput:((UUID,Int,Double)->Void)?
     func setKeyboard(_ mode:KeyboardMode) { releaseMIDI();session.keyboardMode=mode;changed() }
     func setFirstNote(_ note:Int) { releaseMIDI();session.firstMIDINote=min(112,max(0,note));changed() }
     func learn(_ address:MIDIAddress,_ target:MIDITarget) {
@@ -1084,6 +1085,7 @@ import SwiftUI
         if trackPlayback || preparingStretch {stopTrackSong()}
         stopChopPreview()
         midiActive=false;releaseMIDI()
+        stepInput=nil
         releasePerformance();releaseSurfaceHolds()
         if recording { finishMic() }
         playing = false;songPlaying=false;songPosition = -1;songSeen=false
@@ -1333,6 +1335,47 @@ import SwiftUI
             guard draft.valid(in:session) else{throw StudioError("This edit would create invalid part data.")}
             session.trackSong=draft;changed()
         } catch{message=error.localizedDescription}
+    }
+    var canEditSteps:Bool {
+        ready && !busy && !preparingStretch && trackRecording==nil && (!playing || jamPlayback)
+    }
+    func stepPlayhead(_ id:UUID)->Double? {
+        guard trackPlayback,let c=song.clip(id) else{return nil}
+        let tick=trackPlayhead
+        if jamPlayback {
+            guard playingClipIDs.contains(id) else{return nil}
+            return tick.truncatingRemainder(dividingBy:Double(c.length))
+        }
+        guard let start=c.position,tick>=Double(start),tick<Double(start+c.length) else{return nil}
+        return tick-Double(start)
+    }
+    // Commit only the current part's sequence and editor settings. The normal
+    // song validator protects source regions, arrangement bounds and event IDs.
+    // While looping, compile at the next safe Jam boundary, not mid-render.
+    @discardableResult func replaceStepPart(_ part:SongClip)->Bool {
+        guard canEditSteps,let old=song.clip(part.id),old.track==part.track,
+              let tr=song.track(part.track),tr.kind != .audio,
+              !playing || old.length==part.length else{return false}
+        do{
+            var draft=song
+            guard let i=draft.clips.firstIndex(where:{$0.id==part.id}) else{return false}
+            draft.clips[i].notes=part.notes
+            draft.clips[i].length=part.length
+            draft.clips[i].stepSettings=part.stepSettings
+            guard draft.valid(in:session) else{throw StudioError("The sequence is too large, overlaps another part or contains invalid notes.")}
+            // Validate before changing a running loop, including ratchet budget.
+            if playing && playingClipIDs.contains(part.id){_ = try draft.schedule(project:session,launch:playingClipIDs)}
+            session.trackSong=draft;changed()
+            if playing && playingClipIDs.contains(part.id){
+                liveChopWork?.cancel()
+                liveChopWork=Task {
+                    do{try await Task.sleep(for:.milliseconds(120))}catch{return}
+                    guard !Task.isCancelled,self.jamPlayback,self.trackRecording==nil else{return}
+                    self.launchJam(self.playingClipIDs)
+                }
+            }
+            return true
+        }catch{message=error.localizedDescription;return false}
     }
     // A narrowly scoped live edit, not permission to mutate the running arrangement.
     func editClipChop(_ id:UUID,key:Int,region:SongSampleRegion,addAtStart:Bool=false) {

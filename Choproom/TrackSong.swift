@@ -59,6 +59,10 @@ struct SongNote:Codable,Identifiable {
     var gateSample:Bool?
     var microShiftMS:Double?
     var ratchets:Int?
+    // Optional per-hit articulation for the shared Steps editor.
+    var gatePercent:Int?
+    var pitchOffset:Int?
+    var reverseOverride:Bool?
     var shiftMS:Double {microShiftMS ?? 0}
     var repeatCount:Int {ratchets ?? 1}
     var chancePercent:Int {probability ?? 100}
@@ -75,6 +79,7 @@ struct SongClip:Codable,Identifiable {
     var jamSlot:Int? // nil retains the original packed Jam layout for old sessions
     // Clip-local source settings. Other clips retain their pinned audio regions.
     var chopOverrides:[Int:SongSampleRegion]?
+    var stepSettings:StepSequencerSettings?
     func region(for key:Int)->SongSampleRegion? {
         chopOverrides?[key] ?? notes.first(where:{$0.key==key})?.region
     }
@@ -175,7 +180,7 @@ struct TrackSong:Codable {
         for c in clips {
             guard let tr=track(c.track),(1...Self.maxTicks).contains(c.length),
                   (c.position.map{(0...Self.maxTicks-c.length).contains($0)} ?? true),
-                  c.notes.count<=8192,Set(c.notes.map(\.id)).count==c.notes.count else{return false}
+                  c.notes.count<=8192,Set(c.notes.map(\.id)).count==c.notes.count,c.stepSettings?.valid != false else{return false}
             totalNotes+=c.notes.count
             if totalNotes>Self.maxEvents{return false}
             if tr.kind == .audio && c.notes.count>1{return false}
@@ -186,7 +191,8 @@ struct TrackSong:Codable {
             for n in c.notes {
                 guard (0..<c.length).contains(n.tick),(1...c.length-n.tick).contains(n.length),
                       (0...127).contains(n.key),(0.01...1).contains(n.velocity),
-                      (0...100).contains(n.chancePercent),(-60...60).contains(n.shiftMS),(1...8).contains(n.repeatCount) else{return false}
+                      (0...100).contains(n.chancePercent),(-60...60).contains(n.shiftMS),(1...8).contains(n.repeatCount),
+                      (5...100).contains(n.gatePercent ?? 100),(-24...24).contains(n.pitchOffset ?? 0) else{return false}
                 if tr.kind == .drumRack {if !(0..<16).contains(n.key) || n.region != nil{return false}}
                 else if tr.kind == .instrument {if n.region != nil{return false}}
                 else {
@@ -353,6 +359,10 @@ struct TrackSong:Codable {
                 v.fitFrames=r.fittedFrames(ticks:note.length,tempo:project.tempo)
             }
         }
+        if v.clip>=0 && track.kind != .audio {
+            v.semitones=Int32(max(-24,min(24,Int(v.semitones)+(note.pitchOffset ?? 0))))
+            if let reverse=note.reverseOverride{v.reverse=reverse}
+        }
         return v
     }
     func schedule(project:Session,launch:[UUID]?=nil)throws->TrackSchedule {
@@ -381,7 +391,7 @@ struct TrackSong:Codable {
                 var n=original
                 Self.applyTiming(&n,clipLength:c.length)
                 if t.kind == .drumRack,let strip=t.renderStrip(n.key),project.pads[strip].sample==nil {continue}
-                let swing=t.kind == .drumRack ? (t.padSwing?[n.key] ?? t.rackSwing ?? 50) : 50
+                let swing=c.stepSettings?.swing.map{Double($0)} ?? (t.kind == .drumRack ? (t.padSwing?[n.key] ?? t.rackSwing ?? 50) : 50)
                 let swingFrames=n.tick%2 == 1 ? Int64((samplesPerTick*(swing-50)/50).rounded()) : 0
                 let micro=Int64((n.shiftMS*Double(sampleRate)/1000).rounded())+swingFrames
                 let first=max(frame(start),min(frame(start+c.length)-1,frame(start+n.tick)+micro))
@@ -395,7 +405,9 @@ struct TrackSong:Codable {
                     events.append(v)
                     var off=v;off.release=true;off.clip = -1
                     let fullTail=(t.kind == .oneShot || t.kind == .chops || t.kind == .drumRack) && n.gateSample != true && n.region?.timing.fitted != true
-                    off.frame=fullTail ? frame(start+c.length) : max(on+1,boundary)
+                    let gate=Double(n.gatePercent ?? 100)/100
+                    let gatedEnd=on+max(1,Int64((Double(boundary-on)*gate).rounded()))
+                    off.frame=fullTail ? frame(start+c.length) : max(on+1,min(boundary,gatedEnd))
                     events.append(off);token+=1
                     guard events.count<=131072 else{throw StudioError("This song exceeds the real-time event budget.")}
                 }

@@ -9,7 +9,7 @@ struct TrackProjectEntry:Codable,Identifiable {
     var name:String
 }
 private enum SongPage:String,CaseIterable {case arrange="Song",clips="Jam",edit="Edit",mix="Mix",master="Master",perform="Perform"}
-private enum SongEdit:String,CaseIterable {case notes="Part",source="Sound",effects="FX"}
+private enum SongEdit:String,CaseIterable {case source="Sound",notes="Part",steps="Steps",effects="FX"}
 private struct BusChoice:Identifiable{let id:UUID}
 private struct RackPadChoice:Identifiable{let id:Int}
 
@@ -583,7 +583,7 @@ struct TrackDesk:View {
                     Menu{
                         ForEach(song.tracks){t in Button(t.name){select(t.id);editor = .source}}
                     }label:{Label("Track",systemImage:"chevron.down")}
-                    ForEach(SongEdit.allCases,id:\.self){e in
+                    ForEach(SongEdit.allCases.filter{tr.kind != .audio || $0 != .steps},id:\.self){e in
                         Button(e.rawValue){editor=e}.buttonStyle(.plain).padding(7)
                             .background(editor==e ? Paint.raised:Paint.panel)
                     }
@@ -602,14 +602,15 @@ struct TrackDesk:View {
                             importTrack=tr.id;importPad=0;importer=true
                         },library:{importTrack=tr.id;importPad=0;library=true}).id(tr.id)
                     }
-                case .notes:
+                case .notes,.steps:
                     if tr.kind == .audio {
                         SongSampleDesk(studio:studio,track:tr,clip:clip,importFile:{importTrack=tr.id;importPad=0;importer=true},library:{importTrack=tr.id;importPad=0;library=true}).id(tr.id)
                     }else if let c=clip,c.track==tr.id{
-                        SongNoteDesk(studio:studio,track:tr,clip:c).id(c.id)
+                        if editor == .steps {LightSequenceDesk(studio:studio,track:tr,clip:c).id(c.id)}
+                        else{SongNoteDesk(studio:studio,track:tr,clip:c).id(c.id)}
                     }else{
                         VStack{Text("Create or choose a part on this track").font(.caption)
-                            Button(editOrigin == .clips ? "New Jam part":"New Song part",systemImage:"plus"){makeClip(tr.id,library:editOrigin == .clips)}.buttonStyle(.bordered)
+                            Button(editOrigin == .clips ? "New Jam part":"New Song part",systemImage:"plus"){let previous=editor;makeClip(tr.id,library:editOrigin == .clips);if previous == .steps{editor = .steps}}.buttonStyle(.bordered)
                             ForEach(song.clips(for:tr.id)){c in
                                 HStack(spacing:6){
                                     Button(c.name){select(tr.id,clip:c.id)}
@@ -648,8 +649,8 @@ struct TrackDesk:View {
                 }
                 Button("Rack FX"){if let id=tr.rackBus{busFX=BusChoice(id:id)}}.buttonStyle(FXButtonStyle())
                 Button("Sequence") {
-                    if let c=preview {select(tr.id,clip:c.id);editor = .notes}
-                    else {makeClip(tr.id,library:editOrigin == .clips)}
+                    if let c=preview {select(tr.id,clip:c.id);editor = .steps}
+                    else {makeClip(tr.id,library:editOrigin == .clips);editor = .steps}
                 }.buttonStyle(FXButtonStyle())
                 Button(studio.playing ? "Stop":"Play rack",systemImage:studio.playing ? "stop.fill":"play.fill") {
                     if studio.playing{studio.stopTrackSong()}
@@ -3001,10 +3002,12 @@ final class SynthPianoTouchView:UIView {
 }
 private struct SynthPianoSurface:UIViewRepresentable {
     let studio:Studio,track:SongTrack,octave:Int
+    var onNote:((Int)->Void)?=nil
     func makeUIView(context:Context)->SynthPianoTouchView{SynthPianoTouchView(frame:.zero)}
     func updateUIView(_ view:SynthPianoTouchView,context:Context){
         view.configure(target:track.id,octave:octave,on:{note in
-            studio.auditionSongNote(track:track.id,key:note)
+            onNote?(note)
+            return studio.auditionSongNote(track:track.id,key:note)
         },off:{note,token in
             studio.releaseSongNote(track:track.id,key:note,token:token)
         })
@@ -3041,6 +3044,7 @@ private struct SynthRocker:View {
 struct SynthPerformanceKeyboard:View {
     let studio:Studio,track:SongTrack,settings:SynthSettings
     var height:CGFloat=76
+    var onNote:((Int)->Void)?=nil
     @State private var octave=4
     @State private var bend=0.5
     @State private var wheel=0.0
@@ -3058,7 +3062,7 @@ struct SynthPerformanceKeyboard:View {
                 SynthRocker(title:"PITCH",valueText:String(format:"%+.1f st",(bend-0.5)*2*Double(settings.bendRange)),spring:true,center:0.5,value:$bend)
                 SynthRocker(title:settings.rockerTarget.title,valueText:String(format:"%.0f%%",wheel*100),spring:false,center:0,value:$wheel)
             }
-            SynthPianoSurface(studio:studio,track:track,octave:octave)
+            SynthPianoSurface(studio:studio,track:track,octave:octave,onNote:onNote)
                 .frame(maxWidth:.infinity,maxHeight:.infinity)
         }.frame(height:height)
             .onChange(of:bend){_,_ in send()}
