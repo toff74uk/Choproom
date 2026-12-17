@@ -2,6 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import AVFoundation
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 
 struct TrackProjectEntry:Codable,Identifiable {
     let id:String
@@ -2827,6 +2828,51 @@ private final class PianoAccessibleKey:UIAccessibilityElement {
     override func accessibilityActivate()->Bool{play()}
 }
 
+// Recognise immediately instead of waiting for a UIScrollView to forward
+// delayed content touches. Only the keybed owns these touches; the rest of
+// the Perform canvas remains scrollable.
+final class PianoKeyGestureRecognizer:UIGestureRecognizer {
+    enum Phase {case began,moved,ended,cancelled}
+    var handle:((Set<UITouch>,UIEvent,Phase)->Void)?
+    var resetKeys:(()->Void)?
+    private var fingers=Set<ObjectIdentifier>()
+    override init(target:Any?,action:Selector?){
+        super.init(target:target,action:action)
+        delaysTouchesBegan=false;delaysTouchesEnded=false
+        cancelsTouchesInView=true
+        requiresExclusiveTouchType=false
+    }
+    override func canPrevent(_ preventedGestureRecognizer:UIGestureRecognizer)->Bool {
+        if preventedGestureRecognizer is UIPanGestureRecognizer{return true}
+        return super.canPrevent(preventedGestureRecognizer)
+    }
+    override func canBePrevented(by preventingGestureRecognizer:UIGestureRecognizer)->Bool {
+        if preventingGestureRecognizer is UIPanGestureRecognizer{return false}
+        return super.canBePrevented(by:preventingGestureRecognizer)
+    }
+    override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent){
+        for touch in touches{fingers.insert(ObjectIdentifier(touch))}
+        state=state == .possible ? .began:.changed
+        handle?(touches,event,.began)
+    }
+    override func touchesMoved(_ touches:Set<UITouch>,with event:UIEvent){
+        guard state == .began || state == .changed else{return}
+        handle?(touches,event,.moved);state = .changed
+    }
+    override func touchesEnded(_ touches:Set<UITouch>,with event:UIEvent){
+        handle?(touches,event,.ended)
+        for touch in touches{fingers.remove(ObjectIdentifier(touch))}
+        state=fingers.isEmpty ? .ended:.changed
+    }
+    override func touchesCancelled(_ touches:Set<UITouch>,with event:UIEvent){
+        handle?(touches,event,.cancelled)
+        fingers.removeAll();state = .cancelled
+    }
+    override func reset(){
+        super.reset();fingers.removeAll();resetKeys?()
+    }
+}
+
 // Unlike a row of independent UIControls, this single surface continues to
 // receive every finger's movement after it leaves the original piano key.
 final class SynthPianoTouchView:UIView {
@@ -2839,6 +2885,9 @@ final class SynthPianoTouchView:UIView {
     private var octave=4
     private var noteOn:(Int)->Int?={_ in nil}
     private var noteOff:(Int,Int)->Void={_,_ in}
+    private var started:[Int:TimeInterval]=[:]
+    private var pending:[Int:PendingRelease]=[:]
+    private struct PendingRelease {let note:Int;let callback:(Int,Int)->Void}
     private var pianoLayout:SynthPianoLayout{SynthPianoLayout(size:bounds.size,octave:octave)}
     override init(frame:CGRect){
         super.init(frame:frame)
@@ -2848,6 +2897,10 @@ final class SynthPianoTouchView:UIView {
         backgroundColor=UIColor(white:0.12,alpha:1)
         contentMode = .redraw
         isAccessibilityElement=false
+        let input=PianoKeyGestureRecognizer(target:nil,action:nil)
+        input.handle={ [weak self] touches,event,phase in self?.handleKeys(touches,event:event,phase:phase) }
+        input.resetKeys={ [weak self] in self?.releaseContacts() }
+        addGestureRecognizer(input)
     }
     required init?(coder:NSCoder){fatalError("init(coder:) has not been implemented")}
     func configure(target:UUID,octave:Int,on:@escaping(Int)->Int?,off:@escaping(Int,Int)->Void){
@@ -2865,34 +2918,54 @@ final class SynthPianoTouchView:UIView {
         super.didMoveToWindow()
         if window==nil{releaseAll()}
     }
-    private func change(_ contact:Contact,to note:Int?){
+    private func change(_ contact:Contact,to note:Int?,minimumGate:Bool=false){
         let old=touchState.activeNotes
-        touchState.move(contact,to:note,on:noteOn,off:noteOff)
+        // A very short tap must survive at least one audio render quantum.
+        touchState.move(contact,to:note,on:{ [self] key in
+            guard let token=noteOn(key) else{return nil}
+            started[token]=ProcessInfo.processInfo.systemUptime
+            return token
+        },off:{ [self] key,token in
+            finish(key,token:token,minimumGate:minimumGate)
+        })
         if old != touchState.activeNotes{setNeedsDisplay()}
     }
-    func releaseAll(){
-        touchState.releaseAll(off:noteOff)
-        setNeedsDisplay()
-    }
-    override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent?){
-        for touch in touches{change(.finger(ObjectIdentifier(touch)),to:pianoLayout.note(at:touch.location(in:self)))}
-    }
-    override func touchesMoved(_ touches:Set<UITouch>,with event:UIEvent?){
-        let layout=pianoLayout
-        for touch in touches {
-            let contact=Contact.finger(ObjectIdentifier(touch))
-            // Coalesced touch samples preserve fast sweeps without guessing
-            // at notes between the actual touch positions.
-            for sample in event?.coalescedTouches(for:touch) ?? [touch] {
-                change(contact,to:layout.note(at:sample.location(in:self)))
-            }
+    private func finish(_ note:Int,token:Int,minimumGate:Bool){
+        let elapsed=ProcessInfo.processInfo.systemUptime-(started.removeValue(forKey:token) ?? 0)
+        let delay=minimumGate ? max(0,0.035-elapsed):0
+        guard delay>0 else{noteOff(note,token);return}
+        pending[token]=PendingRelease(note:note,callback:noteOff)
+        DispatchQueue.main.asyncAfter(deadline:.now()+delay){[weak self] in
+            guard let release=self?.pending.removeValue(forKey:token) else{return}
+            release.callback(release.note,token)
         }
     }
-    override func touchesEnded(_ touches:Set<UITouch>,with event:UIEvent?){
-        for touch in touches{change(.finger(ObjectIdentifier(touch)),to:nil)}
+    private func releaseContacts(){
+        touchState.releaseAll(off:{ [self] note,token in finish(note,token:token,minimumGate:false) })
+        setNeedsDisplay()
     }
-    override func touchesCancelled(_ touches:Set<UITouch>,with event:UIEvent?){
-        for touch in touches{change(.finger(ObjectIdentifier(touch)),to:nil)}
+    func releaseAll(){
+        releaseContacts()
+        let releases=pending;pending.removeAll();started.removeAll()
+        for (token,release) in releases{release.callback(release.note,token)}
+    }
+    private func handleKeys(_ touches:Set<UITouch>,event:UIEvent,phase:PianoKeyGestureRecognizer.Phase){
+        let layout=pianoLayout
+        for touch in touches{
+            let contact=Contact.finger(ObjectIdentifier(touch))
+            switch phase{
+            case .began:
+                change(contact,to:layout.note(at:touch.location(in:self)))
+            case .moved:
+                // Preserve every coalesced sample in a fast slide.
+                for sample in event.coalescedTouches(for:touch) ?? [touch] {
+                    change(contact,to:layout.note(at:sample.location(in:self)))
+                }
+            case .ended:change(contact,to:nil,minimumGate:true)
+            case .cancelled:change(contact,to:nil)
+            }
+        }
+        if case .cancelled=phase{releaseAll()}
     }
     private func updateAccessibleKeys(){
         accessibilityElements=pianoLayout.keys.sorted{$0.note<$1.note}.map{key in

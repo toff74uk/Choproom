@@ -433,6 +433,27 @@ import CoreMIDI
         XCTAssertEqual(run,[60,62,64,65,67,69,71,72,74,76,77,79,81,83])
     }
 
+    func testPianoKeybedCapturesTapsBeforeScrollPan() throws {
+        let keyboard=SynthPianoTouchView(frame:CGRect(x:0,y:0,width:700,height:100))
+        let recognizer=try XCTUnwrap(keyboard.gestureRecognizers?.compactMap{$0 as? PianoKeyGestureRecognizer}.first)
+        let scroll=UIScrollView()
+        scroll.addSubview(keyboard)
+        XCTAssertFalse(recognizer.delaysTouchesBegan)
+        XCTAssertFalse(recognizer.delaysTouchesEnded)
+        XCTAssertTrue(recognizer.canPrevent(scroll.panGestureRecognizer))
+        XCTAssertFalse(recognizer.canBePrevented(by:scroll.panGestureRecognizer))
+        var notes=PianoTouchState<Int>(),events=[String](),token=0
+        func on(_ note:Int)->Int?{token+=1;events.append("on \(note) \(token)");return token}
+        func off(_ note:Int,_ voice:Int){events.append("off \(note) \(voice)")}
+        // Two stationary taps, with no intervening touchesMoved event.
+        notes.move(1,to:60,on:on,off:off)
+        notes.move(1,to:nil,on:on,off:off)
+        notes.move(2,to:60,on:on,off:off)
+        notes.move(2,to:nil,on:on,off:off)
+        XCTAssertEqual(events,["on 60 1","off 60 1","on 60 2","off 60 2"])
+        XCTAssertTrue(notes.activeNotes.isEmpty)
+    }
+
     func testSynthPianoSlideAndMultiTouchTokens() {
         var keys=PianoTouchState<Int>(),events:[String]=[]
         var serial=0
