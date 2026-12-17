@@ -2359,9 +2359,9 @@ private struct EffectWaveforms: View {
 }
 
 
-// Actual phase-folded short-time stereo spectra, measured at the Shape taps.
-// Both displays share a fixed dBFS scale and identical musical-time columns.
-// The white envelope remains editable over the processed (lower) display.
+// Actual phase-folded short-time spectra measured at the Shape taps.
+// The engine already combines stereo power; overlay before and after in a
+// single full-height display to maximise the editable envelope area.
 private struct ShapeTimeSpectrum:View {
     let studio:Studio,target:Int,settings:ShapeSettings,bpm:Double,inBeats:Bool
     let edit:(Int,Double)->Void
@@ -2370,31 +2370,37 @@ private struct ShapeTimeSpectrum:View {
     private var cycleFrames:Double {Double(sampleRate)*60/min(240,max(40,bpm))*max(0.0625,settings.beats)}
     private var captureID:String {"\(target)-\(cycleFrames)-\(settings.phase)"}
     private var cycleText:String {FXTiming.beats.text(settings.beats,bpm:bpm,inBeats:inBeats)}
-    private func tint(_ db:Float,after:Bool)->Color {
-        let v=Double(max(0,min(1,(db+90)/90)))
-        return after ? Color(red:0.14,green:0.88,blue:0.95).opacity(pow(v,1.3)) : Color.white.opacity(pow(v,1.3)*0.8)
+    private func spectrumIntensity(_ db:Float)->Double {
+        pow(Double(max(0,min(1,(db+90)/90))),1.3)
+    }
+    private func combinedTint(_ bin:CRSpectrumBin)->Color {
+        // Grey shows pre-effect power; cyan shows post-effect power.
+        // Add the two on the same scale, retaining both even where they overlap.
+        let before=spectrumIntensity(bin.before)*0.58
+        let after=spectrumIntensity(bin.after)*0.82
+        return Color(red:min(1,before+after*0.14),
+                     green:min(1,before+after*0.88),
+                     blue:min(1,before+after*0.95))
     }
     var body:some View {
         VStack(spacing:2){
             HStack(spacing:5){
                 Text("FREQUENCY × TIME").foregroundStyle(.secondary)
                 Text("BEFORE").foregroundStyle(.gray)
-                Text("AFTER · DRAW").foregroundStyle(Paint.wave)
+                Text("AFTER").foregroundStyle(Paint.wave)
+                Text("CURVE · DRAW").foregroundStyle(.white)
                 Spacer(minLength:0)
                 Text(cycleText).monospacedDigit().foregroundStyle(.secondary)
             }.font(.system(size:9,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.65)
             GeometryReader{geo in
                 let left:CGFloat=24
-                let w=max(1,geo.size.width-left),h=max(1,(geo.size.height-3)/2)
-                VStack(spacing:3) {
-                    lane(after:false,width:w,height:h).frame(height:h)
-                    lane(after:true,width:w,height:h).frame(height:h)
-                        .contentShape(Rectangle())
-                        .gesture(DragGesture(minimumDistance:0).onChanged{g in
-                            let x=max(0,min(1,(g.location.x-left)/w))
-                            edit(min(15,Int((x*16).rounded())),Double(max(0,min(1,1-g.location.y/h))))
-                        })
-                }
+                let w=max(1,geo.size.width-left),h=max(1,geo.size.height)
+                combinedLane(width:w,height:h)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture(minimumDistance:0).onChanged{g in
+                        let x=max(0,min(1,(g.location.x-left)/w))
+                        edit(min(15,Int((x*16).rounded())),Double(max(0,min(1,1-g.location.y/h))))
+                    })
             }
             HStack{
                 Text("0");Spacer();Text(cycleText);Text("· −90 to 0 dBFS")
@@ -2425,16 +2431,16 @@ private struct ShapeTimeSpectrum:View {
                     do {try await Task.sleep(for:.milliseconds(60))}catch{return}
                 }
             }
-            .accessibilityLabel("Light Shape, before and after frequency over one selected cycle")
+            .accessibilityLabel("Light Shape, overlaid stereo before and after spectra, editable envelope over one selected cycle")
     }
-    private func lane(after:Bool,width:CGFloat,height:CGFloat)->some View {
+    private func combinedLane(width:CGFloat,height:CGFloat)->some View {
         Canvas{ctx,_ in
             let x0:CGFloat=24,cellW=width/CGFloat(columns),cellH=height/CGFloat(bands)
             for (i,column) in history.enumerated() {
                 guard let column else{continue}
                 for (j,bin) in column.enumerated() {
                     let rect=CGRect(x:x0+CGFloat(i)*cellW,y:height-CGFloat(j+1)*cellH,width:cellW+0.5,height:cellH+0.5)
-                    ctx.fill(Path(rect),with:.color(tint(after ? bin.after:bin.before,after:after)))
+                    ctx.fill(Path(rect),with:.color(combinedTint(bin)))
                 }
             }
             var grid=Path()
@@ -2448,14 +2454,19 @@ private struct ShapeTimeSpectrum:View {
                          at:CGPoint(x:x0-3,y:y),anchor:.trailing)
             }
             ctx.stroke(grid,with:.color(.white.opacity(0.17)),lineWidth:0.6)
-            if after {
-                var curve=Path()
-                for i in 0...16 {
-                    let point=CGPoint(x:x0+width*CGFloat(i)/16,y:height*(1-settings.curve[i%16]))
-                    if i==0{curve.move(to:point)}else{curve.addLine(to:point)}
-                    if i<16{ctx.fill(Path(ellipseIn:CGRect(x:point.x-2,y:point.y-2,width:4,height:4)),with:.color(.white))}
-                }
-                ctx.stroke(curve,with:.color(.white),lineWidth:1.3)
+            var curve=Path()
+            for i in 0...16 {
+                let point=CGPoint(x:x0+width*CGFloat(i)/16,y:height*(1-settings.curve[i%16]))
+                if i==0{curve.move(to:point)}else{curve.addLine(to:point)}
+            }
+            // Dark outline remains legible against loud combined spectra.
+            ctx.stroke(curve,with:.color(.black.opacity(0.8)),lineWidth:3.5)
+            ctx.stroke(curve,with:.color(.white),lineWidth:1.5)
+            for i in 0..<16 {
+                let point=CGPoint(x:x0+width*CGFloat(i)/16,y:height*(1-settings.curve[i]))
+                let node=Path(ellipseIn:CGRect(x:point.x-2.5,y:point.y-2.5,width:5,height:5))
+                ctx.fill(node,with:.color(.white))
+                ctx.stroke(node,with:.color(.black.opacity(0.75)),lineWidth:0.8)
             }
             if history.allSatisfy({$0==nil}){
                 ctx.draw(Text("Play or preview audio").font(.system(size:9)).foregroundColor(.gray),
