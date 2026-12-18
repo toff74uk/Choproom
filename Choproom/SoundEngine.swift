@@ -147,7 +147,7 @@ final class SoundEngine {
         cr_mix(target, project.rack.native)
         cr_clock(target, project.tempo, project.swing, Int32(pattern))
     }
-    func bounce(project: Session, pattern: Int, to url: URL, fullSong:Bool = false) async throws {
+    func bounce(project: Session, pattern: Int, to url: URL, fullSong:Bool = false,analysis:Bool=false) async throws {
         let renderer = chain
         renderer.resetAudio()
         defer { renderer.resetAudio() }
@@ -163,11 +163,11 @@ final class SoundEngine {
             guard !indices.isEmpty,indices.withUnsafeBufferPointer({cr_arrange(offline,$0.baseAddress,Int32($0.count))}) else {throw StudioError("Invalid song timeline.")}
         }
         cr_transport(offline, true)
-        let file = try SampleIO.output(url)
+        let file = try (analysis ? SampleIO.analysisOutput(url):SampleIO.output(url))
         let length = Int((Double(sampleRate) * 60 * Double(scenes.reduce(0){$0+project.beats($1)}) / project.tempo).rounded())
-        try renderFile(core:offline,buffer:buffer,file:file,length:length,delay:project.limiter?.latencyFrames ?? 0,dither:fullSong && project.limiter?.reference == .cd)
+        try renderFile(core:offline,buffer:buffer,file:file,length:length,delay:project.limiter?.latencyFrames ?? 0,dither:!analysis && fullSong && project.limiter?.reference == .cd)
     }
-    func bounceTimeline(project:Session,plan:TrackSchedule,to url:URL) async throws {
+    func bounceTimeline(project:Session,plan:TrackSchedule,to url:URL,analysis:Bool=false) async throws {
         chain.resetAudio();defer{chain.resetAudio()}
         guard let offline=cr_create(),let buffer=AVAudioPCMBuffer(pcmFormat:SampleIO.format,frameCapacity:1024) else{throw StudioError("The song renderer could not start.")}
         defer{cr_destroy(offline)}
@@ -175,8 +175,8 @@ final class SoundEngine {
         cr_clock(offline,project.tempo,0,0)
         guard plan.events.withUnsafeBufferPointer({cr_timeline_set(offline,$0.baseAddress,Int32($0.count),plan.frames,false)}),
               cr_timeline_play(offline) else{throw StudioError("Could not prepare the song renderer.")}
-        let file=try SampleIO.output(url)
-        try renderFile(core:offline,buffer:buffer,file:file,length:Int(plan.frames),delay:project.limiter?.latencyFrames ?? 0,dither:project.limiter?.reference == .cd)
+        let file=try (analysis ? SampleIO.analysisOutput(url):SampleIO.output(url))
+        try renderFile(core:offline,buffer:buffer,file:file,length:Int(plan.frames),delay:project.limiter?.latencyFrames ?? 0,dither:!analysis && project.limiter?.reference == .cd)
     }
     private func renderFile(core offline:OpaquePointer,buffer:AVAudioPCMBuffer,file:AVAudioFile,length:Int,delay:Int,dither:Bool)throws {
         let total=length+delay,renderer=chain

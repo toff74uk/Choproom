@@ -1699,4 +1699,52 @@ import CoreMIDI
         XCTAssertEqual(decoded.notes.first?.reverseOverride,true)
     }
 
+    func testAutoMasterProfileReferenceAndSafety() throws {
+        let source=AutoMasterMeasurement(loudness:-20,peak:-6,rms:-22,crest:16,bands:[-3,-8,-9,-16],seconds:10)
+        let ref=AutoMasterMeasurement(loudness:-12,peak:-1,rms:-14,crest:13,bands:[-8,-6,-6,-11],seconds:20)
+        let base=Rack()
+        let matched=AutoMasterAnalyzer.proposal(source:source,reference:ref,profile:.balanced,delivery:.stream,strength:1,matchLoudness:true,base:base,customTarget:nil)
+        XCTAssertEqual(matched.target,-12)
+        XCTAssertLessThan(matched.gains[0],0)
+        XCTAssertGreaterThan(matched.gains[3],0)
+        XCTAssertEqual(matched.limit.ceiling,-1)
+        XCTAssertTrue(matched.gains.allSatisfy{(-4...4).contains($0)})
+        XCTAssertTrue(matched.rack.compressor?.valid==true)
+        XCTAssertTrue(matched.rack.equalizer.valid)
+        XCTAssertTrue(matched.limit.truePeak==true)
+        let vinyl=AutoMasterAnalyzer.proposal(source:source,reference:ref,profile:.maxed,delivery:.vinyl,strength:1,matchLoudness:true,base:base,customTarget:-7)
+        XCTAssertEqual(vinyl.target,-14)
+        XCTAssertEqual(vinyl.limit.ceiling,-3)
+        XCTAssertLessThanOrEqual(vinyl.rack.compressor?.ratio ?? 10,1.5)
+        let neutral=AutoMasterAnalyzer.proposal(source:source,reference:nil,profile:.balanced,delivery:.personal,strength:0,matchLoudness:false,base:base,customTarget:nil)
+        XCTAssertEqual(neutral.rack.compressor?.ratio,1)
+        XCTAssertTrue(neutral.gains.allSatisfy{$0==0})
+        var project=Session();project.autoMasterBackup=AutoMasterBackup(rack:base,limiter:nil)
+        project.rack=matched.rack;project.limiter=matched.limit
+        let roundTrip=try JSONDecoder().decode(Session.self,from:JSONEncoder().encode(project))
+        XCTAssertNotNil(roundTrip.autoMasterBackup)
+        XCTAssertEqual(roundTrip.limiter?.targetLoudness,-12)
+    }
+    func testAutoMasterMeasuresAudioFile() throws {
+        let url=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".wav")
+        defer{try? FileManager.default.removeItem(at:url)}
+        func write()throws{
+            let file=try SampleIO.analysisOutput(url)
+            let buffer=try XCTUnwrap(AVAudioPCMBuffer(pcmFormat:SampleIO.format,frameCapacity:44100))
+            buffer.frameLength=44100
+            let pcm=try XCTUnwrap(buffer.floatChannelData)
+            for i in 0..<44100 {
+                let x=Float(0.25*sin(2*Double.pi*100*Double(i)/44100))
+                pcm[0][i]=x;pcm[1][i] = -x
+            }
+            try file.write(from:buffer)
+        }
+        try write()
+        let stats=try AutoMasterAnalyzer.measure(url)
+        XCTAssertEqual(stats.peak,-12.04,accuracy:0.1)
+        XCTAssertEqual(stats.seconds,1,accuracy:0.01)
+        XCTAssertGreaterThan(stats.bands[0],stats.bands[3])
+        XCTAssertTrue(stats.loudness.isFinite)
+    }
+
 }

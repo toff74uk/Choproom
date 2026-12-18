@@ -801,6 +801,7 @@ struct EffectsView: View {
     @State private var selectedEffect: RackEffect
     @State private var satBand=1
     @State private var showLimiter:Bool
+    @State private var showAutoMaster=false
     @State private var editingOrder = false
     @State private var displayMode=FXDisplayMode.spectrum
     @AppStorage("fx.timeInBeats") private var timeInBeats=false
@@ -925,6 +926,7 @@ struct EffectsView: View {
         .onChange(of:scopeTarget) {_,next in studio.showScope(owner: scopeOwner, target: next) }
         .onDisappear { studio.hideScope(owner: scopeOwner) }
         .sheet(isPresented: $editingOrder) { orderSheet }
+        .sheet(isPresented:$showAutoMaster){AutoMasterDesk(studio:studio)}
         .sheet(isPresented:$plugins,onDismiss:{ studio.savePluginStates(); studio.flush() }) {
             PluginDesk(pad:pad,masterOnly:pad == nil,studio:studio)
         }
@@ -1375,6 +1377,7 @@ struct EffectsView: View {
                     .lineLimit(1).minimumScaleFactor(0.7)
             }
             HStack(spacing:3){addMenu;orderButton}
+            if isMaster {Button("Auto Master",systemImage:"sparkles"){showAutoMaster=true}.buttonStyle(FXButtonStyle())}
             Button(timeInBeats ? "Units: beats":"Units: time"){
                 timeInBeats.toggle()
             }.buttonStyle(FXButtonStyle(active:timeInBeats))
@@ -2246,7 +2249,7 @@ private struct LimiterPanel: View {
                     TimelineView(.periodic(from:.now,by:0.15)){_ in
                         let m=cr_levels(studio.sound.core)
                         let value=loudnessMode==0 ? m.momentary:loudnessMode==1 ? m.shortTerm:m.integrated
-                        Text(reading(value,"LUFS")+" / "+String(Int(settings.reference.target))+" · "+FXTiming.milliseconds.text(Double(settings.latencyFrames)*1000/44100,bpm:studio.session.tempo,inBeats:inBeats))
+                        Text(reading(value,"LUFS")+" / "+String(Int(settings.targetLoudness))+" · "+FXTiming.milliseconds.text(Double(settings.latencyFrames)*1000/44100,bpm:studio.session.tempo,inBeats:inBeats))
                             .font(.system(size:9,design:.monospaced)).lineLimit(1).minimumScaleFactor(0.65)
                             .padding(2).background(Paint.ground.opacity(0.9))
                     }.allowsHitTesting(false)
@@ -2292,7 +2295,7 @@ private struct LimiterPanel: View {
                                 .disabled(studio.playing)
                         }
                         fxChoice("Reference", selection: Binding(get: { settings.reference }, set: { ref in
-                            var next = settings; next.reference = ref; next.ceiling = ref.ceiling; studio.setLimiter(next)
+                            var next = settings; next.reference = ref; next.targetOverride=nil; next.ceiling = ref.ceiling; studio.setLimiter(next)
                         }), values: Array(DeliveryReference.allCases), width: 126) { $0.rawValue }
                     Button("Reset meters") { _ = cr_reset_meter(studio.sound.core) }.buttonStyle(FXButtonStyle())
             }.environment(\.compactFX,true)

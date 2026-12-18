@@ -86,6 +86,9 @@ enum SampleIO {
         return result.prefix(max(0,Int(count))).map{SampleTransient(frame:Int($0.frame),strengthDB:Double($0.strengthDB))}
     }
 
+    static func analysisOutput(_ url:URL) throws -> AVAudioFile {
+        try AVAudioFile(forWriting:url,settings:[AVFormatIDKey:kAudioFormatLinearPCM,AVSampleRateKey:sampleRate,AVNumberOfChannelsKey:2,AVLinearPCMBitDepthKey:32,AVLinearPCMIsFloatKey:true,AVLinearPCMIsBigEndianKey:false,AVLinearPCMIsNonInterleaved:false],commonFormat:.pcmFormatFloat32,interleaved:false)
+    }
     static func output(_ url: URL) throws -> AVAudioFile {
         try AVAudioFile(forWriting: url, settings: [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: sampleRate,

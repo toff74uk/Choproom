@@ -994,6 +994,70 @@ import SwiftUI
             flush()
         } catch { message = error.localizedDescription }
     }
+    private var autoMasterLaunch:[UUID]?
+    func analyseMaster(rack: Rack?=nil,limiter:MasterLimit?=nil) async throws -> AutoMasterMeasurement {
+        guard ready,!busy,!recording,trackRecording==nil,!preparingStretch else{throw StudioError("Finish recording or audio preparation before analysing.")}
+        guard session.insert==nil else{throw StudioError("Remove the master AUv3 insert before auto mastering. Track inserts are supported.")}
+        guard !(session.automation ?? []).contains(where:{$0.target==64}) else{throw StudioError("Remove or print master FX automation before auto mastering.")}
+        guard savePluginStates() else{throw StudioError("Could not save plug-in state before analysis.")}
+        var snapshot=session
+        if let rack{snapshot.rack=rack;snapshot.limiter=limiter}
+        else {
+            // Preserve creative effects, bypass the three replacement stages.
+            for effect in [RackEffect.graphic,.compression,.drive]{snapshot.rack.setBypass(effect.rawValue,true)}
+            snapshot.limiter=nil
+            autoMasterLaunch=jamPlayback && !playingClipIDs.isEmpty ? playingClipIDs:nil
+        }
+        var plan:TrackSchedule?
+        if snapshot.trackSong != nil{
+            if autoMasterLaunch==nil,song.endTick==0{
+                throw StudioError("Arrange your parts in Song or start the Jam you want to master.")
+            }
+            plan=try song.schedule(project:snapshot,launch:autoMasterLaunch)
+            guard let plan,!plan.events.isEmpty else{throw StudioError("Add audible parts to the Song or Jam before analysing.")}
+            guard Double(plan.frames)/Double(sampleRate)<=1200 else{throw StudioError("Analyse a song no longer than 20 minutes.")}
+            for tr in song.tracks where tr.plugin != nil {
+                guard sound.chain.padInstruments[tr.strip] != nil else{throw StudioError("Restore the instrument on "+tr.name+".")}
+            }
+        }
+        for n in snapshot.pads.indices where snapshot.audible(n){
+            let p=snapshot.pads[n]
+            if p.insert != nil && sound.chain.padInserts[n]==nil{throw StudioError("Restore missing track inserts first.")}
+            if p.hasInstrumentStrip && sound.chain.padInstruments[n]==nil{throw StudioError("Restore missing instruments first.")}
+        }
+        guard snapshot.instrument==nil || sound.chain.instrument != nil else{throw StudioError("Restore the instrument before analysing.")}
+        if playing{transport()}
+        busy=true;defer{busy=false}
+        let resume=sound.running;sound.suspend()
+        defer{if resume{_=startAudio()}}
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        defer{try? FileManager.default.removeItem(at:dir)}
+        let url=dir.appendingPathComponent("analysis.wav")
+        if let plan{try await sound.bounceTimeline(project:snapshot,plan:plan,to:url,analysis:true)}
+        else{try await sound.bounce(project:snapshot,pattern:pattern,to:url,fullSong:!(snapshot.arrangement ?? []).isEmpty,analysis:true)}
+        return try await Task.detached(priority:.userInitiated){try AutoMasterAnalyzer.measure(url)}.value
+    }
+    @discardableResult private func setAutoMasterChain(_ rack:Rack,_ limit:MasterLimit?)->Bool{
+        guard !busy,trackRecording==nil,!recording else{return false}
+        guard cr_mix(sound.core,rack.native) else{message="Unable to update the master effects.";return false}
+        session.rack=rack;session.limiter=limit
+        (limit ?? MasterLimit()).sync(sound.core,enabled:limit != nil)
+        changed();return true
+    }
+    func applyAutoMaster(_ proposal:AutoMasterProposal){
+        let previous=AutoMasterBackup(rack:session.rack,limiter:session.limiter)
+        guard setAutoMasterChain(proposal.rack,proposal.limit) else{return}
+        if session.autoMasterBackup==nil{session.autoMasterBackup=previous;changed()}
+    }
+    func compareAutoMasterOriginal(){
+        guard let previous=session.autoMasterBackup else{return}
+        _=setAutoMasterChain(previous.rack,previous.limiter)
+    }
+    func restoreAutoMaster(){
+        guard let previous=session.autoMasterBackup,setAutoMasterChain(previous.rack,previous.limiter) else{return}
+        session.autoMasterBackup=nil;changed()
+    }
     func setLimiter(_ settings:MasterLimit?) {
         session.limiter=settings
         (settings ?? MasterLimit()).sync(sound.core,enabled:settings != nil)

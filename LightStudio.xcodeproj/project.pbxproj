@@ -6,7 +6,9 @@ classes = {
 };
 objectVersion = 56;
 objects = {
-C1D2E3F40000000000000107 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LightSequence.swift; sourceTree = "<group>";};
+C1D2E3F40000000000000109 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoMaster.swift; sourceTree = "<group>";};
+        C1D2E3F4000000000000010A = {isa = PBXBuildFile; fileRef = C1D2E3F40000000000000109;};
+        C1D2E3F40000000000000107 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LightSequence.swift; sourceTree = "<group>";};
 C1D2E3F40000000000000108 = {isa = PBXBuildFile; fileRef = C1D2E3F40000000000000107;};
 C1D2E3F40000000000000105 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PerformDesk.swift; sourceTree = "<group>";};
 C1D2E3F40000000000000106 = {isa = PBXBuildFile; fileRef = C1D2E3F40000000000000105;};
@@ -134,6 +136,7 @@ C1D2E3F40000000000000101,
 C1D2E3F40000000000000103,
 C1D2E3F40000000000000105,
 C1D2E3F40000000000000107,
+                C1D2E3F40000000000000109,
 06459FA342D71DB275D88183,
 AE0D01234E56000000001001,
 AE0D01234E56000000001005,
@@ -472,6 +475,7 @@ C1D2E3F40000000000000102,
 C1D2E3F40000000000000104,
 C1D2E3F40000000000000106,
 C1D2E3F40000000000000108,
+                C1D2E3F4000000000000010A,
 3292F147EC8419D94719CF07,
 AE0D01234E56000000001002,
 AE0D01234E56000000001006,

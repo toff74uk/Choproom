@@ -708,6 +708,7 @@ struct Session: Codable {
     var tempo = 100.0
     var swing = 0.0
     var limiter:MasterLimit?
+    var autoMasterBackup:AutoMasterBackup?
     var outputLevel:Double?
     var rack = Rack()
     var instrument: PluginState?
@@ -944,9 +945,9 @@ extension AutoControl {
 }
 
 enum DeliveryReference:String,Codable,CaseIterable {
-    case cd="CD / PCM",mp3="MP3 / lossy",stream="Streaming"
-    var target:Double {self == .cd ? -9 : -14}
-    var ceiling:Double {switch self {case .cd:return -0.3;case .mp3:return -2;case .stream:return -1}}
+    case cd="CD / PCM",mp3="MP3 / lossy",stream="Streaming",vinyl="Vinyl premaster",personal="Personal"
+    var target:Double {switch self {case .cd:return -9;case .mp3,.stream:return -14;case .vinyl:return -16;case .personal:return -12}}
+    var ceiling:Double {switch self {case .cd:return -0.3;case .mp3:return -2;case .stream:return -1;case .vinyl:return -3;case .personal:return -1}}
 }
 enum LimiterStyle:Int,Codable,CaseIterable {
     case legacy,transparent,punch,dense,safe
@@ -954,6 +955,8 @@ enum LimiterStyle:Int,Codable,CaseIterable {
 }
 struct MasterLimit:Codable {
     var reference=DeliveryReference.stream
+    var targetOverride:Double?
+    var targetLoudness:Double {targetOverride ?? reference.target}
     var drive=0.0,ceiling = -1.0,release=100.0
     var bypassed:Bool?
     var truePeak:Bool?=true
