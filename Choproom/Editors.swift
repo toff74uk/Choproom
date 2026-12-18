@@ -789,7 +789,8 @@ struct FXButtonStyle: ButtonStyle {
 enum FXDisplayMode:String,CaseIterable {
     case spectrum="Spectrum",waveform="Waveform",curve="Curve"
     static func choices(for effect:RackEffect)->[Self] {
-        if effect == .graphic || effect == .cutoff || effect == .shape{return [.spectrum]}
+        if effect == .shape{return [.waveform,.spectrum]}
+        if effect == .graphic || effect == .cutoff{return [.spectrum]}
         if effect == .drive || effect == .crush{return [.spectrum,.waveform,.curve]}
         return [.spectrum,.waveform]
     }
@@ -804,6 +805,7 @@ struct EffectsView: View {
     @State private var showAutoMaster=false
     @State private var editingOrder = false
     @State private var displayMode=FXDisplayMode.spectrum
+    @State private var shapeMode=FXDisplayMode.waveform
     @AppStorage("fx.timeInBeats") private var timeInBeats=false
     @State private var eqNode = EQNode.one
     @State private var scopeOwner = UUID()
@@ -1064,7 +1066,7 @@ struct EffectsView: View {
     private var shapeEditor:some View {
         let settings=rack.shapeSettings ?? ShapeSettings()
         return VStack(alignment:.leading,spacing:3){
-            ShapeTimeSpectrum(studio:studio,target:scopeTarget,settings:settings,bpm:studio.session.tempo,
+            ShapeCycleWaveform(studio:studio,target:scopeTarget,settings:settings,bpm:studio.session.tempo,
                               inBeats:timeInBeats){index,value in
                 var next=rack,s=next.shapeSettings ?? ShapeSettings()
                 s.curve[index]=value;next.shapeSettings=s;setRack(next)
@@ -1280,9 +1282,9 @@ struct EffectsView: View {
                     .buttonStyle(FXButtonStyle())
                     .accessibilityLabel("Compare EQ settings, slot " + (rack.eqSlotB == true ? "B" : "A"))
             } else if FXDisplayMode.choices(for:effect).count>1 {
-                FXMenu(title:"Display",value:displayMode.rawValue,width:75,showTitle:false,
+                FXMenu(title:"Display",value:(effect == .shape ? shapeMode:displayMode).rawValue,width:75,showTitle:false,
                        options:FXDisplayMode.choices(for:effect).map{mode in
-                           FXMenuOption(title:mode.rawValue,selected:displayMode==mode){displayMode=mode}
+                           FXMenuOption(title:mode.rawValue,selected:(effect == .shape ? shapeMode:displayMode)==mode){if effect == .shape{shapeMode=mode}else{displayMode=mode}}
                        })
             }
             if effect.active(rack) {
@@ -1297,7 +1299,7 @@ struct EffectsView: View {
     private func effectDisplay(_ effect:RackEffect,height:CGFloat)->some View {
         let mode=FXDisplayMode.choices(for:effect).contains(displayMode) ? displayMode:.spectrum
         return Group {
-            if effect == .shape {shapeEditor}
+            if effect == .shape && shapeMode == .waveform {shapeEditor}
             else if mode == .waveform {
                 EffectWaveforms(studio:studio,target:scopeTarget,stage:effect.scopeStage,height:height)
             }else if mode == .curve {
@@ -2362,119 +2364,121 @@ private struct EffectWaveforms: View {
 }
 
 
-// Actual phase-folded short-time spectra measured at the Shape taps.
-// The engine already combines stereo power; overlay before and after in a
-// single full-height display to maximise the editable envelope area.
-private struct ShapeTimeSpectrum:View {
+// Input and output share the shape processor's phase and one amplitude scale.
+private struct ShapeCycleWaveform:View {
     let studio:Studio,target:Int,settings:ShapeSettings,bpm:Double,inBeats:Bool
     let edit:(Int,Double)->Void
-    private let bands=48,columns=64
-    @State private var history:[[CRSpectrumBin]?]=[]
-    private var cycleFrames:Double {Double(sampleRate)*60/min(240,max(40,bpm))*max(0.0625,settings.beats)}
-    private var captureID:String {"\(target)-\(cycleFrames)-\(settings.phase)"}
-    private var cycleText:String {FXTiming.beats.text(settings.beats,bpm:bpm,inBeats:inBeats)}
-    private func spectrumIntensity(_ db:Float)->Double {
-        pow(Double(max(0,min(1,(db+90)/90))),1.3)
-    }
-    private func combinedTint(_ bin:CRSpectrumBin)->Color {
-        // Grey shows pre-effect power; cyan shows post-effect power.
-        // Add the two on the same scale, retaining both even where they overlap.
-        let before=spectrumIntensity(bin.before)*0.58
-        let after=spectrumIntensity(bin.after)*0.82
-        return Color(red:min(1,before+after*0.14),
-                     green:min(1,before+after*0.88),
-                     blue:min(1,before+after*0.95))
+    @State private var bins:[CRWaveBin]=[]
+    @State private var displayPeak:Float=0.0001
+    @State private var pre=true
+    @State private var post=true
+    @State private var frozen=false
+    private let columns=256
+    private let dry=Color(white:0.75)
+    private let wet=Color(red:0.27,green:0.81,blue:0.89)
+    private var frames:Double {Double(sampleRate)*60/min(240,max(40,bpm))*max(0.0625,settings.beats)}
+    private var captureID:String {"\(target)-\(frames)-\(settings.phase)"}
+    private func toggle(_ title:String,_ state:Binding<Bool>,_ color:Color)->some View {
+        Button {state.wrappedValue.toggle()} label:{
+            HStack(spacing:3){
+                Circle().fill(state.wrappedValue ? color:.clear)
+                    .overlay(Circle().strokeBorder(color)).frame(width:6,height:6)
+                Text(title).foregroundStyle(state.wrappedValue ? Color.white:Color.gray)
+            }
+        }.accessibilityValue(state.wrappedValue ? "Visible":"Hidden")
     }
     var body:some View {
-        VStack(spacing:2){
-            HStack(spacing:5){
-                Text("FREQUENCY × TIME").foregroundStyle(.secondary)
-                Text("BEFORE").foregroundStyle(.gray)
-                Text("AFTER").foregroundStyle(Paint.wave)
-                Text("CURVE · DRAW").foregroundStyle(.white)
-                Spacer(minLength:0)
-                Text(cycleText).monospacedDigit().foregroundStyle(.secondary)
-            }.font(.system(size:9,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.65)
+        VStack(spacing:0){
+            HStack(spacing:9){
+                toggle("Before",$pre,dry)
+                toggle("After",$post,wet)
+                Text("━ Curve").foregroundStyle(Paint.gold)
+                Spacer(minLength:2)
+                Text(FXTiming.beats.text(settings.beats,bpm:bpm,inBeats:inBeats)).monospacedDigit().foregroundStyle(.secondary)
+                Button{frozen.toggle()}label:{Image(systemName:frozen ? "play.fill":"pause.fill").frame(width:24,height:20)}
+                    .accessibilityLabel(frozen ? "Resume waveform":"Freeze waveform")
+            }.font(.system(size:10,weight:.semibold)).buttonStyle(.plain).lineLimit(1).minimumScaleFactor(0.7)
             GeometryReader{geo in
-                let left:CGFloat=24
-                let w=max(1,geo.size.width-left),h=max(1,geo.size.height)
-                combinedLane(width:w,height:h)
+                let p=CGRect(x:5,y:5,width:max(1,geo.size.width-10),height:max(1,geo.size.height-10))
+                Canvas{ctx,_ in draw(ctx,p)}
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance:0).onChanged{g in
-                        let x=max(0,min(1,(g.location.x-left)/w))
-                        edit(min(15,Int((x*16).rounded())),Double(max(0,min(1,1-g.location.y/h))))
+                        let x=max(0,min(1,(g.location.x-p.minX)/p.width))
+                        let y=max(0,min(1,(p.maxY-g.location.y)/p.height))
+                        edit(Int((x*16).rounded())%16,Double(y))
                     })
+                    .accessibilityLabel("Light Shape, combined stereo before and after over one editable cycle")
             }
-            HStack{
-                Text("0");Spacer();Text(cycleText);Text("· −90 to 0 dBFS")
-            }.font(.system(size:8,design:.monospaced)).foregroundStyle(.secondary).lineLimit(1)
-        }.padding(3).background(Paint.ground)
+        }.padding(.horizontal,4).background(Paint.ground)
             .task(id:captureID){
-                history=Array(repeating:nil,count:columns)
+                bins=[];frozen=false;displayPeak=0.0001
                 var serial:UInt64=0
-                var bins=Array(repeating:CRSpectrumBin(),count:bands*64)
-                var phases=Array(repeating:Float(0),count:64)
+                var column:Int32 = -1
+                var next=Array(repeating:CRWaveBin(),count:columns)
                 while !Task.isCancelled {
-                    let count=Int(cr_shape_spectrum_read(studio.sound.core,Int32(target),cycleFrames,&serial,&bins,&phases,Int32(bands),64))
-                    if count>0 {
-                        var next=history
-                        if next.count != columns{next=Array(repeating:nil,count:columns)}
-                        for k in 0..<count {
-                            // A short cycle may contain fewer FFT hops than
-                            // display columns; show each measured hop's footprint.
-                            let index=min(columns-1,max(0,Int(phases[k]*Float(columns))))
-                            var fftLength=128
-                            while fftLength<2048 && Double(fftLength*2)<=cycleFrames/4{fftLength*=2}
-                            let radius=min(columns/2,Int(Double(fftLength)*Double(columns)/(4*cycleFrames)))
-                            let values=Array(bins[(k*bands)..<((k+1)*bands)])
-                            for delta in -radius...radius{next[(index+delta+columns)%columns]=values}
+                    if !frozen,cr_shape_wave_read(studio.sound.core,Int32(target),frames,&serial,&column,&next,Int32(columns)){
+                        // A shared visual gain keeps attenuation honest. Rise immediately,
+                        // relax over several frames and avoid magnifying near-silence.
+                        var peak:Float=0.0001
+                        for b in next {
+                            peak=max(peak,max(abs(b.inLow),abs(b.inHigh)))
+                            peak=max(peak,max(abs(b.outLow),abs(b.outHigh)))
                         }
-                        history=next
+                        displayPeak=max(peak,displayPeak*0.88)
+                        bins=next
                     }
-                    do {try await Task.sleep(for:.milliseconds(60))}catch{return}
+                    do{try await Task.sleep(for:.milliseconds(40))}catch{return}
                 }
             }
-            .accessibilityLabel("Light Shape, overlaid stereo before and after spectra, editable envelope over one selected cycle")
     }
-    private func combinedLane(width:CGFloat,height:CGFloat)->some View {
-        Canvas{ctx,_ in
-            let x0:CGFloat=24,cellW=width/CGFloat(columns),cellH=height/CGFloat(bands)
-            for (i,column) in history.enumerated() {
-                guard let column else{continue}
-                for (j,bin) in column.enumerated() {
-                    let rect=CGRect(x:x0+CGFloat(i)*cellW,y:height-CGFloat(j+1)*cellH,width:cellW+0.5,height:cellH+0.5)
-                    ctx.fill(Path(rect),with:.color(combinedTint(bin)))
-                }
+    private func draw(_ ctx:GraphicsContext,_ p:CGRect){
+        var grid=Path()
+        for i in 0...16{
+            let x=p.minX+p.width*CGFloat(i)/16
+            grid.move(to:CGPoint(x:x,y:p.minY));grid.addLine(to:CGPoint(x:x,y:p.maxY))
+        }
+        for i in 0...4{
+            let y=p.minY+p.height*CGFloat(i)/4
+            grid.move(to:CGPoint(x:p.minX,y:y));grid.addLine(to:CGPoint(x:p.maxX,y:y))
+        }
+        ctx.stroke(grid,with:.color(.white.opacity(0.13)),lineWidth:0.6)
+        let scale=p.height*0.48/CGFloat(displayPeak)
+        func trace(_ before:Bool,_ color:Color){
+            guard bins.count>1 else{return}
+            var path=Path()
+            for (i,b) in bins.enumerated(){
+                let x=p.minX+p.width*CGFloat(i)/CGFloat(bins.count-1)
+                let y=p.midY-CGFloat(before ? b.inHigh:b.outHigh)*scale
+                let point=CGPoint(x:x,y:y)
+                if i==0{path.move(to:point)}else{path.addLine(to:point)}
             }
-            var grid=Path()
-            for i in 0...4{
-                let x=x0+width*CGFloat(i)/4
-                grid.move(to:CGPoint(x:x,y:0));grid.addLine(to:CGPoint(x:x,y:height))
+            for i in bins.indices.reversed(){
+                let b=bins[i]
+                let x=p.minX+p.width*CGFloat(i)/CGFloat(bins.count-1)
+                let y=p.midY-CGFloat(before ? b.inLow:b.outLow)*scale
+                path.addLine(to:CGPoint(x:x,y:y))
             }
-            for (hz,label) in [(20000.0,"20k"),(1000,"1k"),(20,"20")] {
-                let y=min(height-4,max(4,height*(1-log10(hz/20)/3)))
-                ctx.draw(Text(label).font(.system(size:7,design:.monospaced)).foregroundColor(.gray),
-                         at:CGPoint(x:x0-3,y:y),anchor:.trailing)
-            }
-            ctx.stroke(grid,with:.color(.white.opacity(0.17)),lineWidth:0.6)
-            var curve=Path()
-            for i in 0...16 {
-                let point=CGPoint(x:x0+width*CGFloat(i)/16,y:height*(1-settings.curve[i%16]))
-                if i==0{curve.move(to:point)}else{curve.addLine(to:point)}
-            }
-            // Dark outline remains legible against loud combined spectra.
-            ctx.stroke(curve,with:.color(.black.opacity(0.8)),lineWidth:3.5)
-            ctx.stroke(curve,with:.color(.white),lineWidth:1.5)
-            for i in 0..<16 {
-                let point=CGPoint(x:x0+width*CGFloat(i)/16,y:height*(1-settings.curve[i]))
-                let node=Path(ellipseIn:CGRect(x:point.x-2.5,y:point.y-2.5,width:5,height:5))
-                ctx.fill(node,with:.color(.white))
-                ctx.stroke(node,with:.color(.black.opacity(0.75)),lineWidth:0.8)
-            }
-            if history.allSatisfy({$0==nil}){
-                ctx.draw(Text("Play or preview audio").font(.system(size:9)).foregroundColor(.gray),
-                         at:CGPoint(x:x0+width/2,y:height/2))
-            }
-        }.background(Paint.ground)
+            path.closeSubpath()
+            ctx.fill(path,with:.color(color.opacity(0.15)))
+            ctx.stroke(path,with:.color(color),style:StrokeStyle(lineWidth:1.2,lineJoin:.round,dash:before ? [3,2]:[]))
+        }
+        if pre{trace(true,dry)}
+        if post{trace(false,wet)}
+        func node(_ i:Int)->CGPoint{
+            CGPoint(x:p.minX+p.width*CGFloat(i)/16,y:p.maxY-p.height*CGFloat(settings.curve[i%16]))
+        }
+        var curve=Path();curve.move(to:node(0))
+        for i in 1...16{curve.addLine(to:node(i))}
+        ctx.stroke(curve,with:.color(.black.opacity(0.75)),lineWidth:4)
+        ctx.stroke(curve,with:.color(Paint.gold),lineWidth:2)
+        for i in 0...16{
+            let v=node(i)
+            let dot=Path(ellipseIn:CGRect(x:v.x-3,y:v.y-3,width:6,height:6))
+            ctx.fill(dot,with:.color(Paint.gold))
+            ctx.stroke(dot,with:.color(.black.opacity(0.8)),lineWidth:1)
+        }
+        if bins.isEmpty{
+            ctx.draw(Text("Play or preview audio").font(.caption2).foregroundColor(.gray),at:CGPoint(x:p.midX,y:p.midY))
+        }
     }
 }

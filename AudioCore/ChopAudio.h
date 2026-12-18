@@ -157,6 +157,8 @@ typedef struct { float before, after; } CRSpectrumBin;
 bool cr_spectrum_read(CREngine *e, int target, int stage, CRSpectrumBin *bins, int count);
 // Shape STFT: capacity phase columns, each containing bands logarithmic 20 Hz–20 kHz bins.
 // lastSerial starts at zero; phases are normalized to the editable shape cycle.
+bool cr_shape_wave_read(CREngine *e,int target,double cycleFrames,uint64_t *serial,
+                        int32_t *lastColumn,CRWaveBin *bins,int count);
 int cr_shape_spectrum_read(CREngine *e,int target,double cycleFrames,uint64_t *lastSerial,
                            CRSpectrumBin *bins,float *phases,int bands,int capacity);
 bool cr_limiter(CREngine *e,bool enabled,float driveDB,float ceilingDB,float releaseMS);

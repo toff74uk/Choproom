@@ -802,6 +802,46 @@ bool cr_spectrum_read(CREngine *e,int target,int stage,CRSpectrumBin *bins,int c
     }
     return atomic_load(&scope->epoch)==epoch && atomic_load(&scope->active)==target;
 }
+// Read paired stereo extrema in curve time without touching the audio callback.
+bool cr_shape_wave_read(CREngine *e,int target,double cycleFrames,uint64_t *serial,
+                        int32_t *lastColumn,CRWaveBin *bins,int count) {
+    if(!e || !serial || !lastColumn || !bins || count<2 || count>2048 ||
+       target<0 || !isfinite(cycleFrames) || cycleFrames<1)return false;
+    EffectScope *s=&e->scope;
+    unsigned epoch=atomic_load(&s->epoch);
+    SpectrumTap *pre=&s->taps[22].spectrum,*post=&s->taps[23].spectrum;
+    uint64_t now=atomic_load(&post->published);
+    if(atomic_load(&s->active)!=target || !now || now==*serial || (now>>32)!=epoch)return false;
+    SpectrumWindow *a=spectrum_acquire(pre,now);
+    if(!a)return false;
+    SpectrumWindow *b=spectrum_acquire(post,now);
+    if(!b){atomic_store(&a->state,FFT_FREE);return false;}
+    bool reset=!*serial || (*serial>>32)!=epoch || now<*serial;
+    if(reset){memset(bins,0,(size_t)count*sizeof(*bins));*lastColumn=-1;}
+    uint64_t hops=reset ? FFT_SIZE/FFT_HOP : now-*serial;
+    int n=hops>=FFT_SIZE/FFT_HOP ? FFT_SIZE : (int)hops*FFT_HOP;
+    double phase=b->phase,step=b->phaseStep;
+    if(!isfinite(phase) || !isfinite(step) || fabs(step*cycleFrames-1)>0.02){
+        step=1/cycleFrames;
+        phase=(double)(now&UINT64_C(0xffffffff))*FFT_HOP*step;
+    }
+    for(int i=FFT_SIZE-n;i<FFT_SIZE;i++){
+        double p=phase+(i-(FFT_SIZE-1))*step;
+        int k=(int)((p-floor(p))*count);
+        if(k<0 || k>=count)continue;
+        CRWaveBin *v=&bins[k];
+        if(k!=*lastColumn){*v=(CRWaveBin){0};*lastColumn=k;}
+        for(int ch=0;ch<2;ch++){
+            float x=a->samples[i][ch],y=b->samples[i][ch];
+            v->inLow=fminf(v->inLow,x);v->inHigh=fmaxf(v->inHigh,x);
+            v->outLow=fminf(v->outLow,y);v->outHigh=fmaxf(v->outHigh,y);
+        }
+    }
+    atomic_store(&a->state,FFT_FREE);atomic_store(&b->state,FFT_FREE);
+    if(atomic_load(&s->epoch)!=epoch || atomic_load(&s->active)!=target){*serial=0;return false;}
+    *serial=now;
+    return true;
+}
 // Phase-aligned short-time spectra from the actual shape input/output taps.
 // All transforms run on the reader; no allocations, locks or FFTs in render.
 // A serial prevents repeating a previously analyzed snapshot. Missing snapshots
