@@ -1400,11 +1400,86 @@ import SwiftUI
             session.trackSong=draft;changed()
         } catch{message=error.localizedDescription}
     }
+    // In-memory drafts are intentionally outside Session, autosave and export.
+    private struct StepDraft {let base:SongClip;var edit:SongClip}
+    @Published private var stepDrafts:[UUID:StepDraft]=[:]
+    @Published private(set) var stepPreviewID:UUID?
+    func stepDraft(_ id:UUID)->SongClip? {stepDrafts[id]?.edit}
+    private func sequenceSong(_ part:SongClip)throws->TrackSong {
+        var candidate=song
+        guard let i=candidate.clips.firstIndex(where:{$0.id==part.id}),
+              candidate.clips[i].track==part.track,let track=candidate.track(part.track),
+              track.kind != .audio else{throw StudioError("Choose a playable part.")}
+        let original=candidate.clips[i]
+        if let base=stepDrafts[part.id]?.base,
+           original.notes != base.notes || original.length != base.length || original.stepSettings != base.stepSettings || original.chopOverrides != base.chopOverrides {
+            throw StudioError("This part changed outside Steps. Discard the draft to load the newer part.")
+        }
+        candidate.clips[i].notes=part.notes
+        candidate.clips[i].length=part.length
+        candidate.clips[i].stepSettings=part.stepSettings
+        guard candidate.valid(in:session) else{throw StudioError("Check the part length, event limit and overlap with the next part.")}
+        return candidate
+    }
+    @discardableResult func stageSteps(_ part:SongClip)->Bool {
+        guard canEditSteps,let saved=song.clip(part.id) else{return false}
+        do{
+            let candidate=try sequenceSong(part)
+            let base=stepDrafts[part.id]?.base ?? saved
+            if playing && part.length != (stepDraft(part.id) ?? saved).length{return false}
+            if stepPreviewID==part.id && playing {
+                _=try candidate.schedule(project:session,launch:[part.id])
+            }
+            if part.notes==base.notes && part.length==base.length && part.stepSettings==base.stepSettings{
+                stepDrafts[part.id]=nil
+            }else{stepDrafts[part.id]=StepDraft(base:base,edit:part)}
+            if stepPreviewID==part.id && playing {
+                liveChopWork?.cancel()
+                liveChopWork=Task { [weak self] in
+                    do{try await Task.sleep(for:.milliseconds(100))}catch{return}
+                    guard let self,self.stepPreviewID==part.id,self.jamPlayback,!Task.isCancelled else{return}
+                    self.launchJam([part.id],previewSong:candidate)
+                }
+            }
+            return true
+        }catch{message=error.localizedDescription;return false}
+    }
+    func stepPreviewPlan(_ id:UUID)throws->TrackSchedule {
+        guard let part=stepDraft(id) ?? song.clip(id) else{throw StudioError("Choose a part to preview.")}
+        return try sequenceSong(part).schedule(project:session,launch:[id])
+    }
+    func previewSteps(_ id:UUID){
+        guard canEditSteps,!playing else{return}
+        do{
+            let plan=try stepPreviewPlan(id)
+            guard !plan.events.isEmpty else{throw StudioError("Add a note or load a sample to preview this part.")}
+            stepPreviewID=id
+            playTrackSong(launch:[id],previewPlan:plan)
+            if !playing && !preparingStretch{stepPreviewID=nil}
+        }catch{message=error.localizedDescription}
+    }
+    func endStepPreview(_ id:UUID){
+        if stepPreviewID==id{stopTrackSong()}
+    }
+    func discardSteps(_ id:UUID){
+        endStepPreview(id);stepDrafts[id]=nil
+    }
+    @discardableResult func commitSteps(_ id:UUID)->Bool {
+        guard let part=stepDraft(id),canEditSteps else{return false}
+        do {
+            let candidate=try sequenceSong(part)
+            if !part.notes.isEmpty{_=try candidate.schedule(project:session,launch:[id])}
+            endStepPreview(id)
+            guard replaceStepPart(part) else{return false}
+            stepDrafts[id]=nil
+            return true
+        }catch{message=error.localizedDescription;return false}
+    }
     var canEditSteps:Bool {
         ready && !busy && !preparingStretch && trackRecording==nil && (!playing || jamPlayback)
     }
     func stepPlayhead(_ id:UUID)->Double? {
-        guard trackPlayback,let c=song.clip(id) else{return nil}
+        guard trackPlayback,let c=(stepPreviewID==id ? stepDraft(id):nil) ?? song.clip(id) else{return nil}
         let tick=trackPlayhead
         if jamPlayback {
             guard playingClipIDs.contains(id) else{return nil}
@@ -1879,11 +1954,12 @@ import SwiftUI
             message=error.localizedDescription
         }
     }
-    func playTrackSong(launch:[UUID]?=nil,record clip:UUID?=nil){
+    func playTrackSong(launch:[UUID]?=nil,record clip:UUID?=nil,previewPlan:TrackSchedule?=nil){
         guard session.trackSong != nil,!playing,ready,!busy else{return}
         cancelTimelinePreparation()
         do{
-            let plan=try song.schedule(project:session,launch:launch)
+            if previewPlan==nil{stepPreviewID=nil}
+            let plan=try previewPlan ?? song.schedule(project:session,launch:launch)
             for tr in song.tracks where tr.plugin != nil {
                 guard sound.chain.padInstruments[tr.strip] != nil else{throw StudioError("Restore the instrument on "+tr.name+".")}
             }
@@ -1908,7 +1984,7 @@ import SwiftUI
             }
         }catch{message=error.localizedDescription}
     }
-    func launchJam(_ ids:[UUID]) {
+    func launchJam(_ ids:[UUID],previewSong:TrackSong?=nil) {
         guard ready,!busy,trackRecording==nil else{return}
         cancelOneShotWork()
         liveChopWork?.cancel();liveChopWork=nil
@@ -1917,7 +1993,8 @@ import SwiftUI
         if !playing {playTrackSong(launch:ids);return}
         guard jamPlayback else {stopTrackSong();playTrackSong(launch:ids);return}
         do {
-            let plan=try song.schedule(project:session,launch:ids)
+            if previewSong==nil{stepPreviewID=nil}
+            let plan=try (previewSong ?? song).schedule(project:session,launch:ids)
             playingClipIDs=ids
             if plan.needsStretchPreparation {
                 preparingStretch=true
@@ -1948,6 +2025,7 @@ import SwiftUI
         }else if trackSeen{stopTrackSong()}
     }
     func stopTrackSong(){
+        stepPreviewID=nil
         cancelOneShotWork();cancelTimelinePreparation();stopChopPreview()
         guard trackPlayback else{return}
         finishLiveRecording(relaunch:false)

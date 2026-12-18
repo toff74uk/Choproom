@@ -49,7 +49,7 @@ struct SongSampleRegion:Codable,Equatable {
         Int32(max(1,min(Double(Int32.max), (Double(ticks)*Double(sampleRate)*60/(4*tempo)).rounded())))
     }
 }
-struct SongNote:Codable,Identifiable {
+struct SongNote:Codable,Identifiable,Equatable {
     var id=UUID()
     var tick:Int,length:Int,key:Int
     var velocity:Double=0.8

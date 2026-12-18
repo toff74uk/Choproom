@@ -153,7 +153,9 @@ struct LightSequenceDesk:View {
     @State private var lengthSheet=false
     @State private var desiredLength=16
     @State private var editingControl=false
-    private var current:SongClip{studio.song.clip(clip.id) ?? clip}
+    @State private var showDiscard=false
+    private var hasDraft:Bool{studio.stepDraft(clip.id) != nil}
+    private var current:SongClip{studio.stepDraft(clip.id) ?? studio.song.clip(clip.id) ?? clip}
     private var config:StepSequencerSettings{current.stepSettings ?? StepSequencerSettings()}
     private var rate:Int{config.rate.rawValue}
     private var pageSize:Int{rate*16}
@@ -205,7 +207,7 @@ struct LightSequenceDesk:View {
                 }
             }
         }.onAppear{lane=melodic ? 60:0;installInput()}
-            .onDisappear{studio.stepInput=nil}
+            .onDisappear{studio.stepInput=nil;studio.endStepPreview(clip.id)}
             .onChange(of:recordSteps){_,_ in installInput()}
             .onChange(of:phase){_,next in if next == .active{installInput()}}
             .onChange(of:current.length){_,_ in clampPage()}
@@ -229,7 +231,7 @@ struct LightSequenceDesk:View {
             .sheet(isPresented:$lengthSheet){
                 NavigationStack{
                     Form{
-                        Text("Length uses the selected step resolution. Shortening trims out-of-range events; Undo restores them.")
+                        Text("Length uses the selected step resolution. Shortening trims the draft. Preview before committing.")
                         Picker("Steps",selection:$desiredLength){ForEach([16,32,64,128],id:\.self){Text("\($0)").tag($0)}}
                             .pickerStyle(.segmented)
                         Button("Apply length"){resize(desiredLength*rate);lengthSheet=false}
@@ -240,9 +242,28 @@ struct LightSequenceDesk:View {
                 Button("Clear lane",role:.destructive){let start=pageStart,end=pageEnd;commit{c in c.notes.removeAll{$0.key==lane && (start..<end).contains($0.tick)}}}
             }
     }
+    private var previewControls:some View {
+        HStack(spacing:4){
+            Button(studio.playing || studio.preparingStretch ? "Stop":"Preview",systemImage:studio.playing || studio.preparingStretch ? "stop.fill":"play.fill"){
+                if studio.playing || studio.preparingStretch{studio.stopTrackSong()}else{studio.previewSteps(clip.id)}
+            }.buttonStyle(FXButtonStyle(active:studio.stepPreviewID==clip.id))
+            if hasDraft{
+                Button("Commit",systemImage:"checkmark"){
+                    if studio.commitSteps(clip.id){undo=[];redo=[];selected=[]}
+                }.buttonStyle(FXButtonStyle(active:true)).disabled(!writable)
+                Button("Discard"){showDiscard=true}.buttonStyle(FXButtonStyle())
+                    .confirmationDialog("Discard your uncommitted changes?",isPresented:$showDiscard,titleVisibility:.visible){
+                        Button("Discard draft",role:.destructive){
+                            studio.discardSteps(clip.id);undo=[];redo=[];selected=[];clampPage()
+                        }
+                    }
+            }
+        }.fixedSize(horizontal:true,vertical:false)
+    }
     private var toolbar:some View {
         ScrollView(.horizontal,showsIndicators:false){
             HStack(spacing:4){
+                previewControls
                 Text(current.name).font(.caption.bold()).lineLimit(1)
                 Button{page=max(0,page-1);follow=false;cursor=pageStart}label:{Image(systemName:"chevron.left")}.buttonStyle(FXButtonStyle()).disabled(page==0)
                 Text("\(page+1)/\(pageCount)").font(.system(size:11,design:.monospaced))
@@ -250,9 +271,6 @@ struct LightSequenceDesk:View {
                 Menu(config.rate.title){ForEach(StepRate.allCases){r in Button(r.title){commit{c in var s=c.stepSettings ?? StepSequencerSettings();s.rate=r;c.stepSettings=s};clampPage()}}}
                     .buttonStyle(FXButtonStyle()).disabled(!writable)
                 Button("\((current.length+rate-1)/rate) steps"){desiredLength=[16,32,64,128].min(by:{abs($0-(current.length+rate-1)/rate)<abs($1-(current.length+rate-1)/rate)}) ?? 16;lengthSheet=true}.buttonStyle(FXButtonStyle()).disabled(!writable || studio.playing)
-                Button(studio.playing ? "Stop":"Loop",systemImage:studio.playing ? "stop.fill":"play.fill"){
-                    if studio.playing{studio.stopTrackSong()}else{studio.playTrackSong(launch:[clip.id])}
-                }.buttonStyle(FXButtonStyle(active:studio.playing))
                 Button(follow ? "Follow":"Follow off"){follow.toggle()}.buttonStyle(FXButtonStyle(active:follow))
                 Button(mode.rawValue){mode=mode == .draw ? .select:.draw;selected=[]}.buttonStyle(FXButtonStyle(active:mode == .select))
                 Button(recordSteps ? "Step in ON":"Step in",systemImage:"record.circle"){
@@ -430,14 +448,14 @@ struct LightSequenceDesk:View {
     @discardableResult private func commit(_ edit:(inout SongClip)->Void)->Bool{
         guard writable else{return false}
         let old=current;var c=old;edit(&c)
-        guard studio.replaceStepPart(c) else{return false}
+        guard studio.stageSteps(c) else{return false}
         if !editingControl{undo.append(old);if undo.count>40{undo.removeFirst()};redo=[]}
         return true
     }
     private func recall(_ forward:Bool){
         guard let target=(forward ? redo.last:undo.last) else{return}
         let old=current
-        guard studio.replaceStepPart(target) else{return}
+        guard studio.stageSteps(target) else{return}
         if forward{_ = redo.popLast();undo.append(old)}else{_ = undo.popLast();redo.append(old)}
         clampPage()
     }
@@ -547,7 +565,7 @@ private struct RhythmGeneratorSheet:View {
     var body:some View {
         NavigationStack{
             Form{
-                Text("Replaces only the selected lane on the visible page. Undo restores the previous rhythm.")
+                Text("Changes only this lane on the draft page. Preview in Steps, then Commit or Discard.")
                 Picker("Generator",selection:$style){ForEach(StepRhythm.allCases){Text($0.rawValue).tag($0)}}
                 if style == .euclidean {
                     Stepper("Pulses · \(min(pulses,maxSteps))",value:$pulses,in:0...max(4,maxSteps))
@@ -619,13 +637,13 @@ private struct StepArpSheet:View {
                 }
                 Section("Write to part"){
                     Toggle("Replace entire part (otherwise current page)",isOn:$whole)
-                    Text("Produces editable notes and hits in Steps, Part, Jam and Song. Preview with Loop and use Undo to restore the previous phrase.").font(.caption)
+                    Text("Generate creates a draft in Steps. Tap Preview to hear it, then Commit or Discard.").font(.caption)
                     Button("Generate arpeggio"){confirm=true}.disabled(settings.keys.isEmpty)
                 }
             }.navigationTitle("Light Arp")
                 .toolbar{Button("Cancel"){dismiss()}}
                 .onAppear{root=min(96,max(24,settings.keys.first ?? 60))}
-                .confirmationDialog("Replace notes in the chosen range?",isPresented:$confirm,titleVisibility:.visible){
+                .confirmationDialog("Replace notes in the draft range?",isPresented:$confirm,titleVisibility:.visible){
                     Button("Generate"){apply(settings,whole);dismiss()}
                     Button("Cancel",role:.cancel){}
                 }message:{Text(melodic ? "Replaces instrument notes. Undo is available.":"Replaces hits only on selected sample lanes.")}

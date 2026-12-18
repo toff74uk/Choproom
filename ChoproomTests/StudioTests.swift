@@ -1064,7 +1064,7 @@ import CoreMIDI
     func testSharedEffectsDisplayChoices() {
         XCTAssertEqual(FXDisplayMode.choices(for:.graphic),[.spectrum])
         XCTAssertEqual(FXDisplayMode.choices(for:.cutoff),[.spectrum])
-        XCTAssertEqual(FXDisplayMode.choices(for:.shape),[.spectrum])
+        XCTAssertEqual(FXDisplayMode.choices(for:.shape),[.waveform,.spectrum])
         XCTAssertEqual(FXDisplayMode.choices(for:.drive),[.spectrum,.waveform,.curve])
         XCTAssertEqual(FXDisplayMode.choices(for:.crush),[.spectrum,.waveform,.curve])
         XCTAssertEqual(FXDisplayMode.choices(for:.delay),[.spectrum,.waveform])
@@ -1745,6 +1745,40 @@ import CoreMIDI
         XCTAssertEqual(stats.seconds,1,accuracy:0.01)
         XCTAssertGreaterThan(stats.bands[0],stats.bands[3])
         XCTAssertTrue(stats.loudness.isFinite)
+    }
+
+    func testStepPreviewStagesAndDiscardsWithoutSaving() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root,trackFirst:true);await studio.open()
+        defer{studio.suspend()}
+        let track=try XCTUnwrap(studio.addSongTrack(.instrument))
+        let id=try XCTUnwrap(studio.createSongClip(track:track,length:16,position:0))
+        var draft=try XCTUnwrap(studio.song.clip(id))
+        let original=draft.notes
+        draft.notes=[SongNote(tick:0,length:1,key:60)]
+        draft.length=32
+        draft.stepSettings=StepSequencerSettings(rate:.eighth,swing:58)
+        XCTAssertTrue(studio.stageSteps(draft))
+        XCTAssertEqual(studio.song.clip(id)?.notes,original)
+        XCTAssertEqual(studio.song.clip(id)?.length,16)
+        XCTAssertEqual(studio.stepDraft(id)?.length,32)
+        let plan=try studio.stepPreviewPlan(id)
+        XCTAssertEqual(plan.ticks,32)
+        XCTAssertTrue(plan.loop)
+        XCTAssertEqual(plan.events.filter{!$0.release}.count,1)
+        let encoded=try JSONEncoder().encode(studio.session)
+        let saved=try JSONDecoder().decode(Session.self,from:encoded)
+        XCTAssertEqual(saved.trackSong?.clip(id)?.notes,original)
+        studio.discardSteps(id)
+        XCTAssertNil(studio.stepDraft(id))
+        XCTAssertEqual(studio.song.clip(id)?.notes,original)
+        XCTAssertTrue(studio.stageSteps(draft))
+        XCTAssertTrue(studio.commitSteps(id))
+        XCTAssertNil(studio.stepDraft(id))
+        XCTAssertEqual(studio.song.clip(id)?.length,32)
+        XCTAssertEqual(studio.song.clip(id)?.stepSettings?.swing,58)
+        XCTAssertEqual(studio.song.clip(id)?.notes,draft.notes)
     }
 
 }

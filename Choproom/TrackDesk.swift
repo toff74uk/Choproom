@@ -290,7 +290,9 @@ struct TrackDesk:View {
             Button{
                 if !studio.playing {
                     if page == .clips {if !launchIDs.isEmpty {studio.playTrackSong(launch:launchIDs)}}
-                    else if page == .edit,let c=clip {studio.playTrackSong(launch:[c.id])}
+                    else if page == .edit,let c=clip {
+                        if editor == .steps{studio.previewSteps(c.id)}else{studio.playTrackSong(launch:[c.id])}
+                    }
                     else {studio.playTrackSong()}
                 }
             }label:{Image(systemName:"play.fill").foregroundStyle(studio.playing ? Color.white:Color.secondary)}
