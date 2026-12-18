@@ -91,7 +91,7 @@ enum AutoMasterAnalyzer {
         }
         if blockFrames>0{blocks.append(weighted/Double(blockFrames*channels))}
         guard frames>0,peak>0.0001 else{throw StudioError("No audible signal was found.")}
-        let active=blocks.filter{db($0)>-70}
+        let active=blocks.filter{db($0) > -70}
         let avg=active.reduce(0,+)/Double(max(1,active.count))
         let gated=active.filter{$0>=avg/10}
         let loudness=db(gated.reduce(0,+)/Double(max(1,gated.count))) - 0.69
