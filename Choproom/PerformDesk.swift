@@ -263,7 +263,7 @@ extension Studio {
             }
         case .drum:
             if down,let tr=surfaceTrack(c.primary.target),tr.kind != .audio,tr.kind != .instrument {
-                _=auditionSongNote(track:tr.id,key:tr.kind == .oneShot ? 0:c.triggerNote)
+                _=auditionSongNote(track:tr.id,key:tr.kind == .oneShot ? 0:c.triggerNote,performance:true)
             }
         case .transport:
             guard down else{return}

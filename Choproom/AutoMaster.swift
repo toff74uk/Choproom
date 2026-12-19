@@ -146,7 +146,7 @@ enum AutoMasterAnalyzer {
 
 struct AutoMasterDesk:View {
     @ObservedObject var studio:Studio
-    @Environment(\.dismiss) private var dismiss
+    let close:()->Void
     @State private var profile=AutoMasterProfile.balanced
     @State private var delivery=DeliveryReference.stream
     @State private var strength=0.75
@@ -164,87 +164,221 @@ struct AutoMasterDesk:View {
     @State private var confirm=false
     @State private var restoreConfirm=false
     @State private var comparingOriginal=false
-    var body:some View {
-        NavigationStack{
-            Form{
-                Section("Sound and delivery"){
-                    Picker("Profile",selection:$profile){ForEach(AutoMasterProfile.allCases){Text($0.rawValue).tag($0)}}
-                    Picker("Target",selection:$delivery){ForEach(DeliveryReference.allCases,id:\.self){Text($0.rawValue).tag($0)}}
-                    Toggle("Custom loudness target",isOn:$custom)
-                    if custom{Slider(value:$target,in:-24 ... -6,step:0.5);Text(String(format:"%.1f target",target))}
-                    HStack{Text("Intensity");Slider(value:$strength,in:0...1);Text("\(Int(strength*100))%").monospacedDigit()}
-                    if delivery == .vinyl{Text("Conservative digital premaster. Consult the cutting engineer; no disc-specific processing or mono bass conversion.").font(.caption)}
-                }
-                Section("Reference track (optional)"){
-                    Button(referenceName.isEmpty ? "Load reference audio":"Change reference · "+referenceName,systemImage:"waveform.badge.plus"){importer=true}.disabled(analysing)
-                    if let reference{
-                        measurement(reference)
-                        Toggle("Match reference loudness",isOn:$matchLoudness)
-                        Button("Remove reference",role:.destructive){self.reference=nil;referenceName="";matchLoudness=false;recalculate()}
-                    }
-                }
-                Section("Analyse your mix"){
-                    Text("Renders Song, or the active Jam when it is playing, using the track and bus mix. Existing EQ, compressor, saturation and limiter are temporarily excluded from analysis. Nothing leaves this device.").font(.caption)
-                    Button("Analyse audio and suggest master",systemImage:"sparkles"){Task{await analyse(preview:false)}}.disabled(analysing)
-                    if analysing{ProgressView("Analysing audio…")}
-                    if let source{measurement(source)}
-                }
-                if let p=proposal{
-                    Section("Suggested master"){
-                        HStack{Text("Target");Spacer();Text(String(format:"%.1f est. LUFS / %.1f dBTP",p.target,p.limit.ceiling))}
-                        HStack{Text("EQ");Spacer();Text(p.gains.map{String(format:"%+.1f",$0)}.joined(separator:" / ")+" dB").monospacedDigit()}
-                        HStack{Text("Compressor");Spacer();Text(String(format:"%.2f:1",p.rack.compressor?.ratio ?? 1))}
-                        HStack{Text("Limiter input");Spacer();Text(String(format:"%+.1f dB",p.limit.drive))}
-                        Button("Measure suggested master",systemImage:"waveform"){Task{await analyse(preview:true)}}.disabled(analysing)
-                        if let measured{measurement(measured)}
-                        Button("Apply master",systemImage:"checkmark.circle"){confirm=true}.disabled(analysing)
-                    }
-                }
-                if studio.session.autoMasterBackup != nil{
-                    Section("Compare"){
-                        if let proposal {
-                            Button(comparingOriginal ? "Listen to suggested master":"Listen to original",systemImage:"arrow.left.arrow.right"){if comparingOriginal{studio.applyAutoMaster(proposal)}else{studio.compareAutoMasterOriginal()};comparingOriginal.toggle()}.disabled(analysing)
-                        }
-                        Button("Restore previous master",systemImage:"arrow.uturn.backward"){restoreConfirm=true}.disabled(analysing)
-                    }
-                }
-                if let error{Text(error).foregroundStyle(.red)}
-                Section{
-                    Text("Smart signal analysis, not a trained AI model. Estimated loudness and tonal matching are suggestions; verify final loudness using the existing master meters. Delivery targets guide processing, not export format or a guarantee of platform compliance.").font(.caption)
-                }
-            }.navigationTitle("Light Auto Master")
-                .toolbar{Button("Done"){dismiss()}.disabled(analysing)}
-                .interactiveDismissDisabled(analysing)
-                .fileImporter(isPresented:$importer,allowedContentTypes:[.audio]){result in
-                    switch result{case .failure(let e):error=e.localizedDescription;case .success(let url):Task{await loadReference(url)}}
-                }
-                .onChange(of:profile){_,_ in recalculate()}
-                .onChange(of:delivery){_,_ in recalculate()}
-                .onChange(of:strength){_,_ in recalculate()}
-                .onChange(of:custom){_,_ in recalculate()}
-                .onChange(of:target){_,_ in recalculate()}
-                .onChange(of:matchLoudness){_,_ in recalculate()}
-                .confirmationDialog("Replace the master EQ, compressor, saturation and limiter?",isPresented:$confirm,titleVisibility:.visible){
-                    Button("Apply"){if let proposal{studio.applyAutoMaster(proposal);comparingOriginal=false}}
-                }message:{Text("Creative effects and track mix stay intact. Your previous master can be restored.")}
-                .confirmationDialog("Restore the previous master?",isPresented:$restoreConfirm,titleVisibility:.visible){
-                    Button("Restore",role:.destructive){studio.restoreAutoMaster()}
-                }
-        }
+    private enum Page:String,CaseIterable {case profile="Profile",target="Target",reference="Reference",proposal="Suggested",meters="Meters"}
+    @State private var page=Page.profile
+    @State private var showInfo=false
+    @State private var applied:AutoMasterProposal?
+    private var canUpdate:Bool {studio.trackRecording==nil && !studio.recording && !studio.busy && !analysing}
+    private var activeTarget:Double {
+        let requested=custom ? target:((matchLoudness ? reference?.loudness:nil) ?? (delivery.target+profile.loudnessOffset))
+        return max(-24,min(delivery == .vinyl ? -14:-6,requested))
     }
-    private func measurement(_ m:AutoMasterMeasurement)->some View{
-        VStack(alignment:.leading,spacing:5){
-            Text(String(format:"%.1f est. LUFS · %.1f dBFS peak · %.1f dB crest",m.loudness,m.peak,m.crest)).font(.caption.monospacedDigit())
-            HStack(alignment:.bottom,spacing:6){
-                ForEach(0..<4,id:\.self){i in
-                    VStack(spacing:3){
-                        RoundedRectangle(cornerRadius:3).fill(Paint.wave).frame(height:max(3,min(48,CGFloat(48+m.bands[i]*1.5))))
-                        Text(["Bass","Low mid","High mid","High"][i]).font(.system(size:9))
-                        Text(String(format:"%.1f",m.bands[i])).font(.system(size:9,design:.monospaced))
-                    }.frame(maxWidth:.infinity,alignment:.bottom)
+    private var workspace:some View {
+        VStack(spacing:5){
+            HStack(spacing:4){
+                Button{showInfo=true}label:{Image(systemName:"info.circle").frame(width:26,height:28)}
+                    .buttonStyle(.plain).accessibilityLabel("About Auto Master")
+                ForEach(Page.allCases,id:\.self){item in
+                    choice(item.rawValue,selected:page==item){page=item}
+                }
+                Button("Done"){finishCompare();close()}.buttonStyle(FXButtonStyle())
+            }.frame(height:32)
+            GeometryReader{geo in
+                Group{
+                    switch page{
+                    case .profile:profileBank
+                    case .target:targetBank(height:geo.size.height)
+                    case .reference:referenceBank
+                    case .proposal:proposalBank
+                    case .meters:meters
+                    }
+                }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            }
+            actions
+        }.padding(5).background(Paint.panel).disabled(analysing)
+            .overlay{if analysing{ProgressView("Analysing audio…").padding(12).background(.regularMaterial,in:RoundedRectangle(cornerRadius:6))}}
+    }
+    var body:some View {
+        workspace
+            .fileImporter(isPresented:$importer,allowedContentTypes:[.audio]){result in
+                switch result{case .failure(let e):error=e.localizedDescription;case .success(let url):Task{await loadReference(url)}}
+            }
+            .onChange(of:profile){_,_ in recalculate()}
+            .onChange(of:delivery){_,_ in recalculate()}
+            .onChange(of:strength){_,_ in recalculate()}
+            .onChange(of:custom){_,_ in recalculate()}
+            .onChange(of:target){_,_ in recalculate()}
+            .onChange(of:matchLoudness){_,_ in recalculate()}
+            .onDisappear{finishCompare()}
+            .alert("Auto Master",isPresented:Binding(get:{error != nil},set:{if !$0{error=nil}})){
+                Button("OK"){error=nil}
+            }message:{Text(error ?? "")}
+            .alert("Auto Master",isPresented:$showInfo){
+                Button("OK"){}
+            }message:{
+                Text("Choose a profile and target, then analyse the Song or active Jam. Analysis runs on this device and bypasses the master EQ, compressor, saturation and limiter. These are estimates from audio measurements. Verify the final loudness with the master meters. Targets guide processing only and do not change export format.")
+            }
+            .confirmationDialog("Replace master EQ, compression, saturation and limiting?",isPresented:$confirm,titleVisibility:.visible){
+                Button("Apply"){if let p=proposal{studio.applyAutoMaster(p);applied=p;comparingOriginal=false}}
+            }message:{Text("Creative effects and track mix stay intact. Restore returns to your original master.")}
+            .confirmationDialog("Restore the original master?",isPresented:$restoreConfirm,titleVisibility:.visible){
+                Button("Restore",role:.destructive){studio.restoreAutoMaster();comparingOriginal=false;applied=nil}
+            }
+    }
+    private func choice(_ label:String,selected:Bool,action:@escaping ()->Void)->some View {
+        Button(action:action){
+            Text(label).font(.system(size:11,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.72)
+                .foregroundStyle(selected ? Paint.wave:Color.white)
+                .padding(.horizontal,3).frame(maxWidth:.infinity,maxHeight:.infinity)
+                .background(selected ? Paint.wave.opacity(0.12):Paint.raised,in:RoundedRectangle(cornerRadius:3))
+                .overlay{RoundedRectangle(cornerRadius:3).strokeBorder(selected ? Paint.wave:Paint.line)}
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected:[])
+    }
+    private var profileBank:some View {
+        let profiles=AutoMasterProfile.allCases
+        return VStack(spacing:4){
+            ForEach(0..<3,id:\.self){row in
+                HStack(spacing:4){
+                    ForEach(Array(profiles.dropFirst(row*4).prefix(4))){item in
+                        choice(item.rawValue,selected:profile==item){profile=item}
+                    }
                 }
             }
         }
+    }
+    private func targetBank(height:CGFloat)->some View {
+        let knobHeight=max(36,min(86,height-56))
+        return VStack(spacing:5){
+            HStack(spacing:4){
+                ForEach(DeliveryReference.allCases,id:\.self){item in
+                    choice(item.rawValue,selected:item==delivery){delivery=item}
+                }
+            }.frame(height:min(36,max(22,height*0.24)))
+            HStack(spacing:5){
+                SynthHardwareKnob(label:"Intensity",readout:String(format:"%.0f%%",strength*100),
+                    value:$strength,height:knobHeight,step:0.01,entryScale:.linear(0...100,unit:"%"))
+                choice(custom ? "Custom LUFS":"Auto LUFS",selected:custom){
+                    if !custom{target=activeTarget;matchLoudness=false}
+                    custom.toggle()
+                }.frame(height:knobHeight)
+                if custom{
+                    SynthHardwareKnob(label:"Target",readout:String(format:"%.1f LUFS",target),
+                        value:Binding(get:{(target+24)/18},set:{target=$0*18-24}),
+                        height:knobHeight,step:1.0/36.0,entryScale:.linear(-24 ... -6,unit:"LUFS"))
+                }else{
+                    valueCell("Target",String(format:"%.1f LUFS",activeTarget))
+                }
+                valueCell("Ceiling",String(format:"%.1f dBTP",delivery.ceiling))
+            }.frame(height:knobHeight)
+            Text(delivery == .vinyl ? "Vinyl premaster · −14 LUFS maximum. Confirm bass and cutting requirements with the engineer.":"Delivery sets processing goals only. Verify loudness with the master meters.")
+                .font(.system(size:10)).minimumScaleFactor(0.75).lineLimit(2).foregroundStyle(.secondary)
+        }
+    }
+    private var referenceBank:some View {
+        VStack(spacing:5){
+            HStack(spacing:5){
+                Button(reference == nil ? "Load reference":"Change file"){importer=true}.buttonStyle(FXButtonStyle())
+                Text(referenceName.isEmpty ? "Choose a local mono or stereo track":referenceName)
+                    .font(.system(size:11,weight:.semibold)).lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth:.infinity,alignment:.leading)
+                if reference != nil{
+                    Button("Remove"){reference=nil;referenceName="";matchLoudness=false;recalculate()}.buttonStyle(FXButtonStyle())
+                }
+            }
+            if let m=reference{
+                HStack(spacing:4){
+                    valueCell("Est. LUFS",String(format:"%.1f",m.loudness))
+                    valueCell("Peak dBFS",String(format:"%.1f",m.peak))
+                    valueCell("Crest dB",String(format:"%.1f",m.crest))
+                    Button(matchLoudness ? "Match level ON":"Match level OFF"){
+                        matchLoudness.toggle();if matchLoudness{custom=false}
+                    }.buttonStyle(FXButtonStyle(active:matchLoudness))
+                }
+                Text("The reference guides EQ. Match level also uses its estimated loudness.")
+                    .font(.system(size:10)).lineLimit(1).minimumScaleFactor(0.75).foregroundStyle(.secondary)
+            }else{
+                Text("Load a track to match its tonal balance and optionally its loudness.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+    private func valueCell(_ title:String,_ value:String)->some View {
+        VStack(spacing:2){
+            Text(title).font(.system(size:10)).foregroundStyle(.secondary)
+            Text(value).font(.system(size:12,weight:.semibold,design:.monospaced)).foregroundStyle(Paint.wave)
+        }.lineLimit(1).minimumScaleFactor(0.72).frame(maxWidth:.infinity,maxHeight:.infinity)
+            .background(Paint.ground,in:RoundedRectangle(cornerRadius:3))
+    }
+    @ViewBuilder private var proposalBank:some View {
+        if let p=proposal{
+            VStack(spacing:4){
+                HStack(spacing:4){
+                    valueCell("Target LUFS",String(format:"%.1f",p.target))
+                    valueCell("Ceiling dBTP",String(format:"%.1f",p.limit.ceiling))
+                    valueCell("Compression",String(format:"%.2f:1",p.rack.compressor?.ratio ?? 1))
+                    valueCell("Limiter input",String(format:"%+.1f dB",p.limit.drive))
+                }
+                HStack(spacing:4){
+                    ForEach(0..<4,id:\.self){i in
+                        valueCell(["110 Hz","430 Hz","1.9 kHz","6 kHz"][i],String(format:"%+.1f dB",p.gains[i]))
+                    }
+                }
+            }
+        }else{Text("Analyse your mix to see suggested master settings.").font(.caption).foregroundStyle(.secondary)}
+    }
+    private func meterRow(_ name:String,_ m:AutoMasterMeasurement?)->some View {
+        let numbers=m.map{[$0.loudness,$0.peak,$0.crest]+$0.bands} ?? []
+        return HStack(spacing:3){
+            Text(name).font(.system(size:10,weight:.semibold)).frame(width:60,alignment:.leading)
+            ForEach(0..<7,id:\.self){i in
+                let value=numbers.indices.contains(i) ? numbers[i]:nil
+                Text(value.map{String(format:"%.1f",$0)} ?? "—")
+                    .font(.system(size:11,weight:.medium,design:.monospaced))
+                    .frame(maxWidth:.infinity,maxHeight:.infinity)
+                    .background{
+                        GeometryReader{geo in
+                            if let value,i>=3{
+                                Rectangle().fill(Paint.wave.opacity(0.24))
+                                    .frame(width:geo.size.width*CGFloat(max(0,min(1,1+value/40))))
+                            }
+                        }.background(Paint.ground)
+                    }
+            }
+        }
+    }
+    private var meters:some View {
+        VStack(spacing:3){
+            HStack(spacing:3){
+                Text("Signal").frame(width:60,alignment:.leading)
+                ForEach(["Est. LUFS","Peak dBFS","Crest dB","Bass","Low mid","High mid","High"],id:\.self){item in
+                    Text(item).frame(maxWidth:.infinity)
+                }
+            }.font(.system(size:10,weight:.medium)).foregroundStyle(.secondary)
+            meterRow("Mix",source)
+            meterRow("Reference",reference)
+            meterRow("Master",measured)
+        }.lineLimit(1).minimumScaleFactor(0.75)
+    }
+    private var actions:some View {
+        HStack(spacing:4){
+            Button("Analyse mix"){Task{await analyse(preview:false)}}.buttonStyle(FXButtonStyle(active:source==nil))
+            Button("Measure"){Task{await analyse(preview:true)}}.buttonStyle(FXButtonStyle()).disabled(proposal==nil)
+            Button("Apply"){confirm=true}.buttonStyle(FXButtonStyle(active:proposal != nil)).disabled(proposal==nil)
+            Spacer(minLength:1)
+            if studio.session.autoMasterBackup != nil{
+                Button(comparingOriginal ? "B · Master":"A · Original"){
+                    if comparingOriginal{finishCompare()}
+                    else if let current=studio.session.limiter{
+                        applied=AutoMasterProposal(rack:studio.session.rack,limit:current,gains:[],target:current.targetLoudness)
+                        studio.compareAutoMasterOriginal();comparingOriginal=true
+                    }
+                }.buttonStyle(FXButtonStyle(active:comparingOriginal)).disabled(!comparingOriginal && studio.session.limiter==nil)
+                Button("Restore"){restoreConfirm=true}.buttonStyle(FXButtonStyle())
+            }
+        }.disabled(!canUpdate).frame(height:32)
+    }
+    private func finishCompare(){
+        if comparingOriginal,let applied{studio.applyAutoMaster(applied);comparingOriginal=false}
     }
     private func recalculate(){
         guard let source else{return}
@@ -261,8 +395,8 @@ struct AutoMasterDesk:View {
     @MainActor private func analyse(preview:Bool) async{
         analysing=true;error=nil;defer{analysing=false}
         do{
-            if preview,let p=proposal{measured=try await studio.analyseMaster(rack:p.rack,limiter:p.limit)}
-            else{source=try await studio.analyseMaster();recalculate()}
+            if preview,let p=proposal{measured=try await studio.analyseMaster(rack:p.rack,limiter:p.limit);page = .meters}
+            else{source=try await studio.analyseMaster();recalculate();page = .proposal}
         }catch{self.error=error.localizedDescription}
     }
 }

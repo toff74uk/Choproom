@@ -267,18 +267,70 @@ struct TrackDesk:View {
             if let t=song.track(id),t.kind != .audio{editor = .notes;page = .edit}
         }
     }
+    private var cycleLabel:String {
+        guard let range=studio.cycleRange else{return "Cycle off"}
+        return "Cycle · \(range.lowerBound+1)–\(range.upperBound)"
+    }
+    private var cycleMenu:some View {
+        Menu {
+            Button("Off"){studio.setCycle(nil)}
+            Button("Whole song"){studio.setCycle(0..<song.endTick)}.disabled(song.endTick==0)
+            if let c=clip,let start=c.position{
+                Button("Across selected part"){studio.setCycle(start..<(start+c.length))}
+            }
+            ForEach([1,2,4,8,16],id:\.self){bars in
+                Button("\(bars) bar\(bars==1 ? "":"s") from cursor"){
+                    if cursor<song.endTick {studio.setCycle(cursor..<min(song.endTick,cursor+bars*16))}
+                }.disabled(cursor>=song.endTick)
+            }
+        }label:{Label(cycleLabel,systemImage:"repeat")}
+        .disabled(studio.playing || studio.preparingStretch)
+    }
+    private var captureMenu:some View {
+        Menu {
+            ForEach(song.clips.filter{studio.recentMIDICount(for:$0.id)>0}){part in
+                Button((song.track(part.track)?.name ?? "Track")+" · "+part.name+" (\(studio.recentMIDICount(for:part.id)))"){
+                    if studio.captureRecentMIDI(part.id){select(part.track,clip:part.id)}
+                }
+            }
+            Divider()
+            Button("Clear recent notes",role:.destructive){studio.clearRecentMIDI()}
+        }label:{Label("Capture MIDI (\(studio.recentMIDICount))",systemImage:"clock.arrow.circlepath")}
+        .disabled(studio.recentMIDICount==0 || studio.trackRecording != nil)
+    }
+    private var transportOptions:some View {
+        Menu {
+            cycleMenu
+            Toggle("Metronome",isOn:Binding(get:{studio.clickEnabled},set:{studio.setClick($0)}))
+            Menu("Click level · \(Int(studio.clickVolume*100))%"){
+                ForEach([10,25,50,75,100],id:\.self){v in Button("\(v)%"){studio.setClick(true,volume:Double(v)/100)}}
+            }
+            Toggle("One-bar count-in",isOn:$studio.countIn)
+            Picker("Record grid",selection:$studio.recordGrid){
+                ForEach([StepRate.sixteenth,.eighth,.quarter]){grid in Text(grid.title).tag(grid)}
+            }
+            Toggle("Keep timing ±60 ms",isOn:$studio.preserveRecordTiming)
+            captureMenu
+        }label:{
+            HStack(spacing:3){
+                Image(systemName:"metronome").foregroundStyle(studio.clickEnabled ? Paint.gold:Color.secondary)
+                if studio.cycleRange != nil {Image(systemName:"repeat").foregroundStyle(Paint.wave)}
+                Image(systemName:"chevron.down").font(.system(size:8))
+            }.frame(minWidth:36,minHeight:34)
+        }.buttonStyle(.plain).accessibilityLabel("Cycle, metronome, recording and MIDI capture")
+    }
     private var transport:some View {
         HStack(spacing:6){
             Menu{
-                Button("New song",systemImage:"plus"){newName="";newSong=true}
+                Button("New song",systemImage:"plus"){newName="";newSong=true}.disabled(studio.playing)
                 ForEach(projects){p in
-                    Button{studio.suspend();switchProject(p.id)}label:{Label(p.name,systemImage:p.id==currentProject ? "checkmark":"folder")}
+                    Button{studio.suspend();switchProject(p.id)}label:{Label(p.name,systemImage:p.id==currentProject ? "checkmark":"folder")}.disabled(studio.playing)
                 }
                 Divider()
                 Button("MIDI settings",systemImage:"pianokeys"){midi=true}
                 Button("Export song WAV",systemImage:"square.and.arrow.up"){Task{await studio.exportTrackSong()}}.disabled(song.endTick==0)
             }label:{HStack(spacing:5){Image(systemName:"line.3.horizontal");Text(projectName).font(.system(size:12,weight:.semibold)).lineLimit(1)}.frame(minHeight:36)}
-                .disabled(studio.playing)
+                .disabled(studio.preparingStretch)
             Spacer(minLength:4)
             Button{
                 studio.stopTrackSong()
@@ -290,6 +342,7 @@ struct TrackDesk:View {
             Button{
                 if !studio.playing {
                     if page == .clips {if !launchIDs.isEmpty {studio.playTrackSong(launch:launchIDs)}}
+                    else if studio.cycleRange != nil {studio.playTrackSong()}
                     else if page == .edit,let c=clip {
                         if editor == .steps{studio.previewSteps(c.id)}else{studio.playTrackSong(launch:[c.id])}
                     }
@@ -308,17 +361,18 @@ struct TrackDesk:View {
                 Button{liveKeys=true}label:{Image(systemName:"pianokeys").frame(width:34,height:34)}
                     .buttonStyle(.plain).accessibilityLabel("Play keys")
             }
-            Text(studio.preparingStretch ? "HQ…" : page == .clips ? "JAM" : page == .edit && clip != nil ? "PART" : "SONG")
+            transportOptions
+            Text(studio.preparingStretch ? "HQ…" : studio.stepPreviewID != nil ? "DRAFT" : studio.playing ? (studio.jamPlayback ? "JAM":"SONG") : page == .clips ? "JAM" : page == .edit && clip != nil ? "PART" : "SONG")
                 .font(.system(size:9,weight:.semibold)).foregroundStyle(.secondary)
             TimelineView(.periodic(from:.now,by:0.08)){_ in
                 let tick=Int(studio.trackPlayhead)
-                Text(String(format:"%03d.%d.%d",tick/16+1,tick/4%4+1,tick%4+1))
+                Text(studio.beatsBeforeRecording.map{"IN  "+String($0)} ?? String(format:"%03d.%d.%d",tick/16+1,tick/4%4+1,tick%4+1))
                     .font(.system(size:12,weight:.medium,design:.monospaced)).frame(minWidth:72)
             }
             Menu{
                 Stepper("Tempo "+String(Int(studio.session.tempo)),value:Binding(get:{studio.session.tempo},set:{studio.clock(tempo:$0)}),in:40...240,step:1)
                 ForEach([90,100,110,120,124,128,140],id:\.self){b in Button("\(b) BPM"){studio.clock(tempo:Double(b))}}
-            }label:{Text("\(Int(studio.session.tempo)) BPM").font(.caption.monospacedDigit()).frame(minHeight:36)}.disabled(studio.playing)
+            }label:{Text("\(Int(studio.session.tempo)) BPM").font(.caption.monospacedDigit()).frame(minHeight:36)}.disabled(studio.preparingStretch || studio.trackRecording != nil)
             Spacer(minLength:4)
             Button{addTrack=true}label:{Label("Track",systemImage:"plus").font(.caption.bold()).padding(7).background(Paint.raised)}
                 .buttonStyle(.plain).disabled(studio.playing).accessibilityLabel("Add track")
@@ -444,25 +498,26 @@ struct TrackDesk:View {
             clipDeleteButton(clip)
             ScrollView(.horizontal,showsIndicators:false){
             HStack(spacing:5){
+                cycleMenu
                 Menu("Part",systemImage:"plus"){
                     ForEach([1,2,4,8,16],id:\.self){bars in
                         Button("\(bars) bar"+(bars==1 ? "":"s")){if let id=selectedTrack{makeClip(id,length:bars*16,at:cursor)}}
                     }
-                }.disabled(track==nil)
+                }.disabled(track==nil || studio.playing)
                 Button("Edit",systemImage:"pencil"){if let c=clip{open(c)}else{editor = .source;page = .edit}}.disabled(track==nil)
-                Button("Copy",systemImage:"document.on.document"){copied=selectedClip}.disabled(clip==nil)
+                Button("Copy",systemImage:"document.on.document"){copied=selectedClip}.disabled(clip==nil || studio.playing)
                 Button("Paste",systemImage:"clipboard"){
                     if let id=copied,let c=song.clip(id){
                         studio.changeSong{draft in let new=try draft.duplicate(id,at:cursor);selectedClip=new}
                         select(c.track,clip:selectedClip)
                     }
-                }.disabled(copied==nil || song.clip(copied ?? UUID())?.track != selectedTrack)
-                Button("Duplicate",systemImage:"plus.square.on.square"){if let id=selectedClip,let new=studio.duplicateSongClip(id){selectedClip=new}}.disabled(clip==nil)
-                Button("Split",systemImage:"scissors"){if let c=clip,c.length>1{splitPoint=c.length/2;splitDialog=true}}.disabled((clip?.length ?? 0)<2)
+                }.disabled(studio.playing || copied==nil || song.clip(copied ?? UUID())?.track != selectedTrack)
+                Button("Duplicate",systemImage:"plus.square.on.square"){if let id=selectedClip,let new=studio.duplicateSongClip(id){selectedClip=new}}.disabled(clip==nil || studio.playing)
+                Button("Split",systemImage:"scissors"){if let c=clip,c.length>1{splitPoint=c.length/2;splitDialog=true}}.disabled(studio.playing || (clip?.length ?? 0)<2)
                 Menu("Length"){
                     ForEach([1,2,4,8,16,32],id:\.self){b in Button("\(b) bars"){if let id=selectedClip{studio.resizeSongClip(id,length:b*16)}}}
-                }.disabled(clip==nil)
-            }.font(.caption).buttonStyle(.bordered).disabled(studio.playing)
+                }.disabled(clip==nil || studio.playing)
+            }.font(.caption).buttonStyle(.bordered)
             }.frame(maxWidth:.infinity)
         }.frame(height:34)
     }
@@ -711,22 +766,22 @@ struct TrackDesk:View {
                                     .font(.system(size:10)).foregroundStyle(.secondary).lineLimit(2)
                             }
                             HStack(spacing:4) {
-                                Button("Import"){importTrack=tr.id;importPad=rackPad;importer=true}
-                                Button("Library"){importTrack=tr.id;importPad=rackPad;library=true}
+                                Button("Import"){importTrack=tr.id;importPad=rackPad;importer=true}.disabled(studio.playing)
+                                Button("Library"){importTrack=tr.id;importPad=rackPad;library=true}.disabled(studio.playing)
                                 Button("Pad FX"){rackFX=RackPadChoice(id:slot)}
-                            }.buttonStyle(FXButtonStyle()).disabled(studio.playing)
+                            }.buttonStyle(FXButtonStyle())
                             LazyVGrid(columns:[GridItem(.adaptive(minimum:70),spacing:3)],spacing:3) {
                                 ParameterKnob(label:"Level",readout:mixerDB(p.level),value:Binding(get:{studio.session.pads[slot].level},set:{studio.mixPad(slot,\.level,$0)}),range:0...1,entryScale:.gain)
                                 ParameterKnob(label:"Pan",readout:AutoControl.pan.display(p.pan),value:Binding(get:{studio.session.pads[slot].pan},set:{studio.mixPad(slot,\.pan,$0)}),range:-1...1,entryScale:.pan)
                                 ParameterKnob(label:"Pitch",readout:String(format:"%+d st",p.semitones),value:Binding(get:{Double(studio.session.pads[slot].semitones)},set:{studio.mixPad(slot,\.semitones,Int($0.rounded()))}),range:-24...24)
                                 ParameterKnob(label:"Choke",readout:p.choke==0 ? "Off":String(p.choke),value:Binding(get:{Double(studio.session.pads[slot].choke)},set:{studio.mixPad(slot,\.choke,Int($0.rounded()))}),range:0...8)
-                                ParameterKnob(label:"Rack swing",readout:String(format:"%.0f%%",tr.rackSwing ?? 50),value:Binding(get:{studio.song.track(tr.id)?.rackSwing ?? 50},set:{v in studio.changeSong{draft in if let i=draft.tracks.firstIndex(where:{$0.id==tr.id}){draft.tracks[i].rackSwing=v}}}),range:50...75)
-                                ParameterKnob(label:"Pad swing",readout:String(format:"%.0f%%",tr.padSwing?[rackPad] ?? tr.rackSwing ?? 50),value:Binding(get:{let current=studio.song.track(tr.id);return current?.padSwing?[rackPad] ?? current?.rackSwing ?? 50},set:{v in studio.changeSong{draft in if let i=draft.tracks.firstIndex(where:{$0.id==tr.id}){var values=draft.tracks[i].padSwing ?? [:];values[rackPad]=v;draft.tracks[i].padSwing=values}}}),range:50...75)
+                                ParameterKnob(label:"Rack swing",readout:String(format:"%.0f%%",tr.rackSwing ?? 50),value:Binding(get:{studio.song.track(tr.id)?.rackSwing ?? 50},set:{v in studio.setRackSwing(tr.id,value:v)}),range:50...75)
+                                ParameterKnob(label:"Pad swing",readout:String(format:"%.0f%%",tr.padSwing?[rackPad] ?? tr.rackSwing ?? 50),value:Binding(get:{let current=studio.song.track(tr.id);return current?.padSwing?[rackPad] ?? current?.rackSwing ?? 50},set:{v in studio.setRackSwing(tr.id,key:rackPad,value:v)}),range:50...75)
                             }
                             HStack(spacing:4) {
                                 Button(p.reverse ? "Reverse ON":"Reverse OFF"){studio.mixPad(slot,\.reverse,!p.reverse)}
-                                Button("Use rack swing"){studio.changeSong{draft in if let i=draft.tracks.firstIndex(where:{$0.id==tr.id}){draft.tracks[i].padSwing?.removeValue(forKey:rackPad)}}}
-                            }.buttonStyle(FXButtonStyle()).disabled(studio.playing)
+                                Button("Use rack swing"){studio.setRackSwing(tr.id,key:rackPad,value:nil)}
+                            }.buttonStyle(FXButtonStyle()).disabled(!studio.canEditSteps)
                         }.padding(4)
                     }.frame(maxWidth:340).background(Paint.panel)
                 }
@@ -1183,7 +1238,7 @@ private struct SongPerformanceKey:View {
         Text(label).font(.caption2.bold()).lineLimit(1).frame(maxWidth:.infinity,maxHeight:.infinity)
             .background(token == nil ? Paint.panel:Paint.raised)
             .overlay(Rectangle().strokeBorder(token==nil ? Paint.line:.white,lineWidth:1))
-            .overlay{PadTouch(label:label,press:{token=studio.auditionSongNote(track:track.id,key:key,clipID:clipID)},release:{
+            .overlay{PadTouch(label:label,press:{token=studio.auditionSongNote(track:track.id,key:key,clipID:clipID,performance:true)},release:{
                 if let token{studio.releaseSongNote(track:track.id,key:key,token:token)};token=nil
             })}
             .onDisappear{if let token{studio.releaseSongNote(track:track.id,key:key,token:token)}}
@@ -1193,6 +1248,7 @@ private struct SongPerformanceKey:View {
 struct SongEventControls: View {
     let title:String
     let length:Int,maxLength:Int,velocity:Double,probability:Int
+    var lengthLocked=false
     var sampleGate:Bool?=nil
     let setLength:(Int)->Void
     let setVelocity:(Double)->Void
@@ -1204,7 +1260,7 @@ struct SongEventControls: View {
         HStack(spacing:8){
             Text(title).font(.system(size:10,weight:.semibold)).lineLimit(1)
                 .frame(minWidth:66,alignment:.leading)
-            lengthControl
+            lengthControl.disabled(lengthLocked)
             if let gate=sampleGate,let setGate {
                 Button(gate ? "Gate":"Full tail"){setGate(!gate)}
                     .accessibilityLabel(gate ? "Sample gate enabled":"Play full sample tail")
@@ -1294,7 +1350,7 @@ struct SongNoteDesk:View {
             Spacer(minLength:0)
             Button(selecting ? "Select ON":"Box select",systemImage:"selection.pin.in.out") {
                 selecting.toggle();boxRect=nil
-            }.buttonStyle(FXButtonStyle(active:selecting)).disabled(studio.playing)
+            }.buttonStyle(FXButtonStyle(active:selecting)).disabled(!studio.canEditSteps)
             Menu {
                 Button("Select all"){selectedNotes=Set(current.notes.map(\.id))}
                 Button("Select lane"){selectedNotes=Set(current.notes.filter{$0.key==anchorKey}.map(\.id))}
@@ -1302,7 +1358,7 @@ struct SongNoteDesk:View {
                 Button("Invert selection"){selectedNotes=Set(current.notes.map(\.id)).subtracting(selectedNotes)}
                 Button("Clear selection"){selectedNotes=[]}
             }label:{Image(systemName:"checkmark.rectangle").accessibilityLabel("Selection commands")}
-                .disabled(studio.playing)
+                .disabled(!studio.canEditSteps)
             if track.kind == .instrument{
                 Button("Oct −"){octave=max(0,octave-1)}
                 Button("Oct +"){octave=min(8,octave+1)}
@@ -1324,7 +1380,7 @@ struct SongNoteDesk:View {
             Button(action:deleteSelectedNotes) {
                 Label(selected.count>1 ? "Delete "+String(selected.count) : "Delete note",systemImage:"trash")
                     .foregroundStyle(selected.isEmpty ? Color.secondary:Color.red)
-            }.buttonStyle(FXButtonStyle()).disabled(selected.isEmpty || studio.playing)
+            }.buttonStyle(FXButtonStyle()).disabled(selected.isEmpty || !studio.canEditSteps)
                 .accessibilityLabel(selected.count>1 ? "Delete selected notes":"Delete selected note")
             ScrollView(.horizontal,showsIndicators:false){
             HStack(spacing:5){
@@ -1376,10 +1432,10 @@ struct SongNoteDesk:View {
             }.frame(maxWidth:.infinity)
             Button{recall(redo:false)}label:{Image(systemName:"arrow.uturn.backward")}.buttonStyle(FXButtonStyle()).disabled(undoStack.isEmpty).accessibilityLabel("Undo note edits")
             Button{recall(redo:true)}label:{Image(systemName:"arrow.uturn.forward")}.buttonStyle(FXButtonStyle()).disabled(redoStack.isEmpty).accessibilityLabel("Redo note edits")
-        }.padding(.horizontal,4).frame(height:42).background(Paint.panel).disabled(studio.playing)
+        }.padding(.horizontal,4).frame(height:42).background(Paint.panel).disabled(!studio.canEditSteps)
     }
     private func deleteSelectedNotes() {
-        guard !studio.playing,!selected.isEmpty else{return}
+        guard studio.canEditSteps,!selected.isEmpty else{return}
         let ids=selectedNotes
         changeNotes{$0.removeAll{ids.contains($0.id)}}
         selectedNotes=[]
@@ -1391,14 +1447,12 @@ struct SongNoteDesk:View {
         redoStack=[]
     }
     private func changeNotes(_ edit:(inout [SongNote])->Void) {
-        guard !studio.playing else{return}
+        guard studio.canEditSteps else{return}
         if !knobEditing{snapshot()}
-        studio.changeSong{draft in
-            if let i=draft.clips.firstIndex(where:{$0.id==clip.id}){edit(&draft.clips[i].notes)}
-        }
+        studio.changeNotesLive(clip.id,edit)
     }
     private func recall(redo:Bool) {
-        guard !studio.playing else{return}
+        guard studio.canEditSteps else{return}
         let notes:[SongNote]
         if redo {
             guard let last=redoStack.popLast() else{return}
@@ -1407,7 +1461,7 @@ struct SongNoteDesk:View {
             guard let last=undoStack.popLast() else{return}
             notes=last;redoStack.append(current.notes)
         }
-        studio.changeSong{draft in if let i=draft.clips.firstIndex(where:{$0.id==clip.id}){draft.clips[i].notes=notes}}
+        studio.changeNotesLive(clip.id){$0=notes}
         selectedNotes.formIntersection(notes.map(\.id))
     }
     private func editSelected(_ edit:(inout SongNote)->Void) {
@@ -1513,7 +1567,7 @@ struct SongNoteDesk:View {
                             selectAt(g.location,labelWidth:labelWidth,rowHeight:rowHeight,stepWidth:stepWidth)
                         })
                         .simultaneousGesture(DragGesture(minimumDistance:6,coordinateSpace:.local).onChanged{g in
-                            guard selecting,!studio.playing else{return}
+                            guard selecting,studio.canEditSteps else{return}
                             boxRect=CGRect(x:min(g.startLocation.x,g.location.x),y:min(g.startLocation.y,g.location.y),
                                            width:abs(g.location.x-g.startLocation.x),height:abs(g.location.y-g.startLocation.y))
                             if let box=boxRect {
@@ -1529,7 +1583,7 @@ struct SongNoteDesk:View {
                         Rectangle().fill(Color.white.opacity(0.09)).overlay{Rectangle().strokeBorder(.white,style:StrokeStyle(lineWidth:1,dash:[4,3]))}
                             .frame(width:box.width,height:box.height).position(x:box.midX,y:box.midY).allowsHitTesting(false)
                     }
-                    if !studio.playing,!selecting,let n=selection,let row=keys.firstIndex(of:n.key){
+                    if studio.canEditSteps,!selecting,let n=selection,let row=keys.firstIndex(of:n.key){
                         SongNoteEndHandle(length:n.length,maxLength:current.length-n.tick,stepWidth:stepWidth){
                             let newLength=$0
                             editSelected{note in note.length=newLength;if isSample{note.gateSample=true};if note.region?.timing.fitted==true{note.region?.fit = .note}}
@@ -1542,7 +1596,7 @@ struct SongNoteDesk:View {
         }
     }
     private func selectAt(_ point:CGPoint,labelWidth:CGFloat,rowHeight:CGFloat,stepWidth:CGFloat){
-        guard !studio.playing,point.y>=24,point.x>=labelWidth else{return}
+        guard studio.canEditSteps,point.y>=24,point.x>=labelWidth else{return}
         let row=Int((point.y-24)/rowHeight),tick=Int((point.x-labelWidth)/stepWidth)
         guard keys.indices.contains(row),(0..<current.length).contains(tick) else{return}
         let key=keys[row];anchorTick=tick;anchorKey=key
@@ -1614,9 +1668,10 @@ struct SongNoteDesk:View {
         }.overlay(alignment:.topLeading) {
             if studio.playing {
                 TimelineView(.periodic(from:.now,by:0.05)){_ in
-                    let tick=studio.trackPlayhead.truncatingRemainder(dividingBy:Double(current.length))
-                    Rectangle().fill(Color.white).frame(width:1,height:max(0,height-24))
-                        .offset(x:labelWidth+CGFloat(tick)*stepWidth,y:24)
+                    if let tick=studio.stepPlayhead(clip.id){
+                        Rectangle().fill(Color.white).frame(width:1,height:max(0,height-24))
+                            .offset(x:labelWidth+CGFloat(tick)*stepWidth,y:24)
+                    }
                 }.frame(width:1,height:height).allowsHitTesting(false)
             }
         }
@@ -1853,7 +1908,7 @@ private struct SongSampleDesk:View{
         }
         return keys.sorted()
     }
-    private var canEdit:Bool {editingClip ? studio.canEditClipChops:track.kind == .oneShot ? studio.canEditOneShot:!studio.playing}
+    private var canEdit:Bool {editingClip ? studio.canEditClipChops:track.kind == .oneShot ? studio.canEditOneShot:track.kind == .chops ? !studio.playing:studio.canEditSteps}
     private func showSliceSource() {
         clipScope=false;auditionWork?.cancel();studio.stopChopPreview()
         if let asset=pad.sample{studio.selectSample(asset)}
@@ -1949,10 +2004,7 @@ private struct SongSampleDesk:View{
             var r=old;change(&r)
             let next=snappedRegion(r,original:old,source:source,limits:0...source.frames,assist:assists.settings)
             guard next != old else{return}
-            studio.changeSong{draft in
-                guard let i=draft.clips.firstIndex(where:{$0.id==c.id}),!draft.clips[i].notes.isEmpty else{return}
-                draft.clips[i].notes[0].region=next
-            }
+            studio.changeNotesLive(c.id){notes in if !notes.isEmpty{notes[0].region=next}}
         }else{
             let b=pad.region(in:source) ?? ChopRegion(start:0,end:source.frames)
             let old=SongSampleRegion(asset:source.id,start:b.start,end:b.end,pitch:pad.semitones,reverse:pad.reverse,stretch:pad.playbackMode == .stretch)
@@ -2101,6 +2153,9 @@ private struct SongSampleDesk:View{
         }.onAppear{
             if let s=source{studio.selectSample(s.id)}
             if let first=currentClip?.notes.first{chopKey=first.key}
+            if studio.playing && track.kind == .chops && currentClip != nil{clipScope=true}
+        }.onChange(of:studio.playing){_,running in
+            if running && track.kind == .chops && currentClip != nil{clipScope=true;addMarker=false}
         }.onChange(of:source?.id){_,id in if let id{studio.selectSample(id);span=1;origin=0}}
         .onChange(of:currentClip?.id){_,_ in chopKey=currentClip?.notes.first?.key ?? 0}
         .onDisappear{auditionWork?.cancel();studio.stopChopPreview()}
@@ -2108,11 +2163,11 @@ private struct SongSampleDesk:View{
     private func audioEventControls(_ c:SongClip,_ n:SongNote)->some View {
         ScrollView(.horizontal,showsIndicators:false) {
             SongEventControls(title:"AUDIO PART",length:c.length,maxLength:TrackSong.maxTicks,
-                              velocity:n.velocity,probability:n.chancePercent,
+                              velocity:n.velocity,probability:n.chancePercent,lengthLocked:studio.playing,
                               setLength:{studio.resizeSongClip(c.id,length:$0)},
                               setVelocity:{studio.editSongNote(clip:c.id,note:n.id,velocity:$0)},
                               setProbability:{studio.editSongNote(clip:c.id,note:n.id,probability:$0)})
-        }.frame(height:42).background(Paint.panel).disabled(studio.playing)
+        }.frame(height:42).background(Paint.panel).disabled(!studio.canEditSteps)
     }
     private func cleanChopEdges() {
         guard canEdit,let s=source,let r=selectedChop else{return}
@@ -2200,7 +2255,7 @@ private struct SongSampleDesk:View{
 // Shared native synth desk, used by the track-first and legacy bank workspaces.
 // A fixed, landscape-friendly synth desk. Every section occupies one control
 // band; no scrolling or hidden rows of parameters.
-private struct SynthHardwareKnob:View {
+struct SynthHardwareKnob:View {
     let label:String,readout:String
     @Binding var value:Double
     var height:CGFloat
@@ -3009,7 +3064,7 @@ private struct SynthPianoSurface:UIViewRepresentable {
     func updateUIView(_ view:SynthPianoTouchView,context:Context){
         view.configure(target:track.id,octave:octave,on:{note in
             onNote?(note)
-            return studio.auditionSongNote(track:track.id,key:note)
+            return studio.auditionSongNote(track:track.id,key:note,performance:onNote==nil)
         },off:{note,token in
             studio.releaseSongNote(track:track.id,key:note,token:token)
         })

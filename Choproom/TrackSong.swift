@@ -85,6 +85,19 @@ struct SongClip:Codable,Identifiable {
     }
     var end:Int?{position.map{$0+length}}
 }
+// Stable for one transport run. Inserting a note cannot renumber a held voice.
+final class PlaybackTokens {
+    private struct Key:Hashable {let clip:UUID,note:UUID,start:Int,repeatIndex:Int}
+    private var ids:[Key:Int]=[:]
+    func token(_ clip:UUID,_ note:UUID,_ start:Int,_ repeatIndex:Int)->Int {
+        let key=Key(clip:clip,note:note,start:start,repeatIndex:repeatIndex)
+        if let existing=ids[key]{return existing}
+        let next=ids.count+1
+        ids[key]=next
+        return next
+    }
+}
+
 struct TrackSchedule {
     let events:[CRTrackEvent]
     let frames:Int64
@@ -365,7 +378,7 @@ struct TrackSong:Codable {
         }
         return v
     }
-    func schedule(project:Session,launch:[UUID]?=nil)throws->TrackSchedule {
+    func schedule(project:Session,launch:[UUID]?=nil,cycle:Range<Int>?=nil,tokens:PlaybackTokens?=nil)throws->TrackSchedule {
         guard valid(in:project) else{throw StudioError("The track project contains invalid part data.")}
         var placements:[(SongClip,Int)]=[]
         var length=endTick
@@ -384,7 +397,14 @@ struct TrackSong:Codable {
         let samplesPerTick=Double(sampleRate)*60/(project.tempo*4)
         func frame(_ tick:Int)->Int64{Int64((Double(tick)*samplesPerTick).rounded())}
         var events:[CRTrackEvent]=[]
-        var token=1
+        if let cycle {
+            guard launch==nil,!cycle.isEmpty,cycle.lowerBound>=0,cycle.upperBound<=length else{
+                throw StudioError("Select a cycle within Song.")
+            }
+        }
+        let firstFrame=frame(cycle?.lowerBound ?? 0)
+        let lastFrame=frame(cycle?.upperBound ?? length)
+        var serial=1
         for (c,start) in placements {
             guard let t=track(c.track) else{continue}
             for original in c.notes {
@@ -400,20 +420,38 @@ struct TrackSong:Codable {
                 for r in 0..<repeats {
                     let on=first+Int64(r)*(end-first)/Int64(repeats)
                     let boundary=first+Int64(r+1)*(end-first)/Int64(repeats)
+                    let token=tokens?.token(c.id,n.id,start,r) ?? serial
+                    serial+=1
                     var v=try nativeEvent(note:n,track:t,project:project,token:token,frame:on)
                     if n.region?.timing.fitted==true {v.fitFrames=Int32(min(Int64(Int32.max),max(1,boundary-on)))}
-                    events.append(v)
                     var off=v;off.release=true;off.clip = -1
                     let fullTail=(t.kind == .oneShot || t.kind == .chops || t.kind == .drumRack) && n.gateSample != true && n.region?.timing.fitted != true
                     let gate=Double(n.gatePercent ?? 100)/100
                     let gatedEnd=on+max(1,Int64((Double(boundary-on)*gate).rounded()))
                     off.frame=fullTail ? frame(start+c.length) : max(on+1,min(boundary,gatedEnd))
-                    events.append(off);token+=1
+                    guard on<lastFrame,off.frame>firstFrame else{continue}
+                    // Chase a held note at cycle-in. Start samples at the corresponding
+                    // source offset, accounting for stretch, playback pitch and reverse.
+                    if on<firstFrame && v.clip>=0 {
+                        let source=Double(v.end-v.start)
+                        let duration:Double
+                        if v.fitFrames>0{duration=Double(v.fitFrames)}
+                        else if v.stretch{duration=source*Double(v.durationRatio)}
+                        else{duration=source/pow(2,Double(v.semitones)/12)}
+                        let skipped=Double(firstFrame-on)
+                        guard skipped<duration else{continue}
+                        let trim=Int32(min(source-1,(source*skipped/duration).rounded(.down)))
+                        if v.reverse{v.end-=trim}else{v.start+=trim}
+                        if v.fitFrames>0{v.fitFrames=max(1,v.fitFrames-Int32(firstFrame-on))}
+                    }
+                    v.frame=max(0,on-firstFrame)
+                    off.frame=min(lastFrame,off.frame)-firstFrame
+                    events.append(v);events.append(off)
                     guard events.count<=131072 else{throw StudioError("This song exceeds the real-time event budget.")}
                 }
             }
         }
         events.sort{a,b in a.frame != b.frame ? a.frame<b.frame:a.release != b.release ? a.release:a.token<b.token}
-        return TrackSchedule(events:events,frames:frame(length),ticks:length,loop:launch != nil)
+        return TrackSchedule(events:events,frames:lastFrame-firstFrame,ticks:cycle?.count ?? length,loop:launch != nil || cycle != nil)
     }
 }

@@ -172,6 +172,8 @@ typedef struct { float momentary,integrated,truePeak,reduction,shortTerm; } CRLe
 CRLevels cr_levels(const CREngine *e);
 // Meter taps match scope target numbers and report post-fader sample peaks.
 typedef struct { float left, right; } CRPeak;
+// Live timeline monitor. Leave disabled on bounce/analysis engines (default).
+void cr_metronome(CREngine *e, bool enabled, float volume);
 void cr_monitor_peaks(CREngine *e, bool enabled);
 CRPeak cr_channel_peak(const CREngine *e, int target);
 void cr_scale_output(CREngine *e,float *left,float *right,int frames);
@@ -197,6 +199,11 @@ bool cr_install_timeline(CREngine *e,CRPreparedTimeline *plan); // suspended gra
 bool cr_queue_prepared_timeline(CREngine *e,CRPreparedTimeline *plan);
 // Sound-only replacement: identical event times/count/tokens, next render block, no seek.
 bool cr_queue_sound_edit(CREngine *e,CRPreparedTimeline *plan);
+// Next-block Song/Jam replacement. Pass one unique stable positive token per
+// on/off pair. Queue consumes the plan even on failure. Call off the audio thread.
+// Tempo edits require the plan rendered at the target tempo (40...240 BPM).
+bool cr_queue_live_edit(CREngine *e,CRPreparedTimeline *plan);
+bool cr_queue_tempo_edit(CREngine *e,CRPreparedTimeline *plan,double bpm);
 bool cr_sound_edit_pending(const CREngine *e);
 bool cr_timeline_set(CREngine *e,const CRTrackEvent *events,int count,int64_t length,bool loop);
 bool cr_timeline_play(CREngine *e);
@@ -206,6 +213,9 @@ bool cr_timeline_pending(const CREngine *e);
 void cr_timeline_stop(CREngine *e);
 // Explicit seed for live playback. The default entry point is deterministic for bounces/tests.
 bool cr_timeline_play_seeded(CREngine *e,uint32_t seed);
+// Optional recording count-in (0 or 4 beats). Independent live monitor gain, 0...1.
+bool cr_timeline_play_counted(CREngine *e,uint32_t seed,int beats,float volume);
+// -1 stopped, -remainingFrames-1 during count-in, >=0 normal playback.
 int64_t cr_timeline_frame(const CREngine *e);
 bool cr_track_hit(CREngine *e,CRTrackEvent event);
 bool cr_track_release(CREngine *e,int strip,int token,int note);

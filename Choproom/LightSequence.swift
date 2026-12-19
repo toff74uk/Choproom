@@ -145,13 +145,11 @@ struct LightSequenceDesk:View {
     @State private var shareClipboard:[SongNote]=[]
     @State private var undo:[SongClip]=[]
     @State private var redo:[SongClip]=[]
-    @State private var rhythmSheet=false
-    @State private var arpSheet=false
+    @State private var generator:PhraseTool?
+    @State private var generatorBase:SongClip?
+    @State private var showEntry=false
+    @State private var moreControls=false
     @State private var confirmClear=false
-    @State private var laneCycleSheet=false
-    @State private var cycle=3
-    @State private var lengthSheet=false
-    @State private var desiredLength=16
     @State private var editingControl=false
     @State private var showDiscard=false
     private var hasDraft:Bool{studio.stepDraft(clip.id) != nil}
@@ -181,6 +179,22 @@ struct LightSequenceDesk:View {
     private var selectedNotes:[SongNote]{current.notes.filter{selected.contains($0.id)}}
     private var scopedNotes:[SongNote]{current.notes.filter{$0.key==lane && (pageStart..<pageEnd).contains($0.tick)}}
     var body:some View {
+        Group {
+            if let tool=generator,let base=generatorBase {
+                PhraseDesk(studio:studio,part:base,tool:tool,melodic:melodic,keys:keys,lane:lane,
+                    start:pageStart,end:pageEnd,rate:config.rate,label:label,initial:initialArp,
+                    apply:{settings,whole,cycle in generate(settings,whole:whole,cycle:cycle,base:base,tool:tool)},
+                    close:{accept in finishGenerator(accept,base:base)})
+            }else{editorBody}
+        }
+        .onAppear{lane=melodic ? 60:0;installInput()}
+        .onDisappear{studio.stepInput=nil}
+        .onChange(of:recordSteps){_,_ in installInput()}
+        .onChange(of:phase){_,next in if next == .active{installInput()}}
+        .onChange(of:current.length){_,_ in clampPage()}
+        .onChange(of:current.notes.map(\.id)){_,ids in selected.formIntersection(ids)}
+    }
+    private var editorBody:some View {
         VStack(spacing:3){
             toolbar
             inspector
@@ -206,47 +220,20 @@ struct LightSequenceDesk:View {
                     }.frame(height:31)
                 }
             }
-        }.onAppear{lane=melodic ? 60:0;installInput()}
-            .onDisappear{studio.stepInput=nil;studio.endStepPreview(clip.id)}
-            .onChange(of:recordSteps){_,_ in installInput()}
-            .onChange(of:phase){_,next in if next == .active{installInput()}}
-            .onChange(of:current.length){_,_ in clampPage()}
-            .onChange(of:current.notes.map(\.id)){_,ids in selected.formIntersection(ids)}
-            .sheet(isPresented:$rhythmSheet){
-                RhythmGeneratorSheet(maxSteps:max(1,(pageEnd-pageStart+rate-1)/rate),apply:generateRhythm)
-            }
-            .sheet(isPresented:$arpSheet){
-                StepArpSheet(settings:initialArp,melodic:melodic,availableKeys:melodic ? Array(0...127):keys,
-                             keyLabel:label,apply:{settings,whole in applyArp(settings,whole:whole)})
-            }
-            .sheet(isPresented:$laneCycleSheet){
-                NavigationStack{
-                    Form{
-                        Text("Repeat the first cycle of \(label(lane)) across this part. Other lanes are unchanged. Every repeat remains visible and editable in Part.")
-                        Stepper("Cycle · \(cycle) steps",value:$cycle,in:1...max(1,min(128,(current.length+rate-1)/rate)))
-                        Button("Repeat lane"){commit{c in c.notes=StepTools.repeatLane(c.notes,key:lane,cycle:cycle*rate,length:c.length)};laneCycleSheet=false}
-                    }.navigationTitle("Lane cycle").toolbar{Button("Cancel"){laneCycleSheet=false}}
-                }
-            }
-            .sheet(isPresented:$lengthSheet){
-                NavigationStack{
-                    Form{
-                        Text("Length uses the selected step resolution. Shortening trims the draft. Preview before committing.")
-                        Picker("Steps",selection:$desiredLength){ForEach([16,32,64,128],id:\.self){Text("\($0)").tag($0)}}
-                            .pickerStyle(.segmented)
-                        Button("Apply length"){resize(desiredLength*rate);lengthSheet=false}
-                    }.navigationTitle("Pattern length").toolbar{Button("Cancel"){lengthSheet=false}}
-                }
-            }
+        }
             .confirmationDialog("Clear the selected lane on this page?",isPresented:$confirmClear,titleVisibility:.visible){
                 Button("Clear lane",role:.destructive){let start=pageStart,end=pageEnd;commit{c in c.notes.removeAll{$0.key==lane && (start..<end).contains($0.tick)}}}
             }
     }
     private var previewControls:some View {
         HStack(spacing:4){
-            Button(studio.playing || studio.preparingStretch ? "Stop":"Preview",systemImage:studio.playing || studio.preparingStretch ? "stop.fill":"play.fill"){
-                if studio.playing || studio.preparingStretch{studio.stopTrackSong()}else{studio.previewSteps(clip.id)}
-            }.buttonStyle(FXButtonStyle(active:studio.stepPreviewID==clip.id))
+            if studio.isInPlayback(clip.id) && (studio.stepPreviewID==clip.id || !hasDraft){
+                Button("Stop",systemImage:"stop.fill"){studio.stopTrackSong()}
+                    .buttonStyle(FXButtonStyle(active:true)).accessibilityLabel("Stop playback")
+            }else{
+                Button("Preview",systemImage:"play.fill"){studio.previewSteps(clip.id)}
+                    .buttonStyle(FXButtonStyle()).disabled(!writable)
+            }
             if hasDraft{
                 Button("Commit",systemImage:"checkmark"){
                     if studio.commitSteps(clip.id){undo=[];redo=[];selected=[]}
@@ -260,35 +247,63 @@ struct LightSequenceDesk:View {
             }
         }.fixedSize(horizontal:true,vertical:false)
     }
+    private func openGenerator(_ tool:PhraseTool){
+        generatorBase=current;generator=tool;follow=false
+        studio.stepInput=nil
+    }
+    private func finishGenerator(_ accept:Bool,base:SongClip){
+        if accept{
+            undo.append(base);if undo.count>40{undo.removeFirst()};redo=[]
+        }else if !studio.stageSteps(base){return}
+        generator=nil;generatorBase=nil;installInput()
+    }
     private var toolbar:some View {
-        ScrollView(.horizontal,showsIndicators:false){
-            HStack(spacing:4){
-                previewControls
-                Text(current.name).font(.caption.bold()).lineLimit(1)
-                Button{page=max(0,page-1);follow=false;cursor=pageStart}label:{Image(systemName:"chevron.left")}.buttonStyle(FXButtonStyle()).disabled(page==0)
-                Text("\(page+1)/\(pageCount)").font(.system(size:11,design:.monospaced))
-                Button{page=min(pageCount-1,page+1);follow=false;cursor=pageStart}label:{Image(systemName:"chevron.right")}.buttonStyle(FXButtonStyle()).disabled(page+1>=pageCount)
-                Menu(config.rate.title){ForEach(StepRate.allCases){r in Button(r.title){commit{c in var s=c.stepSettings ?? StepSequencerSettings();s.rate=r;c.stepSettings=s};clampPage()}}}
-                    .buttonStyle(FXButtonStyle()).disabled(!writable)
-                Button("\((current.length+rate-1)/rate) steps"){desiredLength=[16,32,64,128].min(by:{abs($0-(current.length+rate-1)/rate)<abs($1-(current.length+rate-1)/rate)}) ?? 16;lengthSheet=true}.buttonStyle(FXButtonStyle()).disabled(!writable || studio.playing)
-                Button(follow ? "Follow":"Follow off"){follow.toggle()}.buttonStyle(FXButtonStyle(active:follow))
-                Button(mode.rawValue){mode=mode == .draw ? .select:.draw;selected=[]}.buttonStyle(FXButtonStyle(active:mode == .select))
-                Button(recordSteps ? "Step in ON":"Step in",systemImage:"record.circle"){
-                    recordSteps.toggle();if recordSteps{showKeys=true;follow=false}
-                }.buttonStyle(FXButtonStyle(active:recordSteps)).disabled(!writable)
-                if recordSteps{
-                    Button(autoAdvance ? "Advance":"Chord"){autoAdvance.toggle()}.buttonStyle(FXButtonStyle(active:autoAdvance))
-                    Button("Next"){advance()}.buttonStyle(FXButtonStyle())
+        HStack(spacing:4){
+            previewControls
+            Button{page=max(0,page-1);follow=false;cursor=pageStart}label:{Image(systemName:"chevron.left")}.buttonStyle(FXButtonStyle()).disabled(page==0)
+            Text("\(page+1)/\(pageCount)").font(.system(size:11,design:.monospaced))
+            Button{page=min(pageCount-1,page+1);follow=false;cursor=pageStart}label:{Image(systemName:"chevron.right")}.buttonStyle(FXButtonStyle()).disabled(page+1>=pageCount)
+            Spacer(minLength:0)
+            if showEntry {
+                entryControls
+            }else{
+                Button("Arp",systemImage:"waveform.path"){openGenerator(.arp)}.buttonStyle(FXButtonStyle()).disabled(!writable)
+                Button("Rhythm"){openGenerator(.rhythm)}.buttonStyle(FXButtonStyle()).disabled(!writable)
+                tools
+            }
+            Button(showEntry ? "Back":"Input"){showEntry.toggle()}.buttonStyle(FXButtonStyle(active:showEntry))
+        }.padding(.horizontal,3).frame(height:34)
+    }
+    private var entryControls:some View{
+        HStack(spacing:3){
+            Menu(config.rate.title){
+                ForEach(StepRate.allCases){r in
+                    Button(r.title){commit{c in var s=c.stepSettings ?? StepSequencerSettings();s.rate=r;c.stepSettings=s};clampPage()}
                 }
-                Button(showKeys ? "Hide keys":"Keys"){showKeys.toggle()}.buttonStyle(FXButtonStyle(active:showKeys))
+                Toggle("Follow playhead",isOn:$follow)
                 if melodic{
-                    Button("Oct −"){octave=max(0,octave-1)}.buttonStyle(FXButtonStyle())
-                    Button("Oct +"){octave=min(8,octave+1)}.buttonStyle(FXButtonStyle())
+                    Menu("Octave"){ForEach(0...8,id:\.self){v in Button("C\(v)"){octave=v}}}
                 }
-                Button("Arp",systemImage:"waveform.path"){arpSheet=true}.buttonStyle(FXButtonStyle()).disabled(!writable)
+            }.buttonStyle(FXButtonStyle()).disabled(!writable)
+            Button(mode.rawValue){mode=mode == .draw ? .select:.draw;selected=[]}.buttonStyle(FXButtonStyle(active:mode == .select))
+            Button("Step in",systemImage:"record.circle"){
+                recordSteps.toggle();if recordSteps{showKeys=true;follow=false}
+            }.buttonStyle(FXButtonStyle(active:recordSteps)).disabled(!writable)
+            if recordSteps{
+                Button(autoAdvance ? "Advance":"Chord"){autoAdvance.toggle()}.buttonStyle(FXButtonStyle(active:autoAdvance))
+                Button("Next"){advance()}.buttonStyle(FXButtonStyle())
+            }else{
+                Button("Keys"){showKeys.toggle()}.buttonStyle(FXButtonStyle(active:showKeys))
+            }
+        }
+    }
+    private var tools:some View {
+        HStack(spacing:3){
                 Menu("Tools"){
-                    Button("Generate rhythm"){rhythmSheet=true}
-                    Button("Repeat lane cycle"){cycle=min(3,max(1,(current.length+rate-1)/rate));laneCycleSheet=true}
+                    Button("Lane cycle"){openGenerator(.cycle)}
+                    Menu("Pattern length"){
+                        ForEach([16,32,64,128],id:\.self){n in Button("\(n) steps"){resize(n*rate)}}
+                    }.disabled(studio.playing && !studio.jamPlayback)
                     Menu("Swing"){
                         ForEach([50,54,58,62,66,70,75],id:\.self){v in Button("\(v)%"){commit{c in var s=c.stepSettings ?? StepSequencerSettings();s.swing=v;c.stepSettings=s}}}
                         Button("Track default"){commit{c in var s=c.stepSettings ?? StepSequencerSettings();s.swing=nil;c.stepSettings=s}}
@@ -305,17 +320,19 @@ struct LightSequenceDesk:View {
                 }.buttonStyle(FXButtonStyle()).disabled(!writable)
                 Button{recall(false)}label:{Image(systemName:"arrow.uturn.backward")}.buttonStyle(FXButtonStyle()).disabled(undo.isEmpty || !writable)
                 Button{recall(true)}label:{Image(systemName:"arrow.uturn.forward")}.buttonStyle(FXButtonStyle()).disabled(redo.isEmpty || !writable)
-            }.padding(.horizontal,3)
-        }.frame(height:34)
+        }
     }
     private var inspector:some View {
-        ScrollView(.horizontal,showsIndicators:false){
-            HStack(spacing:4){
+        HStack(spacing:4){
+            Button(moreControls ? "Main":"More"){moreControls.toggle()}.buttonStyle(FXButtonStyle(active:moreControls))
+            Group{
                 Text(selectedNotes.isEmpty ? "\(label(lane)) · NEW":"\(selectedNotes.count) selected").font(.system(size:10,weight:.bold)).frame(minWidth:68)
+                if !moreControls{
                 dial("Vel",get:{selectedNotes.first?.velocity ?? velocity},set:{v in if selectedNotes.isEmpty{velocity=v}else{editSelected{$0.velocity=v}}},range:0.01...1,format:{String(Int(($0*127).rounded()))})
                 dial("Chance",get:{Double(selectedNotes.first?.chancePercent ?? chance)},set:{v in if selectedNotes.isEmpty{chance=Int(v.rounded())}else{editSelected{$0.probability=Int(v.rounded())}}},range:0...100,format:{String(Int($0))+"%"})
                 dial("Length",get:{Double(selectedNotes.first?.length ?? length)},set:{v in if selectedNotes.isEmpty{length=Int(v.rounded())}else{editSelected{n in n.length=min(current.length-n.tick,Int(v.rounded()));if isSample{n.gateSample=true};if n.region?.timing.fitted==true{n.region?.fit = .note}}}},range:1...Double(max(2,min(current.length,128))),format:{String(Int($0))+"×1/16"})
                 dial("Ratchet",get:{Double(selectedNotes.first?.repeatCount ?? ratchets)},set:{v in if selectedNotes.isEmpty{ratchets=Int(v.rounded())}else{editSelected{$0.ratchets=Int(v.rounded())}}},range:1...8,format:{String(Int($0))+"×"})
+                }else{
                 dial("Shift",get:{selectedNotes.first?.shiftMS ?? micro},set:{v in if selectedNotes.isEmpty{micro=v.rounded()}else{editSelected{$0.microShiftMS=v.rounded()}}},range:-60...60,format:{String(format:"%+.0f ms",$0)})
                 dial("Gate",get:{Double(selectedNotes.first?.gatePercent ?? gate)},set:{v in if selectedNotes.isEmpty{gate=Int(v.rounded())}else{editSelected{$0.gatePercent=Int(v.rounded());if isSample{$0.gateSample=true}}}},range:5...100,format:{String(Int($0))+"%"})
                 if isSample && !selectedNotes.isEmpty{
@@ -323,12 +340,13 @@ struct LightSequenceDesk:View {
                     dial("Pitch",get:{Double(selectedNotes.first?.pitchOffset ?? 0)},set:{v in editSelected{$0.pitchOffset=Int(v.rounded())}},range:-24...24,format:{String(format:"%+.0f st",$0)})
                     Button("Reverse"){let enabled = !selectedNotes.allSatisfy{effectiveReverse($0)};editSelected{$0.reverseOverride=enabled}}.buttonStyle(FXButtonStyle(active:selectedNotes.allSatisfy{effectiveReverse($0)}))
                 }
+                }
                 if !selectedNotes.isEmpty{
-                    Button("Delete",systemImage:"trash"){let ids=selected;commit{$0.notes.removeAll{ids.contains($0.id)}};selected=[]}.buttonStyle(FXButtonStyle())
+                    Button{let ids=selected;commit{$0.notes.removeAll{ids.contains($0.id)}};selected=[]}label:{Image(systemName:"trash")}.buttonStyle(FXButtonStyle()).accessibilityLabel("Delete selection")
                     Button("Deselect"){selected=[]}.buttonStyle(FXButtonStyle())
                 }
-            }.padding(.horizontal,3)
-        }.frame(height:42).background(Paint.panel).disabled(!writable)
+            }
+        }.frame(maxWidth:.infinity).frame(height:42).background(Paint.panel).disabled(!writable)
     }
     private func dial(_ name:String,get:@escaping()->Double,set:@escaping(Double)->Void,range:ClosedRange<Double>,format:@escaping(Double)->String)->some View {
         let span=range.upperBound-range.lowerBound
@@ -466,7 +484,7 @@ struct LightSequenceDesk:View {
     private func clampPage(){page=min(pageCount-1,max(0,page));cursor=min(current.length-1,max(0,cursor))}
     private func advance(){cursor=(cursor+rate)%current.length;page=cursor/pageSize}
     private func installInput(){
-        if recordSteps{studio.stepInput={id,key,v in if id==track.id{enter(key,velocity:v)}}}else{studio.stepInput=nil}
+        if recordSteps && generator==nil{studio.stepInput={id,key,v in if id==track.id{enter(key,velocity:v)}}}else{studio.stepInput=nil}
     }
     private func enter(_ key:Int,velocity:Double){
         guard writable,recordSteps,(0..<current.length).contains(cursor),track.kind != .drumRack || (0..<16).contains(key), track.kind != .oneShot || key==0 else{return}
@@ -519,13 +537,6 @@ struct LightSequenceDesk:View {
             c.notes[i].microShiftMS=min(60,max(-60,c.notes[i].shiftMS+Double.random(in:-10...10)))
         }}
     }
-    private func generateRhythm(_ style:StepRhythm,_ pulses:Int,_ rotation:Int,_ density:Int){
-        let count=max(1,(pageEnd-pageStart+rate-1)/rate)
-        let mask=style == .euclidean ? StepTools.euclidean(steps:count,pulses:pulses,rotation:rotation):(0..<count).map{_ in Int.random(in:0..<100)<density}
-        let start=pageStart,end=pageEnd,k=lane
-        let events=mask.enumerated().compactMap{i,on in on && start+i*rate<end ? make(key:k,tick:start+i*rate,velocity:velocity):nil}
-        if !mask.contains(true) || !events.isEmpty{commit{c in c.notes.removeAll{$0.key==k && (start..<end).contains($0.tick)};c.notes += events}}
-    }
     private var initialArp:StepArpSettings{
         if let saved=config.arp{return saved}
         var s=StepArpSettings();s.rate=config.rate
@@ -534,120 +545,300 @@ struct LightSequenceDesk:View {
         s.keys=ks.isEmpty ? (melodic ? [lane,min(127,lane+4),min(127,lane+7)]:[lane]):ks
         return s
     }
-    private func applyArp(_ settings:StepArpSettings,whole:Bool){
-        let range=whole ? (0..<current.length):(pageStart..<pageEnd)
+    private func generate(_ settings:StepArpSettings,whole:Bool,cycle:Int,base:SongClip,tool:PhraseTool)->Bool{
+        var result=base
+        if tool == .cycle{
+            result.notes=StepTools.repeatLane(base.notes,key:lane,cycle:cycle*rate,length:base.length)
+            return studio.stageSteps(result)
+        }
+        let range=whole ? (0..<base.length):(pageStart..<pageEnd)
+        guard !settings.keys.isEmpty else{return studio.stageSteps(base)}
         let events=StepTools.arp(settings,range:range,melodic:melodic)
-        guard events.count<=8192 else{studio.message="The arpeggio exceeds the part's event limit. Shorten it or reduce the chord size.";return}
-        var generated=[SongNote]()
-        for e in events{
-            guard var n=studio.makeSongNote(track:track,key:e.key,tick:e.tick,length:e.length,velocity:e.velocity,clip:current) else{
-                studio.message="Load all selected samples before generating the arpeggio.";return
-            }
-            n.probability=e.chance;n.microShiftMS=e.shift;n.ratchets=e.ratchets;n.gatePercent=e.gate
-            if isSample{n.gateSample=true}
-            TrackSong.applyTiming(&n,clipLength:current.length);generated.append(n)
-        }
+        guard events.count<=8192 else{studio.message="Shorten the pattern or reduce the chord size.";return false}
         let affected=Set(settings.keys)
-        commit{c in
-            c.notes.removeAll{range.contains($0.tick) && (melodic || affected.contains($0.key))}
-            c.notes += generated
-            var s=c.stepSettings ?? StepSequencerSettings();s.arp=settings;c.stepSettings=s
+        result.notes.removeAll{range.contains($0.tick) && ((melodic && tool == .arp) || affected.contains($0.key))}
+        var ids=[Int:UUID]()
+        for n in current.notes{ids[n.tick*128+n.key]=n.id}
+        for e in events{
+            guard var n=studio.makeSongNote(track:track,key:e.key,tick:e.tick,length:e.length,velocity:e.velocity,clip:base) else{
+                studio.message="Load all selected samples first.";return false
+            }
+            if let id=ids[e.tick*128+e.key]{n.id=id}
+            n.probability=e.chance;n.microShiftMS=e.shift;n.ratchets=e.ratchets;n.gatePercent=e.gate
+            if isSample{n.gateSample=tool == .arp || e.gate<100}
+            TrackSong.applyTiming(&n,clipLength:base.length);result.notes.append(n)
         }
+        if tool == .arp{
+            var config=base.stepSettings ?? StepSequencerSettings()
+            config.arp=settings;result.stepSettings=config
+        }
+        return studio.stageSteps(result)
     }
 }
-private struct RhythmGeneratorSheet:View {
-    let maxSteps:Int,apply:(StepRhythm,Int,Int,Int)->Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var style=StepRhythm.euclidean
+
+private enum PhraseTool:String {case arp="Light Arp",rhythm="Rhythm",cycle="Lane cycle"}
+
+// Like the FX rack, one narrow control strip owns power and comparison.
+// The audible draft is always regenerated from the same pre-edit part.
+private struct PhraseDesk:View {
+    @ObservedObject var studio:Studio
+    let part:SongClip,tool:PhraseTool,melodic:Bool,keys:[Int],lane:Int,start:Int,end:Int,rate:StepRate
+    let label:(Int)->String,initial:StepArpSettings
+    let apply:(StepArpSettings,Bool,Int)->Bool
+    let close:(Bool)->Void
+    @State private var settings=StepArpSettings()
+    @State private var ready=false
+    @State private var enabled=false
+    @State private var whole=false
+    @State private var root=60
+    @State private var bank=0
     @State private var pulses=4
     @State private var rotation=0
-    @State private var density=50
-    var body:some View {
-        NavigationStack{
-            Form{
-                Text("Changes only this lane on the draft page. Preview in Steps, then Commit or Discard.")
-                Picker("Generator",selection:$style){ForEach(StepRhythm.allCases){Text($0.rawValue).tag($0)}}
-                if style == .euclidean {
-                    Stepper("Pulses · \(min(pulses,maxSteps))",value:$pulses,in:0...max(4,maxSteps))
-                    Stepper("Rotation · \(rotation)",value:$rotation,in:0...max(1,maxSteps-1))
-                    HStack(spacing:3){ForEach(Array(StepTools.euclidean(steps:maxSteps,pulses:pulses,rotation:rotation).enumerated()),id:\.offset){item in
-                        RoundedRectangle(cornerRadius:3).fill(item.element ? Paint.wave:Paint.raised).frame(height:24)
-                    }}
-                }else{Stepper("Density · \(density)%",value:$density,in:0...100,step:5)}
-                Button("Generate"){apply(style,pulses,rotation,density);dismiss()}
-            }.navigationTitle("Rhythm generator").toolbar{Button("Cancel"){dismiss()}}
+    @State private var cycle=3
+    @State private var style=StepRhythm.euclidean
+    @State private var manual=false
+    private var amount:Int{max(1,min(16,(end-start+rate.rawValue-1)/rate.rawValue))}
+    private var cycleMax:Int{max(1,min(128,(part.length+rate.rawValue-1)/rate.rawValue))}
+    private var gates:[Bool]{
+        if tool == .cycle{
+            let hits=Set(part.notes.filter{$0.key==lane && $0.tick<cycle*rate.rawValue}.map{$0.tick/rate.rawValue})
+            return (0..<16).map{hits.contains($0%cycle)}
         }
+        if tool == .arp || manual{return settings.mask}
+        let mask:[Bool]
+        if style == .euclidean{
+            mask=StepTools.euclidean(steps:amount,pulses:pulses,rotation:rotation)
+        }else{
+            var rng=StepRandom(state:settings.seed)
+            mask=(0..<amount).map{_ in Int.random(in:0..<100,using:&rng)<settings.density}
+        }
+        return (0..<16).map{mask[$0%amount]}
     }
-}
-private struct StepArpSheet:View {
-    @State var settings:StepArpSettings
-    let melodic:Bool,availableKeys:[Int],keyLabel:(Int)->String,apply:(StepArpSettings,Bool)->Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var whole=false
-    @State private var confirm=false
-    @State private var root=60
+    private var phrase:StepArpSettings{
+        var s=settings
+        if tool == .rhythm{s.mask=gates;s.density=100}
+        return s
+    }
+    @discardableResult private func sound(_ on:Bool)->Bool{
+        guard studio.canEditSteps else{return false}
+        if !on || (tool == .arp && settings.keys.isEmpty){
+            guard studio.stageSteps(part) else{return false}
+            enabled=false
+            return !on
+        }
+        guard apply(phrase,whole,cycle) else{return false}
+        enabled=true
+        return true
+    }
+    private func refresh(){if ready{sound(true)}}
+    private func load(){
+        guard !ready else{return}
+        if tool == .arp {
+            settings=initial
+            root=min(127,max(0,initial.keys.first ?? 60))
+            bank=melodic ? root/12:root/16
+        }else{
+            settings.keys=[lane];settings.rate=rate;settings.gate=100
+            settings.velocityVariation=0;settings.density=50
+            pulses=min(4,amount);cycle=min(3,cycleMax)
+        }
+        // Initialising the controls must not overwrite the playing phrase.
+        DispatchQueue.main.async{ready=true}
+    }
     var body:some View{
-        NavigationStack{
-            Form{
-                Section("Notes · tap to add or remove"){
-                    if melodic{
-                        Picker("Root",selection:$root){ForEach(24...96,id:\.self){n in Text(Studio.noteName(n)).tag(n)}}
-                        Menu("Chord presets"){
-                            Button("Major"){chord([0,4,7])};Button("Minor"){chord([0,3,7])}
-                            Button("Major 7"){chord([0,4,7,11])};Button("Minor 7"){chord([0,3,7,10])}
-                            Button("Dominant 7"){chord([0,4,7,10])};Button("Sus 4"){chord([0,5,7])}
-                            Button("Octaves"){chord([0,12])}
-                        }
+        GeometryReader{geo in
+            HStack(spacing:5){
+                rail.frame(width:geo.size.width<690 ? 90:110)
+                VStack(spacing:4){
+                    if tool == .arp{
+                        arpRow
+                        voiceRow(height:max(42,min(88,geo.size.height*0.31)))
+                        gateRow
+                        keyRow
+                    }else if tool == .rhythm{
+                        rhythmRow
+                        rhythmKnobs(height:max(44,min(90,geo.size.height*0.39)))
+                        gateRow
+                    }else{
+                        cycleControls
                     }
-                    ScrollView(.horizontal,showsIndicators:true){
-                        HStack(spacing:3){ForEach(melodic ? Array(max(0,root-12)...min(127,root+24)):availableKeys,id:\.self){k in
-                            Button(keyLabel(k)){if settings.keys.contains(k){settings.keys.removeAll{$0==k}}else{settings.keys.append(k)}}
-                                .buttonStyle(FXButtonStyle(active:settings.keys.contains(k)))
-                        }}
-                    }.frame(height:38)
-                    Text(settings.keys.map(keyLabel).joined(separator:" · ")).font(.caption)
-                    Button("Clear notes"){settings.keys=[]}
-                }
-                Section("Arpeggiator"){
-                    Picker("Mode",selection:$settings.order){ForEach(ArpOrder.allCases){Text($0.rawValue).tag($0)}}
-                    Picker("Rate",selection:$settings.rate){ForEach(StepRate.allCases){Text($0.title).tag($0)}}
-                    if melodic{Stepper("Octaves · \(settings.octaves)",value:$settings.octaves,in:1...4)}
-                    Stepper("Gate · \(settings.gate)%",value:$settings.gate,in:5...100,step:5)
-                    Stepper("Ratchets · \(settings.ratchets)",value:$settings.ratchets,in:1...8)
-                    HStack(spacing:3){ForEach(0..<16,id:\.self){i in
-                        Button{settings.mask[i].toggle()}label:{RoundedRectangle(cornerRadius:3).fill(settings.mask[i] ? Paint.wave:Paint.raised).frame(height:22)}
-                            .buttonStyle(.plain).accessibilityLabel("Arp step \(i+1), \(settings.mask[i] ? "on":"rest")")
-                    }}
-                }
-                Section("Expression & randomisation"){
-                    Stepper("Velocity · \(settings.velocity)",value:$settings.velocity,in:1...127)
-                    Stepper("Velocity variation · ±\(settings.velocityVariation)",value:$settings.velocityVariation,in:0...63)
-                    Stepper("Density · \(settings.density)%",value:$settings.density,in:0...100,step:5)
-                    Stepper("Playback chance · \(settings.chance)%",value:$settings.chance,in:0...100,step:5)
-                    Stepper("Timing variation · ±\(settings.timingVariation) ms",value:$settings.timingVariation,in:0...60)
-                    Button("Randomise rests",systemImage:"shuffle"){settings.mask=(0..<16).map{_ in Bool.random()};if !settings.mask.contains(true){settings.mask[0]=true}}
-                    Button("Re-roll random seed",systemImage:"dice"){settings.seed=UInt64.random(in:1...UInt64.max)}
-                    Button("Randomise arp parameters",systemImage:"shuffle"){
-                        settings.seed=UInt64.random(in:1...UInt64.max);settings.order=ArpOrder.allCases.randomElement() ?? .random
-                        settings.rate=StepRate.allCases.randomElement() ?? .sixteenth
-                        settings.gate=Int.random(in:5...20)*5;settings.octaves=melodic ? Int.random(in:1...3):1
-                        settings.density=Int.random(in:12...20)*5;settings.velocityVariation=Int.random(in:0...24)
-                        settings.timingVariation=Int.random(in:0...15);settings.ratchets=Int.random(in:1...3)
-                    }
-                }
-                Section("Write to part"){
-                    Toggle("Replace entire part (otherwise current page)",isOn:$whole)
-                    Text("Generate creates a draft in Steps. Tap Preview to hear it, then Commit or Discard.").font(.caption)
-                    Button("Generate arpeggio"){confirm=true}.disabled(settings.keys.isEmpty)
-                }
-            }.navigationTitle("Light Arp")
-                .toolbar{Button("Cancel"){dismiss()}}
-                .onAppear{root=min(96,max(24,settings.keys.first ?? 60))}
-                .confirmationDialog("Replace notes in the draft range?",isPresented:$confirm,titleVisibility:.visible){
-                    Button("Generate"){apply(settings,whole);dismiss()}
-                    Button("Cancel",role:.cancel){}
-                }message:{Text(melodic ? "Replaces instrument notes. Undo is available.":"Replaces hits only on selected sample lanes.")}
+                }.padding(4).frame(maxWidth:.infinity,maxHeight:.infinity).background(Paint.panel)
+            }.buttonStyle(FXButtonStyle()).font(.caption).lineLimit(1).minimumScaleFactor(0.7)
+        }
+        .onAppear{load()}
+        .onChange(of:settings){_,_ in refresh()}
+        .onChange(of:whole){_,_ in refresh()}
+        .onChange(of:pulses){_,_ in manual=false;refresh()}
+        .onChange(of:rotation){_,_ in manual=false;refresh()}
+        .onChange(of:cycle){_,_ in refresh()}
+        .onChange(of:style){_,_ in manual=false;refresh()}
+    }
+    private var rail:some View{
+        VStack(spacing:3){
+            Button{sound(!enabled)}label:{
+                HStack(spacing:4){
+                    Image(systemName:"power").foregroundStyle(enabled ? Paint.mint:Color.secondary)
+                    Text(tool.rawValue)
+                }.frame(maxWidth:.infinity)
+            }.buttonStyle(FXButtonStyle(active:enabled))
+             .accessibilityLabel(enabled ? "Bypass and hear original":"Enable and hear generated notes")
+            Text(enabled ? "DRAFT":"ORIGINAL").font(.system(size:9,weight:.bold)).foregroundStyle(enabled ? Paint.wave:Color.secondary)
+            if !studio.isInPlayback(part.id) {
+                Button("Preview"){
+                    if sound(true){studio.previewSteps(part.id)}
+                }.disabled(!studio.canEditSteps)
+            }else{
+                Text("Playing").font(.caption2).foregroundStyle(Paint.mint)
+            }
+            Spacer(minLength:0)
+            Button("Keep draft"){
+                if sound(true){close(true)}
+            }.buttonStyle(FXButtonStyle(active:true)).disabled(!studio.canEditSteps || (tool == .arp && settings.keys.isEmpty))
+            Button("Cancel"){close(false)}.disabled(!studio.canEditSteps)
+        }.padding(3).background(Paint.panel)
+    }
+    private var arpRow:some View{
+        HStack(spacing:3){
+            Menu(settings.order.rawValue){
+                ForEach(ArpOrder.allCases){mode in Button(mode.rawValue){settings.order=mode}}
+            }.frame(maxWidth:145)
+            ForEach(StepRate.allCases){r in Button(r.title){settings.rate=r}.buttonStyle(FXButtonStyle(active:settings.rate==r))}
+            Spacer(minLength:0)
+            Menu("Randomise",systemImage:"dice"){
+                Button("New seed"){settings.seed=UInt64.random(in:1...UInt64.max)}
+                Button("Rests"){settings.mask=(0..<16).map{$0==0 || Bool.random()}}
+                Button("All steps on"){settings.mask=Array(repeating:true,count:16)}
+                Button("Arp settings"){randomise()}
+            }
+            Button(whole ? "Part":"Page"){whole.toggle()}.buttonStyle(FXButtonStyle(active:whole))
         }
     }
-    private func chord(_ intervals:[Int]){settings.keys=intervals.map{min(127,root+$0)}}
+    private func randomise(){
+        var s=settings
+        s.seed=UInt64.random(in:1...UInt64.max);s.order=ArpOrder.allCases.randomElement() ?? .random
+        s.rate=StepRate.allCases.randomElement() ?? .sixteenth
+        s.gate=Int.random(in:5...20)*5;s.octaves=melodic ? Int.random(in:1...3):1
+        s.density=Int.random(in:12...20)*5;s.velocityVariation=Int.random(in:0...24)
+        s.timingVariation=Int.random(in:0...15);s.ratchets=Int.random(in:1...3)
+        settings=s
+    }
+    private func knob(_ name:String,_ value:Binding<Int>,_ upper:Int,_ height:CGFloat,_ lower:Int=0,_ suffix:String="")->some View{
+        let span=Double(max(1,upper-lower))
+        let range=Double(lower)...Double(max(lower+1,upper))
+        return SynthHardwareKnob(label:name,readout:String(value.wrappedValue)+suffix,value:Binding(
+            get:{Double(value.wrappedValue-lower)/span},
+            set:{v in value.wrappedValue=min(upper,max(lower,lower+Int((v*span).rounded())))}),
+            height:height,step:1/span,entryScale:.linear(range,unit:suffix))
+            .disabled(upper<=lower)
+    }
+    private func voiceRow(height:CGFloat)->some View{
+        HStack(spacing:3){
+            if melodic{knob("Octaves",$settings.octaves,4,height,1)}
+            knob("Gate",$settings.gate,100,height,5,"%")
+            knob("Repeats",$settings.ratchets,8,height,1)
+            knob("Velocity",$settings.velocity,127,height,1)
+            knob("Vel ±",$settings.velocityVariation,63,height)
+            knob("Time ±",$settings.timingVariation,60,height,0,"ms")
+            knob("Density",$settings.density,100,height,0,"%")
+            knob("Chance",$settings.chance,100,height,0,"%")
+        }
+    }
+    private var gateRow:some View{
+        let mask=gates
+        let unit=tool == .arp ? settings.rate.rawValue:rate.rawValue
+        let origin=whole || tool == .cycle ? 0:start
+        let limit=whole || tool == .cycle ? part.length:end
+        return TimelineView(.periodic(from:.now,by:0.06)){_ in
+            let tick=studio.stepPlayhead(part.id).map{Int($0)} ?? -1
+            let lit=tick>=origin && tick<limit ? ((tick-origin)/unit)%16 : -1
+            HStack(spacing:3){
+                ForEach(0..<16,id:\.self){i in
+                    let active=origin+i*unit<limit
+                    Button{
+                        var updated=mask;updated[i].toggle();manual=true;settings.mask=updated
+                    }label:{
+                        Text(String(i+1)).font(.system(size:10,weight:.bold,design:.monospaced))
+                            .foregroundStyle(mask[i] ? Color.black:Color.secondary)
+                            .frame(maxWidth:.infinity,maxHeight:.infinity)
+                            .background(mask[i] ? Paint.wave:(i%4==0 ? Paint.raised:Paint.ground),in:RoundedRectangle(cornerRadius:3))
+                            .overlay(RoundedRectangle(cornerRadius:3).strokeBorder(lit==i ? Color.white:Color.clear,lineWidth:2))
+                    }.buttonStyle(.plain).disabled(!active || tool == .cycle)
+                        .opacity(active ? 1:0.25)
+                        .accessibilityLabel("Step \(i+1), \(mask[i] ? "on":"rest")")
+                }
+            }
+        }.frame(minHeight:24,maxHeight:tool == .rhythm ? 105:60)
+    }
+    private var keyRow:some View{
+        let size=melodic ? 12:16
+        let low=bank*size
+        let high=melodic ? 127:(keys.last ?? 0)
+        return HStack(spacing:3){
+            Button{bank=max(0,bank-1)}label:{Image(systemName:"chevron.left")}.disabled(bank==0)
+            ForEach(low...max(low,min(high,low+size-1)),id:\.self){key in
+                let selected=settings.keys.contains(key)
+                let dark=melodic && [1,3,6,8,10].contains(key%12)
+                Button{
+                    if selected{settings.keys.removeAll{$0==key}}
+                    else{settings.keys.append(key);root=key}
+                }label:{
+                    Text(melodic ? label(key):String(key+1))
+                        .font(.system(size:10,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.6)
+                        .foregroundStyle(selected || (melodic && !dark) ? Color.black:Color.white)
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
+                        .background(selected ? Paint.gold:(dark ? Paint.ground:melodic ? Color(white:0.83):Paint.raised),in:RoundedRectangle(cornerRadius:3))
+                }.buttonStyle(.plain).accessibilityLabel(label(key))
+            }
+            Button{bank=min(high/size,bank+1)}label:{Image(systemName:"chevron.right")}.disabled(bank>=high/size)
+            if melodic{
+                Menu("Chord"){
+                    Button("Major"){chord([0,4,7])};Button("Minor"){chord([0,3,7])}
+                    Button("Major 7"){chord([0,4,7,11])};Button("Minor 7"){chord([0,3,7,10])}
+                    Button("Dominant 7"){chord([0,4,7,10])};Button("Sus 4"){chord([0,5,7])}
+                    Button("Octaves"){chord([0,12])}
+                }
+            }
+            Button{settings.keys=[]}label:{Image(systemName:"delete.left")}.accessibilityLabel("Clear notes")
+        }.frame(minHeight:32,maxHeight:100)
+    }
+    private func chord(_ intervals:[Int]){settings.keys=intervals.map{root+$0}.filter{$0<=127};bank=root/12}
+    private var rhythmRow:some View{
+        HStack(spacing:4){
+            Text(label(lane)).font(.caption.bold())
+            ForEach(StepRhythm.allCases){v in
+                Button(v.rawValue){style=v;manual=false;refresh()}.buttonStyle(FXButtonStyle(active:!manual && style==v))
+            }
+            Button("Re-roll",systemImage:"dice"){manual=false;style = .random;settings.seed=UInt64.random(in:1...UInt64.max)}
+            Spacer()
+            Text("Page \(start/(16*rate.rawValue)+1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        }
+    }
+    private func rhythmKnobs(height:CGFloat)->some View{
+        HStack(spacing:3){
+            if style == .euclidean{
+                knob("Pulses",$pulses,amount,height)
+                knob("Rotate",$rotation,amount-1,height)
+            }else{
+                knob("Density",Binding(get:{settings.density},set:{manual=false;settings.density=$0}),100,height,0,"%")
+            }
+            knob("Velocity",$settings.velocity,127,height,1)
+            knob("Vel ±",$settings.velocityVariation,63,height)
+            knob("Time ±",$settings.timingVariation,60,height,0,"ms")
+            knob("Gate",$settings.gate,100,height,5,"%")
+            knob("Repeats",$settings.ratchets,8,height,1)
+            knob("Chance",$settings.chance,100,height,0,"%")
+        }
+    }
+    private var cycleControls:some View{
+        VStack(spacing:8){
+            Text("Repeat the first \(cycle) steps of \(label(lane)) across this part").font(.caption)
+            HStack(spacing:5){
+                knob("Cycle",$cycle,cycleMax,76,1).frame(maxWidth:100)
+                ForEach([2,3,4,5,7,8,12,16],id:\.self){n in
+                    Button(String(n)){cycle=n}.buttonStyle(FXButtonStyle(active:cycle==n)).disabled(n>cycleMax)
+                }
+            }
+            gateRow
+        }
+    }
 }

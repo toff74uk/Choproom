@@ -147,8 +147,24 @@ final class SoundEngine {
         cr_mix(target, project.rack.native)
         cr_clock(target, project.tempo, project.swing, Int32(pattern))
     }
-    func bounce(project: Session, pattern: Int, to url: URL, fullSong:Bool = false,analysis:Bool=false) async throws {
-        let renderer = chain
+    // A live monitor and an offline render must never share a plug-in render block.
+    // Clone document-backed AU instances only when playback is still active.
+    @MainActor func offlineChain() async throws ->PluginChain {
+        let copy=PluginChain()
+        func clone(_ unit:HostedUnit) async throws ->HostedUnit {
+            let state=try unit.snapshot()
+            guard state.document != nil else{throw StudioError("Stop playback to render "+state.name+" because it cannot share a saved state.")}
+            return try await HostedUnit.open(state,in:unit.slot)
+        }
+        for slot in Slot.allCases {
+            if let original=chain.unit(slot){copy.set(try await clone(original),in:slot)}
+        }
+        for (n,unit) in chain.padInserts {copy.padInserts[n]=try await clone(unit)}
+        for (n,unit) in chain.padInstruments {copy.padInstruments[n]=try await clone(unit)}
+        return copy
+    }
+    func bounce(project: Session, pattern: Int, to url: URL, fullSong:Bool = false,analysis:Bool=false,isolated:PluginChain?=nil) async throws {
+        let renderer = isolated ?? chain
         renderer.resetAudio()
         defer { renderer.resetAudio() }
         guard let offline = cr_create(), let buffer = AVAudioPCMBuffer(pcmFormat: SampleIO.format, frameCapacity: 1024) else {
@@ -165,10 +181,11 @@ final class SoundEngine {
         cr_transport(offline, true)
         let file = try (analysis ? SampleIO.analysisOutput(url):SampleIO.output(url))
         let length = Int((Double(sampleRate) * 60 * Double(scenes.reduce(0){$0+project.beats($1)}) / project.tempo).rounded())
-        try renderFile(core:offline,buffer:buffer,file:file,length:length,delay:project.limiter?.latencyFrames ?? 0,dither:!analysis && fullSong && project.limiter?.reference == .cd)
+        try renderFile(renderer:renderer,core:offline,buffer:buffer,file:file,length:length,delay:project.limiter?.latencyFrames ?? 0,dither:!analysis && fullSong && project.limiter?.reference == .cd)
     }
-    func bounceTimeline(project:Session,plan:TrackSchedule,to url:URL,analysis:Bool=false) async throws {
-        chain.resetAudio();defer{chain.resetAudio()}
+    func bounceTimeline(project:Session,plan:TrackSchedule,to url:URL,analysis:Bool=false,isolated:PluginChain?=nil) async throws {
+        let renderer=isolated ?? chain
+        renderer.resetAudio();defer{renderer.resetAudio()}
         guard let offline=cr_create(),let buffer=AVAudioPCMBuffer(pcmFormat:SampleIO.format,frameCapacity:1024) else{throw StudioError("The song renderer could not start.")}
         defer{cr_destroy(offline)}
         cr_share_clips(offline,core);Self.configure(offline,project:project,pattern:0)
@@ -176,10 +193,10 @@ final class SoundEngine {
         guard plan.events.withUnsafeBufferPointer({cr_timeline_set(offline,$0.baseAddress,Int32($0.count),plan.frames,false)}),
               cr_timeline_play(offline) else{throw StudioError("Could not prepare the song renderer.")}
         let file=try (analysis ? SampleIO.analysisOutput(url):SampleIO.output(url))
-        try renderFile(core:offline,buffer:buffer,file:file,length:Int(plan.frames),delay:project.limiter?.latencyFrames ?? 0,dither:!analysis && project.limiter?.reference == .cd)
+        try renderFile(renderer:renderer,core:offline,buffer:buffer,file:file,length:Int(plan.frames),delay:project.limiter?.latencyFrames ?? 0,dither:!analysis && project.limiter?.reference == .cd)
     }
-    private func renderFile(core offline:OpaquePointer,buffer:AVAudioPCMBuffer,file:AVAudioFile,length:Int,delay:Int,dither:Bool)throws {
-        let total=length+delay,renderer=chain
+    private func renderFile(renderer:PluginChain,core offline:OpaquePointer,buffer:AVAudioPCMBuffer,file:AVAudioFile,length:Int,delay:Int,dither:Bool)throws {
+        let total=length+delay
         var rendered=0,written=0,seed:UInt32=0x9f8312ab
         func noise()->Float {seed ^= seed<<13;seed ^= seed>>17;seed ^= seed<<5;return Float(seed)/Float(UInt32.max)}
         while rendered<total {

@@ -684,6 +684,53 @@ static void live_jam_switch_tests(void) {
     cr_destroy(e);
     puts("Jam live bar switch, latest selection and priority stop passed.");
 }
+static void live_schedule_tests(void) {
+    CREngine *e=cr_create();assert(e);
+    float wave[4096];for(int i=0;i<2048;i++)wave[2*i]=wave[2*i+1]=i<256?.2f:.6f;
+    assert(cr_load(e,0,wave,2048));
+    assert(cr_pad(e,0,(CRPad){.clip=0,.end=2048,.level=.5f}));
+    assert(cr_pad(e,1,(CRPad){.clip=-1,.midiNotePlusOne=61,.isolated=true,.level=1}));
+    CRTrackEvent first[]={
+        {.frame=0,.strip=0,.token=84,.clip=0,.end=2048,.velocity=1,.durationRatio=1},
+        {.frame=0,.strip=1,.token=301,.note=60,.clip=-1,.velocity=1},
+        {.frame=0,.strip=1,.token=777,.note=61,.clip=-1,.velocity=1},
+        {.frame=1536,.strip=0,.token=84,.clip=-1,.release=true},
+        {.frame=1536,.strip=1,.token=301,.note=60,.clip=-1,.release=true},
+        {.frame=1536,.strip=1,.token=777,.note=61,.clip=-1,.release=true}};
+    CRTrackEvent edit[]={
+        first[0],first[1],
+        {.frame=128,.strip=1,.token=520,.note=65,.clip=-1,.velocity=1},
+        {.frame=320,.strip=1,.token=520,.note=65,.clip=-1,.release=true},
+        {.frame=384,.strip=1,.token=6,.note=62,.clip=-1,.velocity=1},
+        {.frame=448,.strip=1,.token=6,.note=62,.clip=-1,.release=true},
+        {.frame=512,.strip=1,.token=301,.note=60,.clip=-1,.release=true},
+        first[3]};
+    for(int loop=0;loop<2;loop++) {
+        assert(cr_clock(e,120,0,0));
+        assert(cr_timeline_set(e,first,6,4096,loop!=0));assert(cr_timeline_play(e));
+        cr_render(e,left,right,256);assert(cr_timeline_frame(e)==256);
+        assert(!cr_queue_live_edit(e,cr_prepare_timeline(e,edit,8,4096,loop==0)));
+        assert(!cr_queue_live_edit(e,cr_prepare_timeline(e,edit,7,4096,loop!=0)));
+        assert(cr_queue_live_edit(e,cr_prepare_timeline(e,edit,8,4096,loop!=0)));
+        cr_render(e,left,right,384);assert(cr_timeline_frame(e)==640);
+        assert(fabsf(left[64]-.3f)<.0001f); // sample carried forward, no retrigger
+        const CRMidiEvent *events=cr_midi_events(e);
+        assert(cr_midi_count(e)==4); // no replay of the past note on key 65
+        assert(events[0].note==61 && events[0].status==0x80 && events[0].offset==0);
+        assert(events[1].note==62 && events[1].status==0x90 && events[1].offset==128);
+        assert(events[2].note==62 && events[2].status==0x80 && events[2].offset==192);
+        assert(events[3].note==60 && events[3].status==0x80 && events[3].offset==256);
+        assert(cr_queue_tempo_edit(e,cr_prepare_timeline(e,NULL,0,8192,loop!=0),60));
+        cr_render(e,left,right,512);assert(cr_timeline_frame(e)==1280+512);
+        assert(energy(left,380,510)<1e-6); // deleted sample released
+        if(loop) {
+            assert(cr_queue_live_edit(e,cr_prepare_timeline(e,NULL,0,1024,true)));
+            cr_render(e,left,right,64);assert(cr_timeline_frame(e)==1792%1024+64);
+        }
+        cr_timeline_stop(e);cr_render(e,left,right,64);assert(cr_timeline_frame(e)==-1);
+    }
+    cr_destroy(e);puts("Live schedule swaps preserve held notes, clock, edited gates and tempo.");
+}
 static void live_sound_edit_tests(void) {
     CREngine *e=cr_create();assert(e);
     float wave[1024];for(int i=0;i<512;i++){wave[i*2]=wave[i*2+1]=i<256?.2f:.6f;}
@@ -986,13 +1033,103 @@ static void imported_wavetable_tests(void) {
     assert(fabs(b)>fabs(a)*2 && fabs(b)>1);
     cr_destroy(e);puts("Imported wavetable frames, live position and band-limited playback passed.");
 }
+static float monitor_peak(const float *a,int n){
+    float p=0;for(int i=0;i<n;i++)p=fmaxf(p,fabsf(a[i]));return p;
+}
+static void click_test(int bpm,int tp){
+    CREngine *e=cr_create();assert(e); 
+    const double beat=CR_RATE*60./bpm;
+    int length=llround(beat*6),num=length+5000;
+    float *l=calloc(num,sizeof(float)),*r=calloc(num,sizeof(float));
+    assert(cr_timeline_set(e,NULL,0,length,true));
+    assert(cr_clock(e,bpm,0,0));
+    if(tp)assert(cr_limiter_tp(e,true,0,-1,100,4,128));
+    cr_metronome(e,true,.5f);
+    cr_monitor_peaks(e,true);
+    assert(cr_timeline_play(e));
+    for(int i=0;i<num;){int n=(i*9+397)%700+1;if(n>num-i)n=num-i;cr_render(e,l+i,r+i,n);i+=n;}
+    int delay=tp?512:0;
+    assert(monitor_peak(l,delay+1)==0);
+    for(int j=0;j<=6;j++){
+        int position=(int)llround(j*beat)+delay;
+        float level=monitor_peak(l+position,882);
+        if(j==0 || j==4 || j==6)assert(level>.13f && level<.141f);
+        else assert(level>.07f && level<.09f);
+        assert(l[position+1]>0);
+        if(j<6)assert(!monitor_peak(l+position+882,(int)floor(beat)-882));
+    }
+    for(int i=0;i<num;i++)assert(l[i]==r[i]);
+    CRPeak monitor=cr_channel_peak(e,64);
+    assert(monitor.left==0 && monitor.right==0);
+    CREngine *offline=cr_create();assert(offline);
+    cr_share_clips(offline,e);
+    assert(cr_timeline_set(offline,NULL,0,length,true));
+    assert(cr_clock(offline,bpm,0,0));
+    assert(cr_timeline_play(offline));
+    cr_render(offline,l,r,num);assert(!monitor_peak(l,num) && !monitor_peak(r,num));
+    cr_destroy(offline);
+    cr_metronome(e,false,1);
+    cr_render(e,l,r,num);assert(!monitor_peak(l,num) && !monitor_peak(r,num));
+    cr_metronome(e,true,1);
+    cr_timeline_stop(e);
+    cr_render(e,l,r,num);assert(!monitor_peak(l,num) && !monitor_peak(r,num));
+    cr_destroy(e);free(l);free(r);
+    printf("Passed %d BPM, TP %d (gain/accent, sample offsets, loop, stereo, dry meters, offline exclusion, mute and stop)\n",bpm,tp);
+}
+static void count_test(int bpm,bool tp,bool loop,bool metro){
+    CREngine *e=cr_create();assert(e);
+    const double beat=CR_RATE*60./bpm;
+    const int count=llround(beat*4);
+    int length=8192,num=count+length;
+    float *l=calloc(num,sizeof(float)),*r=calloc(num,sizeof(float));
+    CRTrackEvent notes[2]={{.frame=0,.token=1,.strip=0,.note=60,.clip=-1,.velocity=1},{.frame=4096,.token=1,.strip=0,.note=60,.clip=-1,.release=true}};
+    assert(cr_pad(e,0,(CRPad){.clip=-1,.midiNotePlusOne=61,.level=1}));
+    assert(cr_timeline_set(e,notes,2,length,loop));
+    assert(cr_clock(e,bpm,0,0));
+    if(tp)assert(cr_limiter_tp(e,true,0,-1,100,4,128));
+    cr_metronome(e,metro,1);
+    assert(!cr_timeline_play_counted(e,1,3,0.5f));
+    assert(!cr_timeline_play_counted(e,1,4,NAN));
+    assert(cr_timeline_play_counted(e,1,4,0.5f));
+    for(int i=0;i<count-1;){
+        int n=(i*9+397)%700+1;if(n>count-i-1)n=count-i-1;
+        cr_render(e,l+i,r+i,n);i+=n;
+        assert(cr_timeline_frame(e)==(int64_t)i-count-1);
+        assert(!cr_midi_count(e));
+    }
+    assert(cr_timeline_frame(e)==-2);
+    cr_render(e,l+count-1,r+count-1,1);assert(cr_timeline_frame(e)==0 && !cr_midi_count(e));
+    for(int j=0;j<4;j++){
+        int start=count-llround((4-j)*beat)+(tp?512:0);
+        assert(l[start]==0 && l[start+1]>0);
+        float level=monitor_peak(l+start,882);
+        if(j==0)assert(level>.13f && level<.141f); else assert(level>.07f && level<.09f);
+    }
+    cr_render(e,l+count,r+count,length);
+    assert(cr_midi_count(e)==2 && cr_midi_events(e)[0].offset==0 && cr_midi_events(e)[1].offset==4096);
+    if(metro)assert(monitor_peak(l+count,length)>.26f);else assert(!monitor_peak(l+count,length));
+    cr_render(e,l,r,1024);
+    if(loop)assert(cr_timeline_frame(e)==1024 && cr_midi_count(e)==1);else assert(cr_timeline_frame(e)==-1);
+    cr_timeline_stop(e);cr_render(e,l,r,1024);
+    assert(cr_timeline_play_counted(e,1,4,1));
+    cr_render(e,l,r,1024);assert(cr_timeline_frame(e)<-1);
+    cr_timeline_stop(e);cr_render(e,l,r,num);
+    assert(cr_timeline_frame(e)==-1 && !monitor_peak(l,num) && !cr_midi_count(e));
+    assert(cr_timeline_play_counted(e,1,0,0));
+    cr_render(e,l,r,128);assert(cr_timeline_frame(e)==128 && cr_midi_count(e)==1);
+    cr_destroy(e);free(l);free(r);
+    printf("Count-in passed %d BPM, TP %d, loop %d, click %d\n",bpm,tp,loop,metro);
+}
 int main(void) {
+    click_test(123,0);click_test(137,1);
+    count_test(120,false,false,false);count_test(137,true,true,true);
     imported_wavetable_tests();
     chop_assist_tests();
     hq_polyphonic_stretch_tests();
     selected_chop_fit_tests();
     live_jam_switch_tests();
     live_sound_edit_tests();
+    live_schedule_tests();
     extended_delay_tests();
     long_echo_timing_tests();
     extended_limiter_tests();

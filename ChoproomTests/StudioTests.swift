@@ -1781,4 +1781,105 @@ import CoreMIDI
         XCTAssertEqual(studio.song.clip(id)?.notes,draft.notes)
     }
 
+    func testRecordGridKeepsOptionalPerformanceTimingWithinPart() {
+        let a=Studio.recordPosition(3.8,length:16,tempo:120,grid:.quarter,preserve:true)
+        XCTAssertEqual(a.tick,4)
+        XCTAssertEqual(a.shift,-25,accuracy:0.0001)
+        XCTAssertEqual(Studio.recordPosition(2.8,length:16,tempo:120,grid:.sixteenth,preserve:false).tick,3)
+        XCTAssertEqual(Studio.recordPosition(2.8,length:16,tempo:120,grid:.eighth,preserve:false).tick,2)
+        XCTAssertEqual(Studio.recordPosition(2.8,length:16,tempo:120,grid:.eighth,preserve:false).shift,0)
+        let end=Studio.recordPosition(15.9,length:16,tempo:120,grid:.quarter,preserve:true)
+        XCTAssertEqual(end.tick,12)
+        XCTAssertEqual(end.shift,60)
+    }
+
+    func testRetrospectiveMIDIOnlyCapturesPerformancesInActiveParts() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root,trackFirst:true);await studio.open()
+        defer{studio.suspend()}
+        let track=try XCTUnwrap(studio.addSongTrack(.instrument))
+        let part=try XCTUnwrap(studio.createSongClip(track:track,length:64,library:true))
+        studio.selectSongTrack(track)
+        XCTAssertNotNil(studio.toggleSongNote(clip:part,key:48,tick:0))
+        let on=try XCTUnwrap(MIDIInputEvent(source:1,word:0x20903C70))
+        let off=try XCTUnwrap(MIDIInputEvent(source:1,word:0x20803C00))
+        studio.receiveMIDI([on,off])
+        XCTAssertEqual(studio.recentMIDICount,0)
+        studio.playTrackSong(launch:[part])
+        for _ in 0..<100 {
+            if studio.jamPlayback && cr_timeline_frame(studio.sound.core)>=0 {break}
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        XCTAssertTrue(studio.jamPlayback)
+        let token=try XCTUnwrap(studio.auditionSongNote(track:track,key:62,clipID:part))
+        studio.releaseSongNote(track:track,key:62,token:token)
+        XCTAssertEqual(studio.recentMIDICount,0)
+        studio.receiveMIDI([on,off])
+        XCTAssertEqual(studio.recentMIDICount(for:part),1)
+        XCTAssertEqual(studio.song.clip(part)?.notes.count,1)
+        studio.stopTrackSong()
+        studio.recordGrid = .quarter
+        XCTAssertTrue(studio.captureRecentMIDI(part))
+        XCTAssertEqual(studio.recentMIDICount,0)
+        let note=try XCTUnwrap(studio.song.clip(part)?.notes.first(where:{$0.key==60}))
+        XCTAssertEqual(note.tick%4,0)
+        XCTAssertEqual(note.velocity,112.0/127,accuracy:0.00001)
+        XCTAssertEqual(studio.song.clip(part)?.notes.count,2)
+    }
+
+    func testCycleKeepsStableTokensAndChasesNotes() throws {
+        var session=Session();session.tempo=120
+        session.pads[0]=Pad(synth:SynthSettings(),synthNote:60,level:0.3,gate:true)
+        let tr=SongTrack(name:"Keys",kind:.instrument,strip:0)
+        let held=SongNote(tick:0,length:16,key:64)
+        let late=SongNote(tick:14,length:1,key:70)
+        let part=SongClip(track:tr.id,name:"Test",position:0,length:16,notes:[held,late])
+        var song=TrackSong(tracks:[tr],clips:[part])
+        let map=PlaybackTokens()
+        let before=try song.schedule(project:session,cycle:4..<12,tokens:map)
+        XCTAssertTrue(before.loop);XCTAssertEqual(before.ticks,8);XCTAssertEqual(before.frames,44100)
+        XCTAssertEqual(before.events.count,2);XCTAssertEqual(before.events.first?.frame,0)
+        XCTAssertEqual(before.events.last?.frame,before.frames)
+        song.clips[0].notes.insert(SongNote(tick:6,length:1,key:52),at:0)
+        let after=try song.schedule(project:session,cycle:4..<12,tokens:map)
+        XCTAssertEqual(after.events.first?.token,before.events.first?.token)
+        XCTAssertEqual(Set(after.events.map(\.token)).count,2)
+        XCTAssertThrowsError(try song.schedule(project:session,cycle:2..<23))
+        XCTAssertFalse(try song.schedule(project:session).loop)
+    }
+
+    func testDraftCommitDiscardAndPianoRollKeepTransport() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root,trackFirst:true);await studio.open()
+        defer{studio.suspend()}
+        let track=try XCTUnwrap(studio.addSongTrack(.instrument))
+        let id=try XCTUnwrap(studio.createSongClip(track:track,length:32,position:0))
+        let note=try XCTUnwrap(studio.toggleSongNote(clip:id,key:48,tick:0))
+        studio.setCycle(0..<32);studio.playTrackSong()
+        XCTAssertTrue(studio.playing)
+        studio.editSongNote(clip:id,note:note,velocity:0.42)
+        XCTAssertEqual(studio.song.clip(id)?.notes.first?.velocity,0.42)
+        var draft=try XCTUnwrap(studio.song.clip(id))
+        draft.notes.append(SongNote(tick:8,length:2,key:72))
+        XCTAssertTrue(studio.stageSteps(draft))
+        XCTAssertEqual(studio.stepPreviewID,id)
+        XCTAssertEqual(studio.song.clip(id)?.notes.count,1)
+        studio.discardSteps(id)
+        XCTAssertTrue(studio.playing);XCTAssertNil(studio.stepPreviewID)
+        XCTAssertTrue(studio.stageSteps(draft))
+        XCTAssertTrue(studio.commitSteps(id))
+        XCTAssertTrue(studio.trackPlayback);XCTAssertFalse(studio.jamPlayback)
+        XCTAssertEqual(studio.song.clip(id)?.notes.count,2)
+        studio.stopTrackSong();studio.previewSteps(id)
+        XCTAssertTrue(studio.jamPlayback)
+        draft.notes.removeLast()
+        XCTAssertTrue(studio.stageSteps(draft));XCTAssertTrue(studio.commitSteps(id))
+        studio.clock(tempo:125)
+        try await Task.sleep(for:.milliseconds(350))
+        XCTAssertTrue(studio.playing);XCTAssertEqual(studio.session.tempo,125)
+        XCTAssertNil(studio.message)
+    }
+
 }

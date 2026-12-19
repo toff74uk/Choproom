@@ -928,7 +928,6 @@ struct EffectsView: View {
         .onChange(of:scopeTarget) {_,next in studio.showScope(owner: scopeOwner, target: next) }
         .onDisappear { studio.hideScope(owner: scopeOwner) }
         .sheet(isPresented: $editingOrder) { orderSheet }
-        .sheet(isPresented:$showAutoMaster){AutoMasterDesk(studio:studio)}
         .sheet(isPresented:$plugins,onDismiss:{ studio.savePluginStates(); studio.flush() }) {
             PluginDesk(pad:pad,masterOnly:pad == nil,studio:studio)
         }
@@ -1361,9 +1360,14 @@ struct EffectsView: View {
             let meterWidth:CGFloat=isMaster ? (geo.size.width<700 ? 112:geo.size.width<1000 ? 140:205):0
             let editorWidth=max(1,geo.size.width-chainWidth-meterWidth-(isMaster ? 10:5)-12)
             HStack(alignment:.top,spacing:5){
-                chain.frame(width:chainWidth)
-                selectedEditor(height:geo.size.height,width:editorWidth)
-                if isMaster {
+                if isMaster && showAutoMaster {
+                    AutoMasterDesk(studio:studio,close:{showAutoMaster=false})
+                        .frame(maxWidth:.infinity,maxHeight:.infinity)
+                }else{
+                    chain.frame(width:chainWidth)
+                    selectedEditor(height:geo.size.height,width:editorWidth)
+                }
+                if isMaster && (!showAutoMaster || geo.size.width>=700) {
                     // Preserve the larger mastering meters; channel faders
                     // remain on Mix, not duplicated inside the effect editor.
                     outputPanel.frame(width:meterWidth)
@@ -1426,7 +1430,7 @@ struct EffectsView: View {
                     }.buttonStyle(FXButtonStyle(active:studio.writeAutomation))
                         .accessibilityLabel("Write automation").accessibilityValue(studio.writeAutomation ? "On":"Off")
                     if isMaster {
-                        Button{Task{await studio.bounce(resample:false)}}label:{
+                        Button{Task{if studio.session.trackSong != nil{await studio.exportTrackSong()}else{await studio.bounce(resample:false)}}}label:{
                             Image(systemName:"square.and.arrow.up")
                         }.buttonStyle(FXButtonStyle()).accessibilityLabel("Bounce WAV")
                     }

@@ -75,7 +75,7 @@ static float wt_sample(const WaveTable *t,double phase,float morph,double hz) {
 }
 typedef struct {
     CRPad pad; double cursor, rate; float left, right, envelope;
-    int number, age, token; bool active, releasing;
+    int number, age, token, timelineNote; bool active, releasing;
     int outputFrames, hop, phase;
     CRPreparedAudio *preparedAudio;
     const WaveTable *wavetable;
@@ -250,7 +250,12 @@ typedef struct {
 } Submix;
 #include "EffectScope.inc"
 #include "MasterLimiter.inc"
+typedef struct {int32_t token,index;} LiveEventIndex;
 struct CRPreparedTimeline {
+    // Optional control-thread index of note-on/off pairs, ordered by token.
+    LiveEventIndex *liveIndex;
+    double liveTempo;
+    bool live;
     PreparedEvent *events;
     int count;
     int64_t length;
@@ -264,6 +269,10 @@ struct CREngine {
     float sine[2049];
     EffectScope scope;
     atomic_bool monitorPeaks;
+    atomic_int clickLevel;  // Live monitor only. Never copied to an offline engine.
+    int clickAge,clickFrames,countInLevel;
+    bool clickAccent;
+    float clickBlock[CR_BLOCK];
     bool collectingPeaks;
     int peakFrames;
     CRPeak pendingPeaks[129];
@@ -310,7 +319,7 @@ struct CREngine {
     uint64_t active, wet, solos;
     PreparedEvent *timeline;
     _Atomic(TimelineSwap *) pendingTimeline, pendingSoundEdit, retiredTimeline;
-    atomic_bool timelineStop;
+    atomic_bool timelineStop,installedLoop;
     int timelineCount,timelineIndex;
     int64_t timelineLength,timelineFrame;
     bool timelineLoop,timelinePlaying;
@@ -416,7 +425,7 @@ CREngine *cr_create(void) {
     atomic_init(&e->head, 0); atomic_init(&e->tail, 0);
     atomic_flag_clear(&e->stretchLock);
     for(int i=0;i<WT_CAPACITY;i++)atomic_init(&e->waveTables[i],NULL);
-    atomic_init(&e->pendingTimeline,NULL);atomic_init(&e->pendingSoundEdit,NULL);atomic_init(&e->visibleScheduleSignature,0);atomic_init(&e->retiredTimeline,NULL);atomic_init(&e->timelineStop,false);
+    atomic_init(&e->pendingTimeline,NULL);atomic_init(&e->pendingSoundEdit,NULL);atomic_init(&e->visibleScheduleSignature,0);atomic_init(&e->retiredTimeline,NULL);atomic_init(&e->timelineStop,false);atomic_init(&e->installedLoop,false);
     atomic_init(&e->auditionFrame, -1); atomic_init(&e->visibleStep, -1);atomic_init(&e->visibleTimeline,-1); atomic_init(&e->nearest, 0);atomic_init(&e->visibleSection,-1);
     for (int i = 0; i < CR_PADS; i++) {
         e->pads[i].clip=-1;atomic_init(&e->synthBend[i],0);atomic_init(&e->synthWheel[i],0);e->synthBendRate[i]=1;
@@ -424,6 +433,7 @@ CREngine *cr_create(void) {
     for (int b=0;b<CR_PATTERNS;b++) e->patternBeats[b]=4;
     for(int n=0;n<=64;n++) e->baseMix[n].cutoff=18000;
     atomic_init(&e->monitorPeaks, false);
+    atomic_init(&e->clickLevel,0);
     for (int i=0; i<129; i++) atomic_init(&e->publishedPeaks[i], 0);
     scope_init(&e->scope);limiter_init(&e->limiter);
     for(int i=0;i<=2048;i++)e->sine[i]=sinf((float)(6.283185307179586*i/2048));
@@ -433,7 +443,7 @@ CREngine *cr_create(void) {
     return e;
 }
 static void free_timeline_swaps(TimelineSwap *p) {
-    while(p){TimelineSwap *next=p->next;free_events(p->events,p->count);free(p);p=next;}
+    while(p){TimelineSwap *next=p->next;free_events(p->events,p->count);free(p->liveIndex);free(p);p=next;}
 }
 static void reap_timeline_swaps(CREngine *e) {
     free_timeline_swaps(atomic_exchange(&e->retiredTimeline,NULL));
@@ -923,6 +933,11 @@ CRLevels cr_levels(const CREngine *e) {
     const atomic_int *p=e->limiter.published;
     return (CRLevels){atomic_load(p)/100.f,atomic_load(p+1)/100.f,atomic_load(p+2)/100.f,atomic_load(p+3)/100.f,atomic_load(p+4)/100.f};
 }
+void cr_metronome(CREngine *e,bool enabled,float volume) {
+    if(!e)return;
+    int level=enabled && isfinite(volume) ? (int)lroundf(1000*clampf(volume,0,1)) : 0;
+    atomic_store_explicit(&e->clickLevel,level,memory_order_relaxed);
+}
 void cr_monitor_peaks(CREngine *e, bool enabled) {
     atomic_store_explicit(&e->monitorPeaks, enabled, memory_order_relaxed);
 }
@@ -955,8 +970,19 @@ void cr_scale_output(CREngine *e,float *left,float *right,int frames) {
             if(scope)scope_sample(scope+1,left[i],right[i]);
         }
     }
-    if (!e->collectingPeaks) return;
-    collect_peak(e,64,left,right,1,1,frames);
+    // Read project meters before adding the separate monitoring signal.
+    if(e->collectingPeaks)collect_peak(e,64,left,right,1,1,frames);
+    if(e->clickFrames==frames){
+        for(int i=0;i<frames;i++){
+            float tick=e->clickBlock[i];
+            if(tick!=0){
+                left[i]=clampf(left[i]+tick,-1,1);
+                right[i]=clampf(right[i]+tick,-1,1);
+            }
+        }
+    }
+    e->clickFrames=0;
+    if(!e->collectingPeaks)return;
     e->peakFrames+=frames;
     if (e->peakFrames>=CR_RATE/20) {
         for (int i=0; i<129; i++) {
@@ -1039,6 +1065,40 @@ bool cr_queue_sound_edit(CREngine *e,CRPreparedTimeline *p) {
     free_timeline_swaps(atomic_exchange(&e->pendingSoundEdit,p));reap_timeline_swaps(e);
     return true;
 }
+static int compare_live_events(const void *a,const void *b) {
+    const LiveEventIndex *x=a,*y=b;
+    if(x->token!=y->token)return x->token<y->token ? -1:1;
+    return x->index-y->index;
+}
+// The control producer validates all pairs and builds the lookup before publication.
+// A live edit and a sound-only edit occupy the same latest-wins queue. Never
+// override a pending scene change, which intentionally has a different clock.
+static bool queue_live(CREngine *e,TimelineSwap *p,double bpm) {
+    if(!p)return false;
+    if(!e || p->count%2 || p->loop!=atomic_load(&e->installedLoop) ||
+       atomic_load(&e->pendingTimeline) || atomic_load(&e->timelineStop))goto invalid;
+    if(p->count) {
+        p->liveIndex=malloc((size_t)p->count*sizeof(*p->liveIndex));
+        if(!p->liveIndex)goto invalid;
+        for(int i=0;i<p->count;i++)p->liveIndex[i]=(LiveEventIndex){p->events[i].event.token,i};
+        qsort(p->liveIndex,(size_t)p->count,sizeof(*p->liveIndex),compare_live_events);
+        for(int i=0;i<p->count;i+=2) {
+            CRTrackEvent a=p->events[p->liveIndex[i].index].event,b=p->events[p->liveIndex[i+1].index].event;
+            if(a.token<=0 || a.token!=b.token || (i && p->liveIndex[i-1].token==a.token) ||
+               a.release || !b.release || a.strip!=b.strip || a.note!=b.note || a.frame>=b.frame)goto invalid;
+        }
+    }
+    p->live=true;p->liveTempo=bpm;
+    free_timeline_swaps(atomic_exchange(&e->pendingSoundEdit,p));reap_timeline_swaps(e);
+    return true;
+invalid:
+    free_timeline_swaps(p);return false;
+}
+bool cr_queue_live_edit(CREngine *e,CRPreparedTimeline *p) {return queue_live(e,p,0);}
+bool cr_queue_tempo_edit(CREngine *e,CRPreparedTimeline *p,double bpm) {
+    if(!isfinite(bpm) || bpm<40 || bpm>240){free_timeline_swaps(p);return false;}
+    return queue_live(e,p,bpm);
+}
 bool cr_sound_edit_pending(const CREngine *e){return e && atomic_load(&e->pendingSoundEdit)!=NULL;}
 bool cr_timeline_pending(const CREngine *e){return e && atomic_load(&e->pendingTimeline)!=NULL;}
 void cr_timeline_stop(CREngine *e) {
@@ -1053,14 +1113,24 @@ bool cr_install_timeline(CREngine *e,CRPreparedTimeline *p) {
     free_events(e->timeline,e->timelineCount);
     e->timeline=p->events;e->timelineCount=p->count;e->timelineLength=p->length;e->timelineLoop=p->loop;
     atomic_store(&e->visibleScheduleSignature,p->scheduleSignature);
+    atomic_store(&e->installedLoop,p->loop);
     free(p);e->timelineIndex=0;e->timelineFrame=0;e->timelinePlaying=false;
     atomic_store(&e->visibleTimeline,-1);return true;
 }
 bool cr_timeline_set(CREngine *e,const CRTrackEvent *events,int count,int64_t length,bool loop) {
     return cr_install_timeline(e,cr_prepare_timeline(e,events,count,length,loop));
 }
+bool cr_timeline_play_counted(CREngine *e,uint32_t seed,int beats,float volume) {
+    if(!e || (beats!=0 && beats!=4) || !isfinite(volume))return false;
+    return send(e,(Command){.kind=TIMELINE_PLAY,.a=seed?seed:0x51f15e5du,
+                            .index=beats,.b=lroundf(1000*clampf(volume,0,1))});
+}
 bool cr_timeline_play_seeded(CREngine *e,uint32_t seed){
-    return send(e,(Command){.kind=TIMELINE_PLAY,.a=seed?seed:0x51f15e5du});
+    return cr_timeline_play_counted(e,seed,0,0);
+}
+static void publish_song_frame(CREngine *e) {
+    // Keep -1 reserved for stopped, including at the final count-in sample.
+    atomic_store(&e->visibleTimeline,e->timelineFrame<0 ? e->timelineFrame-1 : e->timelineFrame);
 }
 bool cr_timeline_play(CREngine *e){return cr_timeline_play_seeded(e,0x51f15e5du);}
 int64_t cr_timeline_frame(const CREngine *e){return atomic_load(&e->visibleTimeline);}
@@ -1412,7 +1482,7 @@ static void track_event(CREngine *e,CRTrackEvent v,CRPreparedAudio *audio) {
     else if(v.clip>=0){p.clip=v.clip;p.start=v.start;p.end=v.end;p.semitones=v.semitones;p.reverse=v.reverse;
         p.stretch=v.stretch;p.durationRatio=v.durationRatio>0?v.durationRatio:1;p.fitBeats=0;p.fitFrames=v.fitFrames;p.loop=false;p.polySample=true;}
     Voice *voice=trigger_prepared(e,n,p,v.velocity,audio);
-    if(voice)voice->token=v.token;
+    if(voice){voice->token=v.token;voice->timelineNote=v.note;}
 }
 static void timeline_notes_off(CREngine *e) {
     for(int n=0;n<CR_PADS;n++)for(int k=0;k<128;k++)if(e->timelineNotes[n][k]) {
@@ -1431,10 +1501,60 @@ static void retire_timeline(CREngine *e,TimelineSwap *p) {
     TimelineSwap *retired=atomic_load(&e->retiredTimeline);
     do {p->next=retired;} while(!atomic_compare_exchange_weak(&e->retiredTimeline,&retired,p));
 }
+// Keep only the voices whose original hit still surrounds the next frame.
+// Each lookup costs at most 17 comparisons, irrespective of song duration.
+static bool live_note_held(const TimelineSwap *p,int token,int strip,int note,int64_t frame) {
+    int lo=0,hi=p->count/2;
+    while(lo<hi) {
+        int mid=lo+(hi-lo)/2;
+        const LiveEventIndex *key=&p->liveIndex[2*mid];
+        if(key->token<token)lo=mid+1;
+        else if(key->token>token)hi=mid;
+        else {
+            const CRTrackEvent *on=&p->events[key[0].index].event;
+            const CRTrackEvent *off=&p->events[key[1].index].event;
+            return on->strip==strip && on->note==note && on->frame<frame && off->frame>=frame;
+        }
+    }
+    return false;
+}
+static void apply_live_edit(CREngine *e,TimelineSwap *p) {
+    int64_t frame=e->timelineFrame;
+    if(p->liveTempo>0 && p->liveTempo!=e->bpm) {
+        frame=(int64_t)llround((double)frame*e->bpm/p->liveTempo);
+        e->bpm=p->liveTempo;
+    }
+    if(p->loop && frame>=0)frame%=p->length;
+    // Never replay the past. Events exactly on this block boundary are due.
+    int lo=0,hi=p->count;
+    while(lo<hi) {
+        int mid=lo+(hi-lo)/2;
+        if(p->events[mid].event.frame<frame)lo=mid+1;else hi=mid;
+    }
+    for(int n=0;n<CR_PADS;n++)for(int k=0;k<128;k++) {
+        int token=e->timelineNotes[n][k];
+        if(token>0 && !live_note_held(p,token,n,k,frame)) {
+            e->timelineNotes[n][k]=0;emit(e,n,0x80,k,0);
+        }
+    }
+    for(int i=0;i<VOICES;i++) {
+        Voice *v=&e->voices[i];
+        if(v->active && !v->releasing && v->token>0 &&
+           !live_note_held(p,v->token,v->number,v->timelineNote,frame))v->releasing=true;
+    }
+    PreparedEvent *old=e->timeline;int oldCount=e->timelineCount;
+    e->timeline=p->events;e->timelineCount=p->count;e->timelineLength=p->length;
+    e->timelineFrame=frame;e->timelineIndex=lo;
+    atomic_store(&e->visibleScheduleSignature,p->scheduleSignature);
+    p->events=old;p->count=oldCount;
+}
 static void apply_sound_edit(CREngine *e) {
     TimelineSwap *p=atomic_exchange(&e->pendingSoundEdit,NULL);
     if(!p)return;
-    if(e->timelinePlaying && !atomic_load(&e->pendingTimeline) &&
+    if(p->live) {
+        if(e->timelinePlaying && p->loop==e->timelineLoop && !atomic_load(&e->pendingTimeline))
+            apply_live_edit(e,p);
+    }else if(e->timelinePlaying && !atomic_load(&e->pendingTimeline) &&
        p->length==e->timelineLength && p->loop==e->timelineLoop && p->count==e->timelineCount &&
        atomic_load(&e->visibleScheduleSignature)==p->scheduleSignature) {
         // A sound edit must not insert, remove or retime events. Existing tokens
@@ -1445,7 +1565,7 @@ static void apply_sound_edit(CREngine *e) {
     retire_timeline(e,p);
 }
 static void timeline_tick(CREngine *e) {
-    if(!e->timelinePlaying)return;
+    if(!e->timelinePlaying || e->timelineFrame<0)return;
     if(e->timelineLoop && atomic_load(&e->pendingTimeline)) {
         int64_t bar=(int64_t)llround(CR_RATE*240./e->bpm);
         if(e->timelineFrame>=e->timelineLength || (e->timelineFrame>0 && e->timelineFrame%bar==0)) {
@@ -1707,10 +1827,14 @@ static void consume(CREngine *e) {
             case TIMELINE_PLAY:
                 stop_song(e);
                 if(e->timelineLength>0){
-                    e->timelinePlaying=true;e->timelineFrame=0;e->timelineIndex=0;
+                    // The queued CLOCK command has been consumed. Start one bar
+                    // before the first event on the same sample clock.
+                    e->timelinePlaying=true;e->timelineIndex=0;
+                    e->timelineFrame=-llround(c.index*60.*CR_RATE/e->bpm);
+                    e->countInLevel=(int)c.b;e->clickAge=CR_RATE;
                     e->timelineRandom=(uint32_t)c.a;
                     if(!e->timelineRandom)e->timelineRandom=0x51f15e5du;
-                    atomic_store(&e->visibleTimeline,0);
+                    publish_song_frame(e);
                 }
                 break;
             case TRACK_HIT:track_event(e,c.track,c.preparedAudio);cr_discard_audio(c.preparedAudio);break;
@@ -1830,7 +1954,11 @@ static void next_grain(Voice *v,const float *src) {
 }
 int cr_prepare_block(CREngine *e,int limit) {
     e->eventCount=0; e->offset=0; consume(e); e->prepared=true;
+    // A new plan can change the number of frames left in this block.
+    apply_sound_edit(e);
     if(e->timelinePlaying) {
+        // Split exactly at the downbeat for AU hosts and level changes.
+        if(e->timelineFrame<0)return -e->timelineFrame<limit ? (int)-e->timelineFrame:limit;
         int64_t remaining=e->timelineLength-e->timelineFrame;
         if(e->timelineLoop && atomic_load(&e->pendingTimeline)) {
             int64_t bar=(int64_t)llround(CR_RATE*240./e->bpm);
@@ -1862,21 +1990,54 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
         memset(e->bus[n][0],0,sizeof(float)*frames);
         memset(e->bus[n][1],0,sizeof(float)*frames);
     }
-    if(!e->prepared) {e->eventCount=0;e->offset=0;consume(e);}
+    if(!e->prepared) {e->eventCount=0;e->offset=0;consume(e);apply_sound_edit(e);}
     e->prepared=false;
-    apply_sound_edit(e);
     for(uint64_t mask=e->activeGroups;mask;mask &= mask-1) {
         Submix *g=e->groups[__builtin_ctzll(mask)];
         memset(g->channels[0],0,frames*sizeof(float));memset(g->channels[1],0,frames*sizeof(float));
     }
     double stepFrames=CR_RATE*15./e->bpm;
     double barFrame=(e->step+(e->step%2?e->swing:0))*stepFrames+e->position;
-    e->blockStart=e->timelinePlaying?(int)(e->timelineFrame%INT32_MAX):
+    // Host clocks store unsigned positions. Show an advancing 0...4 beat
+    // preroll, followed by the actual song position from the first downbeat.
+    int64_t hostFrame=e->timelineFrame;
+    if(hostFrame<0)hostFrame+=llround(16*stepFrames);
+    e->blockStart=e->timelinePlaying?(int)(hostFrame>0 ? hostFrame%INT32_MAX:0):
         e->playing?(int)fmod(barFrame,stepFrames*4*e->patternBeats[e->pattern]):0;
     int auditionFrame=-1;
+    const int clickLevel=atomic_load_explicit(&e->clickLevel,memory_order_relaxed);
+    e->clickFrames=(clickLevel || (e->timelineFrame<0 && e->countInLevel)) &&
+                   e->timelinePlaying && frames<=CR_BLOCK ? frames : 0;
+    const double beatFrames=4*stepFrames;
+    int64_t beat=e->clickFrames ? llround(e->timelineFrame/beatFrames):0;
+    int64_t nextBeat=llround(beat*beatFrames);
+    if(nextBeat<e->timelineFrame)nextBeat=llround((++beat)*beatFrames);
+    if(!e->clickFrames)e->clickAge=CR_RATE;
     for (int f=0;f<frames;f++) {
         e->offset=f;
         timeline_tick(e);
+        if(e->clickFrames){
+            // Read the actual frame after loop/launch handling. Rounding absolute
+            // beat offsets, rather than summing intervals, prevents tempo drift.
+            if(e->timelineFrame==0){beat=0;nextBeat=0;}
+            if(e->timelinePlaying && e->timelineFrame==nextBeat){
+                e->clickAccent=(beat%4)==0;
+                e->clickAge=e->limiter.factor ? -4*e->limiter.guardHop : 0;
+                nextBeat=llround((++beat)*beatFrames);
+            }
+            float tick=0;
+            if(e->timelinePlaying && e->clickAge<882){
+                int age=e->clickAge++;
+                if(age>=0){
+                    float env=1.f-age/882.f;
+                    double pitch=e->clickAccent ? 1760.:1175.;
+                    float gain=e->clickAccent ? .28f:.17f;
+                    int level=e->timelineFrame<0 ? e->countInLevel:clickLevel;
+                    tick=osc_sine(e,pitch*age/CR_RATE)*env*env*env*gain*(level*.001f);
+                }
+            }
+            e->clickBlock[f]=tick;
+        }
         if (e->playing && e->position>=step_length(e)) {
             advance_step(e);
         }
@@ -1945,7 +2106,7 @@ void cr_begin_block(CREngine *e,float *left,float *right,int frames) {
         if (e->playing) e->position++;
         if(e->timelinePlaying)e->timelineFrame++;
     }
-    if(e->timelinePlaying)atomic_store(&e->visibleTimeline,e->timelineFrame);
+    if(e->timelinePlaying)publish_song_frame(e);
     atomic_store_explicit(&e->auditionFrame,auditionFrame,memory_order_relaxed);
     if (e->playing) atomic_store_explicit(&e->nearest,(e->step+(e->position>=step_length(e)/2))%(4*e->patternBeats[e->pattern]),memory_order_relaxed);
 }
