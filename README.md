@@ -1,6 +1,31 @@
 # Light Studio
 
-A native iPhone and iPad sampler and beat maker. **Choproom** is the waveform editor. Open the app and tap the bottom-left pad for a kick, or press Play to hear the original 124 BPM disco-house kit.
+A native sampler and beat maker for iPhone and iPad. Open the song menu at the top left to start a song or explore an editable demo. Press Play to hear its arrangement. Stop playback before changing projects.
+
+## Try the demos
+
+| Project | Tempo | What to try |
+| --- | --- | --- |
+| Disco Circuit | 124 BPM | Open the disco-house arrangement and try the chord chops. |
+| Night Bus · Hip-hop | 92 BPM | Listen for the swung hats and late snare. Solo Tine keys to hear how the attack fades into the chord. Try switching the patch while the hook loops. |
+| Fault Line · Rock | 142 BPM | Solo the two rhythm guitars in turn. They use separate generated string takes. In the half-time section, try muting the second snare and listen for the change in weight. |
+
+Night Bus has six tracks over 32 bars. Fault Line has seven tracks over 40 bars. Each four-bar phrase has a matching Jam row. The first time you open either song, Light Studio generates the audio locally. It saves your edits in that song’s own folder and reopens them next time.
+
+## Find a sound
+
+On a Light Synth instrument, choose **Edit → Sound → Bank**. Tap the category at the left, then use the arrows to see the rest of that category. Tap a sound to switch engines and parameters together. Play the keyboard or keep a part running to compare sounds. New notes use the selected patch. Use the save button to make your own copy.
+
+The 64 new sounds include 12 keys, 8 pads, 8 basses, and 6 each of swells, risers, FX, leads, plucks and stabs. They use all four Light Synth engines and six new wavetables.
+
+- **Piano 12** and **Piano 12 Short** suit offbeat house chords. Try a firmer key strike for a brighter attack. **Mixer → Hammer** changes the strike and the paired strings.
+- **Midnight Tines** and **Quartz EP** use FM. **Operators → FM decay** sets how quickly the bright overtones recede. Zero holds the modulation index steady.
+- **Velvet Ladder** layers three gently detuned oscillators under a moving low-pass filter. Try a held chord with the modulation wheel.
+- Hold **Runway 2s** for two seconds to hear the full rise. In **Modulation**, set **Sweep** in semitones and **Filter attack** for the duration. A negative sweep falls. Releasing a key holds the current pitch during the release tail.
+
+These are original sounds. The design references include [M1 house piano and organ](https://www.musicradar.com/news/how-to-create-classic-house-sounds-with-the-korg-m1-and-when-to-use-them), [Yamaha FM electric pianos](https://uk.yamaha.com/files/download/other_assets/4/314394/cp1_en_ig_a0.pdf) and [Minimoog oscillator and filter controls](https://api.moogmusic.com/sites/default/files/2022-11/Minimoog_Model_D_Manual.pdf).
+
+## Original pad workspace
 
 Existing sessions can add the demo from **Studio menu → Add disco-house demo**. It uses a free bank and pattern at the current session tempo.
 
@@ -59,11 +84,15 @@ Open **Perform** from Pads or the studio menu. French House and Hip Hop provide 
 
 Open `LightStudio.xcodeproj` in Xcode 27, select **LightStudio**, then choose an iPhone or iPad simulator and run. Minimum deployment target is iOS/iPadOS 17. For a personal device, select your Apple development team in Signing & Capabilities. Use Product → Test to check import, pad mapping, resampling, export and session restore.
 
-The SwiftUI interface uses AVFoundation for device I/O, capture and decoding. A C11 stereo engine provides sample playback, the sequencer and effects. Run its checks on macOS or Linux:
+The SwiftUI interface uses AVFoundation for device I/O, capture and decoding. A C11 stereo engine provides sample playback, the sequencer and effects. Run the following checks on macOS or Linux with C11 and C++17 support.
 
 ```sh
-cc -std=c11 -Wall -Wextra -Werror -O2 Tests/audio_test.c AudioCore/ChopAudio.c -lm -o /tmp/light-studio-test
-/tmp/light-studio-test
+out="$(mktemp -d)"
+cc -std=c11 -Wall -Wextra -Werror -O2 -c Tests/audio_test.c -o "$out/test.o"
+cc -std=c11 -Wall -Wextra -Werror -O2 -c AudioCore/ChopAudio.c -o "$out/engine.o"
+c++ -std=c++17 -O3 -c AudioCore/StretchBridge.cpp -o "$out/stretch.o"
+c++ "$out/test.o" "$out/engine.o" "$out/stretch.o" -lm -o "$out/light-studio-test"
+"$out/light-studio-test"
 ```
 
 GitHub Actions runs the engine checks and the app integration tests on both simulator families. The workspace-screenshots artifacts contain native landscape captures for reviewing the compact phone and wide tablet layouts.
@@ -104,8 +133,16 @@ Light Synth has four alternative engines, not four simultaneous layers on one tr
 
 ## Factory sounds
 
-Create a Drum Rack, open Sound, and select Kit to populate all 16 pads. Voltage 08, Circuit 09 and Digital 12 are original synthesized interpretations of classic analogue/digital drum-machine styles; they are not samples or circuit emulations of commercial hardware. Motion FX supplies transitions and impacts; House Hits supplies bass, chords and tuned stabs. Each pack is generated locally, cached in the project as one segmented PCM asset, and also available as individually previewable/loadable hits from the Sound library. Replacing a populated rack asks for confirmation and preserves its patterns, effects, routing and levels. Closed/open hats share a choke group in the drum kits. No third-party recordings or ROMs are used.
+Choose **Drum Rack → Sound → Kit** for a full 16-pad set. Use the sound library to preview and load a single hit. The kits are generated locally from original synthesis. Each kit has different transients, pitch movement and decay.
 
+| Kit | Character | Design reference |
+| --- | --- | --- |
+| Voltage 08 | Deep ringing kick, bright cowbell and metallic hats from six oscillators | [808 cymbal circuit analysis](https://pureadmin.qub.ac.uk/ws/portalfiles/portal/125044847/tr_808_cymbal_a_physically_informed_circuit_bendable_digital.pdf) |
+| Circuit 09 | Swept punch kick, noisy attack and reduced-resolution cymbals | [Roland’s 909 developer interview](https://articles.roland.com/atsushi-hoshiai-tr-909/) |
+| Pulse 07 | Two kicks, two snares and a 25 kHz digital stage with separate decay | [Roland’s TR-707 description](https://www.roland.com/us/products/rc_tr-707/) |
+| Digital 12 | Crunchy drums, short reflections and different playback rates by voice | [Oberheim DMX manual](https://www.synthfool.com/docs/Oberheim/Oberheim_DMX_Owners_Manual.pdf) |
+
+Existing songs keep their rendered kit files. The sound library lists previous versions under **Earlier sounds saved in this song**. Choose a kit again to load the new sounds. Replacing a populated rack asks for confirmation and keeps the notes, effects, levels and routing. Closed and open hats share a choke group. **Motion FX** and **House Hits** remain available.
 
 ## Light Sequence and Light Arp
 
@@ -127,3 +164,10 @@ Analyse suggests EQ, compressor, saturation and true-peak limiter settings witho
 - Edit the piano roll, clip chops, rack swing, pitch, reverse, velocity, gate or tempo without stopping. Held sounds continue unless their notes are removed or their gates end. Source edits are audible at the next trigger. Large stretch operations may take longer. Arrangement changes, loading instruments and replacing sample assets still require stopped playback.
 - In Steps open Arp, Rhythm or Tools → Lane cycle. The power control switches between the original phrase and a generated draft. Turn the knobs, play the note bank, change the 16-step mask or randomise. Keep draft returns to Steps. Commit writes the part. Cancel restores the phrase from when the tool opened. Generation changes the selected page or whole part, not a permanent MIDI effect chain.
 - Master → Auto Master uses inline panels. During playback, analysis and track WAV export use an isolated render chain. If an AU cannot restore a separate instance, stop before rendering. Export uses the committed Song.
+
+
+## TestFlight distribution
+
+A push to `release/testflight` uploads an App Store Connect build. The workflow checks that Apple reports `APP_STORE_ELIGIBLE` and logs the internal and external beta states. This step does not submit to the App Store or send external invitations.
+
+In App Store Connect, open **Light Studio → TestFlight → Light Studio Beta Test → Builds**. Add the new build, enter the test notes and submit for Beta App Review if prompted. Earlier uploads marked Internal remain limited to internal groups.
