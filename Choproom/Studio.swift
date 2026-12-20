@@ -135,6 +135,7 @@ import SwiftUI
     }
     private let folder: URL
     private let factoryDemo:Bool
+    private let styleDemo:StyleDemo?
     private let migrateOriginalDemo:Bool
     private let trackFirst:Bool
     private var saveWork: Task<Void, Never>?
@@ -144,7 +145,8 @@ import SwiftUI
     private var interrupted: NSObjectProtocol?
     private var initialized = false
 
-    init(folder: URL? = nil,factoryDemo:Bool=false,trackFirst:Bool=false,migrateOriginalDemo:Bool=false) {
+    init(folder: URL? = nil,factoryDemo:Bool=false,trackFirst:Bool=false,migrateOriginalDemo:Bool=false,styleDemo:StyleDemo?=nil) {
+        self.styleDemo=styleDemo
         self.factoryDemo=factoryDemo;self.trackFirst=trackFirst;self.migrateOriginalDemo=migrateOriginalDemo
         let base=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("LightStudio",isDirectory:true)
         let root=trackFirst ? base.appendingPathComponent("TrackSongs",isDirectory:true):base
@@ -202,7 +204,9 @@ import SwiftUI
                     dirty=true
                 }
             } else {
-                if trackFirst && !factoryDemo {
+                if let style=styleDemo {
+                    try await installStyleDemo(style)
+                } else if trackFirst && !factoryDemo {
                     session.trackSong=TrackSong();session.tempo=124;session.swing=0
                     session.outputLevel=0.85
                 } else {
@@ -413,6 +417,25 @@ import SwiftUI
             SoundEngine.configure(sound.core,project:session,pattern:b)
             changed(); flush()
         } catch { message = error.localizedDescription }
+    }
+
+    // First open only. A finished demo is an ordinary editable project.
+    private func installStyleDemo(_ style:StyleDemo) async throws {
+        do {
+            let kit=try await ensureFactoryAsset(style.pack)
+            if style == .rock {
+                let url=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".wav")
+                defer {try? FileManager.default.removeItem(at:url)}
+                try await Task.detached(priority:.userInitiated){try StyleDemo.writeGuitars(to:url)}.value
+                _=try await addFile(url,name:"Fault Line • Guitar takes")
+            }
+            try style.arrange(in:&session,kit:kit)
+            _=try session.validated()
+        } catch {
+            // There was no manifest at entry. Clean up only the assets just generated.
+            for sample in session.samples {try? FileManager.default.removeItem(at:folder.appendingPathComponent(sample.file))}
+            throw error
+        }
     }
 
     private func addFile(_ url: URL, name: String, demo: Bool = false) async throws -> Sample {

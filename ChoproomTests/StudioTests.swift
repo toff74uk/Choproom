@@ -233,6 +233,131 @@ import CoreMIDI
         }
     }
 
+    func testSignatureBankIsPlayableAndPortable() throws {
+        let patches=SignaturePatch.all
+        XCTAssertEqual(patches.count,64)
+        XCTAssertEqual(Set(patches.map(\.name)).count,patches.count)
+        XCTAssertEqual(Set(patches.map(\.engine)),Set(SynthMode.allCases))
+        XCTAssertEqual(Set(SignaturePatch.categories),Set(["Keys","Pads","Swells","Risers","FX","Bass","Leads","Plucks","Stabs"]))
+        let engine=SoundEngine()
+        for patch in patches {
+            let source=patch.settings
+            XCTAssertTrue(source.valid,patch.name)
+            XCTAssertEqual(source.patchName,patch.name)
+            let restored=try JSONDecoder().decode(SynthSettings.self,from:JSONEncoder().encode(source))
+            XCTAssertEqual(restored,source)
+            let native=restored.native(note:60)
+            XCTAssertEqual(native.pitchRise,Float(source.sweep))
+            XCTAssertEqual(native.hammer,Float(source.strike))
+            XCTAssertEqual(native.fmDecay,Float(source.indexDecay))
+            XCTAssertTrue(SoundEngine.registerWavetable(restored.wavetable,on:engine.core))
+        }
+        var initial=SynthSettings()
+        XCTAssertEqual(initial.native(note:48).pitchRise,0)
+        XCTAssertEqual(initial.native(note:48).fmDecay,0)
+        XCTAssertEqual(initial.native(note:48).hammer,0)
+        initial.sweep=37
+        XCTAssertFalse(initial.valid)
+        initial.sweep=0;initial.strike = -1
+        XCTAssertFalse(initial.valid)
+        initial.strike=1;initial.indexDecay=5001
+        XCTAssertFalse(initial.valid)
+    }
+
+    func testStyleDemoFirstOpenAndEditedReopen() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        for style in StyleDemo.allCases {
+            let dir=root.appendingPathComponent(style.rawValue)
+            let studio=Studio(folder:dir,trackFirst:true,styleDemo:style)
+            await studio.open()
+            XCTAssertTrue(studio.ready)
+            let track=try XCTUnwrap(studio.song.tracks.last)
+            let kit=try XCTUnwrap(studio.factoryAsset(style.pack))
+            studio.renameSongTrack(track.id,"My edited part")
+            studio.flush()
+            studio.suspend()
+            let again=Studio(folder:dir,trackFirst:true,styleDemo:style)
+            await again.open()
+            defer{again.suspend()}
+            XCTAssertTrue(again.ready)
+            XCTAssertEqual(again.song.track(track.id)?.name,"My edited part")
+            XCTAssertEqual(again.factoryAsset(style.pack)?.id,kit.id)
+            XCTAssertEqual(again.session.samples.count,style == .rock ? 2 : 1)
+            XCTAssertFalse(try again.song.schedule(project:again.session).events.isEmpty)
+        }
+    }
+
+    func testStyleDemosHaveEditableArrangementsAndAlignedJamScenes() throws {
+        for style in StyleDemo.allCases {
+            let hip = style == .hipHop
+            let kitCuts = style.pack.cuts
+            let kit = Sample(id: UUID(), name: style.pack.title, file: "drums.wav",
+                             frames: try XCTUnwrap(kitCuts.last), peaks: [], attacks: [],
+                             cuts: kitCuts, factoryPack: style.pack)
+            var project = Session()
+            project.samples = [kit]
+            if !hip {
+                let frames = try XCTUnwrap(StyleDemo.guitarCuts.last)
+                project.samples.append(Sample(id: UUID(), name: "Guitar takes", file: "guitar.wav",
+                                              frames: frames, peaks: [], attacks: [], cuts: [0, frames]))
+            }
+            try style.arrange(in: &project, kit: kit)
+            let restored = try JSONDecoder().decode(Session.self, from: JSONEncoder().encode(project)).validated()
+            let song = try XCTUnwrap(restored.trackSong)
+            XCTAssertEqual(restored.tempo, hip ? 92 : 142)
+            XCTAssertEqual(song.tracks.count, hip ? 6 : 7)
+            XCTAssertTrue(song.tracks.allSatisfy { !song.clips(for: $0.id).isEmpty })
+            let drumTrack = try XCTUnwrap(song.tracks.first { $0.kind == .drumRack })
+            XCTAssertEqual(drumTrack.rackSwing, hip ? 55 : 50)
+            XCTAssertEqual(drumTrack.renderStrips.count, 16)
+            let hits = song.clips(for: drumTrack.id).flatMap { $0.notes }
+            XCTAssertGreaterThan(Set(hits.map { $0.velocity }).count, 6)
+            XCTAssertTrue(hits.contains { $0.repeatCount > 1 })
+            let plan = try song.schedule(project: restored)
+            XCTAssertEqual(plan.ticks, hip ? 512 : 640)
+            XCTAssertFalse(plan.needsStretchPreparation)
+            XCTAssertTrue(plan.events.allSatisfy { $0.frame >= 0 && $0.frame <= plan.frames })
+            for row in 0..<(hip ? 8 : 10) {
+                let parts = song.clips.filter { $0.jamSlot == row }
+                XCTAssertTrue(parts.allSatisfy { $0.position == row * 64 && $0.length == 64 })
+                let jam = try song.schedule(project: restored, launch: parts.map { $0.id })
+                XCTAssertTrue(jam.loop)
+                XCTAssertEqual(jam.ticks, 64)
+            }
+            if hip {
+                XCTAssertTrue(restored.pads.contains { $0.synth == SignaturePatch.tineKeys })
+                XCTAssertTrue(hits.contains { $0.shiftMS > 10 })
+            } else {
+                XCTAssertEqual(song.tracks.filter { $0.kind == .chops }.count, 3)
+                let picked = song.clips.flatMap { $0.notes }.filter { $0.region != nil }
+                XCTAssertEqual(Set(picked.map { $0.key }).count, 16)
+                XCTAssertTrue(picked.contains { ($0.pitchOffset ?? 0) >= 10 })
+                XCTAssertTrue(picked.allSatisfy { $0.gateSample == true })
+            }
+        }
+    }
+
+    func testFaultLineGuitarBankHasSixteenDistinctTakes() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try StyleDemo.writeGuitars(to: url)
+        let cuts = StyleDemo.guitarCuts
+        let audio = try SampleIO.read(url, budget: sampleRate * 30)
+        XCTAssertEqual(cuts.count, 17)
+        XCTAssertEqual(audio.frames, cuts.last)
+        guard cuts.last == audio.frames else { return }
+        var attacks = Set<[Float]>()
+        for i in 0..<16 {
+            let start = cuts[i] * 2
+            let attack = Array(audio.data[start..<(start + 2048)])
+            XCTAssertTrue(attack.allSatisfy { $0.isFinite && abs($0) < 0.9 })
+            XCTAssertTrue(attack.contains { abs($0) > 0.05 })
+            attacks.insert(attack)
+        }
+        XCTAssertEqual(attacks.count, 16)
+    }
+
     func testNativeSynthRecall() throws {
         var p=Session()
         var synth=SynthSettings();synth.mode = .fm;synth.mono=true
@@ -492,7 +617,7 @@ import CoreMIDI
         defer{window.isHidden=true}
         for size in [CGSize(width:580,height:185),CGSize(width:820,height:225),CGSize(width:1194,height:450)] {
             window.frame=CGRect(origin:.zero,size:size)
-            for page in 0..<5 {
+            for page in 0..<6 {
                 let host=UIHostingController(rootView:SongInstrumentDesk(studio:studio,track:track,initialPage:page).preferredColorScheme(.dark))
                 window.rootViewController=host;host.view.frame=window.bounds;window.layoutIfNeeded()
                 try await Task.sleep(for:.milliseconds(100))

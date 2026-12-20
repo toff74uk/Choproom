@@ -157,12 +157,20 @@ extension SampleIO {
             guard let buffer=AVAudioPCMBuffer(pcmFormat:format,frameCapacity:AVAudioFrameCount(n)),
                   let out=buffer.floatChannelData else{throw StudioError("Could not generate the factory sound.")}
             buffer.frameLength=AVAudioFrameCount(n)
-            var seed=UInt32(0x8F234A11) &+ UInt32(voice+1) &* 7919 &+ UInt32(FactorySoundPack.allCases.firstIndex(of:pack) ?? 0)*11939
-            var phase=0.0,low=0.0,slow=0.0,digital=0.0
+            if let model=pack.drumModel {
+                guard cr_classic_drum(model,Int32(voice),out[0],Int32(n)) else {
+                    throw StudioError("Unable to render "+pack.title+" · "+pack.names[voice])
+                }
+                out[1].update(from:out[0],count:n)
+                try file.write(from:buffer)
+                continue
+            }
+            // Keep the two original non-drum seeds stable when a kit is inserted.
+            let packSeed:UInt32 = pack == .motion ? 3:4
+            var seed=UInt32(0x8F234A11) &+ UInt32(voice+1) &* 7919 &+ packSeed*11939
+            var phase=0.0,low=0.0,slow=0.0
             var wave=[Float](repeating:0,count:n)
             let tau=2*Double.pi,duration=Double(n)/Double(sampleRate)
-            let vintage=pack == .digital
-            let circuit=pack == .circuit
             func sine(_ f:Double,_ t:Double)->Double{sin(tau*f*t)}
             func expEnv(_ t:Double,_ seconds:Double)->Double{exp(-t/max(0.001,seconds))}
             for i in 0..<n{
@@ -172,48 +180,7 @@ extension SampleIO {
                 low += 0.19*(noise-low);slow += 0.018*(noise-slow)
                 let high=noise-low,band=low-slow
                 var x=0.0
-                if pack.isDrumKit {
-                    switch voice{
-                    case 0,1:
-                        let base=pack == .voltage ? (voice==0 ? 47.0:56):(circuit ? 53:61)
-                        let depth=pack == .voltage ? 105.0:(circuit ? 210:150)
-                        phase += tau*(base+depth*expEnv(t,circuit ? 0.021:0.032))/Double(sampleRate)
-                        let body=sin(phase)*expEnv(t,voice==0 ? (pack == .voltage ? 0.29:0.135):0.064)
-                        x=body+(circuit ? 0.34:0.13)*(high+0.4*sin(phase*2))*expEnv(t,0.012)
-                        if circuit{x=tanh(x*1.65)}
-                    case 2:
-                        let body=(sine(circuit ? 185:168,t)+0.42*sine(330,t))*expEnv(t,0.046)
-                        x=0.62*body+(circuit ? 0.92:0.78)*(0.7*band+high)*expEnv(t,circuit ? 0.105:0.085)
-                    case 3:
-                        let burst=[0.0,0.011,0.022,0.033].reduce(0.0){sum,at in sum+(t>=at ? expEnv(t-at,0.009):0)}
-                        x=(0.75*band+0.6*high)*(burst+0.65*expEnv(t,0.085))
-                    case 4,5,12:
-                        let metal=[301.0,419,563,733,997,1327].reduce(0.0){sum,f in sum+(sine(f,t)>0 ? 1:-1)}/6
-                        let decay=voice==4 ? 0.028:voice==5 ? 0.16:0.38
-                        x=(high*0.75+metal*0.4+0.25*band)*expEnv(t,decay)
-                    case 6,7,8:
-                        let f=[96.0,139,196][voice-6]
-                        phase += tau*f*(1+0.38*expEnv(t,0.04))/Double(sampleRate)
-                        x=(sin(phase)+0.19*sin(phase*1.53))*expEnv(t,0.105)+0.12*high*expEnv(t,0.016)
-                    case 9:
-                        x=(sine(730,t)+0.5*sine(1180,t))*expEnv(t,0.014)+0.4*high*expEnv(t,0.008)
-                    case 10:
-                        if circuit {
-                            x=(high*0.55+0.22*sine(3109,t)+0.2*sine(4427,t))*expEnv(t,0.16)
-                        }else{x=(sine(540,t)+0.8*sine(845,t)+0.25*sine(1690,t))*expEnv(t,0.14)}
-                    case 11,13:
-                        x=(high*0.8+0.4*band)*(0.7+0.3*sine(38,t))*expEnv(t,0.055)
-                    default:
-                        let f=voice==14 ? (pack == .voltage ? 65.406:145):250
-                        x=(sine(f,t)+0.35*sine(f*1.63,t))*expEnv(t,0.12)+0.1*band*expEnv(t,0.028)
-                    }
-                    if vintage {
-                        // Original digital character: held lower-rate samples
-                        // with 12-bit rounding, not a sampled hardware ROM.
-                        if i%2==0{digital=(min(1,max(-1,x))*2047).rounded()/2047}
-                        x=digital
-                    }
-                }else if pack == .motion{
+                if pack == .motion{
                     switch voice{
                     case 0,1:
                         let rise=voice==0 ? u:1-u
@@ -271,7 +238,7 @@ extension SampleIO {
                 wave[i]=Float(x*taper)
             }
             let peak=wave.reduce(Float(0)){max($0,abs($1))}
-            let target:Float=pack.isDrumKit && voice<4 ? 0.89:pack.isDrumKit ? 0.66:0.79
+            let target:Float=0.79
             let gain=target/max(0.0001,peak)
             for i in 0..<n{out[0][i]=wave[i]*gain;out[1][i]=wave[i]*gain}
             try file.write(from:buffer)

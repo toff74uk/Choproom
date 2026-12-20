@@ -5,8 +5,10 @@ import SwiftUI
     private var custom:[TrackProjectEntry]{(try? JSONDecoder().decode([TrackProjectEntry].self,from:catalogData)) ?? []}
     private var projects:[TrackProjectEntry]{
         let builtIn = [TrackProjectEntry(id:"main",name:"My song"), TrackProjectEntry(id:"demo",name:"Disco Circuit")]
+        let styles = [TrackProjectEntry(id:"demo-hiphop",name:StyleDemo.hipHop.rawValue+" · Hip-hop"),
+                      TrackProjectEntry(id:"demo-rock",name:StyleDemo.rock.rawValue+" · Rock")]
         let legacy = [TrackProjectEntry(id:"legacy-demo",name:"Original demo"), TrackProjectEntry(id:"legacy",name:"Previous workspace (archive)")]
-        return builtIn + custom + legacy
+        return builtIn + styles + custom + legacy
     }
     var body:some Scene{
         WindowGroup{
@@ -36,7 +38,8 @@ private struct ProjectWindow:View{
             _studio=StateObject(wrappedValue:Studio(factoryDemo:demo,trackFirst:!old))
         }else{
             let root=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("LightStudio/TrackSongs/Projects",isDirectory:true)
-            _studio=StateObject(wrappedValue:Studio(folder:root.appendingPathComponent(project,isDirectory:true),trackFirst:true))
+            let style:StyleDemo? = project=="demo-hiphop" ? .hipHop : project=="demo-rock" ? .rock : nil
+            _studio=StateObject(wrappedValue:Studio(folder:root.appendingPathComponent(project,isDirectory:true),trackFirst:true,styleDemo:style))
         }
     }
     var body:some View{

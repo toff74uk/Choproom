@@ -454,6 +454,82 @@ static void render_production_synth(CRSynth synth,const int *notes,int count,flo
     assert(energy(left,15000,16384)<1e-4);
     cr_destroy(q);
 }
+static void classic_drum_tests(void) {
+    // All 64 hits render deterministically and terminate cleanly. Compare
+    // sound, not just peak level: the four kick tails and pitches must differ.
+    const int kits[] = {808,909,707,12};
+    const int hz[] = {50,51,68,58};
+    static float hit[CR_RATE], again[CR_RATE];
+    assert(!cr_classic_drum(808,0,NULL,CR_RATE));
+    assert(!cr_classic_drum(808,16,hit,CR_RATE));
+    assert(!cr_classic_drum(707,-1,hit,CR_RATE));
+    assert(!cr_classic_drum(909,1,hit,0));
+    assert(!cr_classic_drum(999,0,hit,CR_RATE));
+    double tail[4];
+    for(int k=0;k<4;k++) {
+        double closed=0;
+        for(int v=0;v<16;v++) {
+            assert(cr_classic_drum(kits[k],v,hit,CR_RATE));
+            assert(cr_classic_drum(kits[k],v,again,CR_RATE));
+            assert(!memcmp(hit,again,sizeof(hit)));
+            assert(hit[0]==0 && hit[CR_RATE-1]==0);
+            assert(energy(hit,0,CR_RATE)>0.5);
+            float peak=0;
+            for(int i=0;i<CR_RATE;i++) peak=fmaxf(peak,fabsf(hit[i]));
+            assert(peak>0.45f && peak<0.92f);
+            if(v==0) {
+                int crossings=0, first=0, last=0;
+                bool armed=false; // ignore converter ringing near zero
+                for(int i=CR_RATE/10;i<CR_RATE*3/10;i++) {
+                    if(hit[i]<-0.001f) armed=true;
+                    if(armed && hit[i]>0) {
+                        armed=false;
+                        if(!crossings) first=i;
+                        crossings++; last=i;
+                    }
+                }
+                assert(crossings>8);
+                double f=(double)CR_RATE*(crossings-1)/(last-first);
+                assert(fabs(f-hz[k])<2);
+                tail[k]=energy(hit,CR_RATE/3,CR_RATE/2);
+            }
+            if(v==4) closed=energy(hit,CR_RATE/8,CR_RATE/4);
+            if(v==5) assert(energy(hit,CR_RATE/8,CR_RATE/4)>20*closed);
+        }
+    }
+    assert(tail[0]>5*tail[1] && tail[1]>tail[3] && tail[3]>tail[2]);
+}
+
+static int positive_crossings(const float *samples,int start,int end);
+static void synth_motion_tests(void) {
+    static float dry[8192], shaped[8192];
+    CRSynth s={.enabled=true,.waveA=1,.attack=1,.decay=100,.sustain=1,.release=30,
+               .cutoff=16000,.filterAttack=70};
+    int a=69;
+    render_production_synth(s,&a,1,dry);
+    int base=positive_crossings(dry,3600,8000);
+    assert(base>=43 && base<=45);
+    s.pitchRise=12;
+    render_production_synth(s,&a,1,shaped);
+    assert(abs(positive_crossings(shaped,3600,8000)-2*base)<=2);
+    s.pitchRise=-12;
+    render_production_synth(s,&a,1,shaped);
+    assert(abs(2*positive_crossings(shaped,3600,8000)-base)<=2);
+    s.pitchRise=0;s.hammer=.95f;
+    render_production_synth(s,&a,1,shaped);
+    double diff=0;
+    for(int i=0;i<8192;i++)diff+=fabsf(dry[i]-shaped[i]);
+    assert(diff>4 && isfinite(diff));
+    s.hammer=0;s.mode=2;s.ratio=3;s.index=3;
+    render_production_synth(s,&a,1,dry);
+    s.fmDecay=22;
+    render_production_synth(s,&a,1,shaped);
+    assert(positive_crossings(dry,3600,8000)>base*2);
+    assert(abs(positive_crossings(shaped,3600,8000)-base)<=2);
+    assert(energy(shaped,3500,8192)>1);
+    puts("Pitch sweep intervals, strike layer, FM modulation decay and voice release passed.");
+}
+
 static void production_synth_tests(void) {
     static float reference[8192],other[8192],chord[8192],sum[8192];
     CRSynth s={.enabled=true,.mode=0,.waveA=1,.waveB=3,.pulseWidth=.5f,
@@ -1140,6 +1216,8 @@ int main(void) {
     true_peak_guard_tests();
     synth_tests();
     production_synth_tests();
+    synth_motion_tests();
+    classic_drum_tests();
     creative_effect_tests();
     arrangement_tests();
     bypass_tests();

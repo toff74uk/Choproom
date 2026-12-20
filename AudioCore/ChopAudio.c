@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include "ClassicDrums.h"
 
 enum { VOICES = 32, QUEUE = 4096, ECHO = 88201, COMB = 2000, DIFF = 600, PREDELAY = 8821 };
 enum { PEAK_STRIDE = 64, LONG_ECHO = CR_RATE*12+CR_RATE*40/1000+4 };
@@ -85,6 +86,9 @@ typedef struct {
     double oscCPhase,oscCRate,lfoPhase,performanceRate;
     float modBlend,modWidth,modDamping,modMorph;
     float filterEnv,filterEnvRelease,ic3,ic4,svfA2;
+    double sweepRatio, sweepStep, stringA, stringB;
+    int sweepFrames;
+    float strikeVelocity, strikeBody, strikeNoise, fmTail, fmStep;
     uint32_t noiseState;
 } Voice;
 typedef enum { LIMITER, LIMITER_MONITOR, RESET_METER, GROUP, PERFORM, AUTO_LANE, SET_PAD, PAD_FX, ROW, LANE, DETAILS, PATTERN_LENGTH, OUTPUT_LEVEL, MIX, CLOCK, ARRANGE, TRANSPORT, TIMELINE_PLAY, TRACK_HIT, TRACK_RELEASE, KEYBOARD, HIT, RELEASE, AUDITION, STOP_AUDITION } Kind;
@@ -1287,6 +1291,29 @@ static void synth_modulation(CREngine *e,Voice *v,CRSynth s) {
     float octave=clampf(s.envAmount,-4,4)*v->filterEnv+2*value[1]+clampf(s.keyTrack,0,1)*(s.note-60)/12.f;
     synth_filter_coeff(v,s,s.cutoff*(octave==0?1:exp2f(octave)));
 }
+// Slightly stretched unison strings and a brief hammer strike. The bright
+// partials recede independently of the patch's amplitude and filter envelopes.
+static inline float struck_tone(const CREngine *e,Voice *v,float x,double f,float amount) {
+    float level=clampf(amount,0,1), touch=.25f+.75f*v->strikeVelocity;
+    float body=.22f*(osc_sine(e,v->stringA)+osc_sine(e,v->stringB));
+    float edge=0;
+    if(f*2.01<.45*CR_RATE)edge+=.30f*osc_sine(e,2*v->stringB);
+    if(f*3.01<.45*CR_RATE)edge+=.23f*osc_sine(e,3*v->stringA);
+    if(f*5.02<.45*CR_RATE)edge+=.14f*osc_sine(e,5*v->stringB);
+    if(f*7.03<.45*CR_RATE)edge+=.08f*osc_sine(e,7*v->stringA);
+    v->stringA+=f*.99865/CR_RATE;v->stringA-=floor(v->stringA);
+    v->stringB+=f*1.00195/CR_RATE;v->stringB-=floor(v->stringB);
+    uint32_t r=v->noiseState;r^=r<<13;r^=r>>17;r^=r<<5;v->noiseState=r;
+    float tap=((float)(r>>8)/8388607.5f-1)*v->strikeNoise;
+    v->strikeNoise*=.9966f; // roughly 7 ms
+    v->strikeBody*=.999855f;
+    if(v->strikeNoise<1.e-7f)v->strikeNoise=0;
+    if(v->strikeBody<1.e-7f)v->strikeBody=0;
+    return (x+level*(body+touch*(edge*v->strikeBody+.21f*tap)))/(1+.68f*level);
+}
+static float fm_tail_step(float ms) {
+    return ms>0 ? expf(-2.525729f/(clampf(ms,1,5000)*CR_RATE/1000)) : 1;
+}
 static float synth_sample(CREngine *e,Voice *v) {
     CRSynth s=v->pad.synth;
     if(s.envAmount!=0) {
@@ -1299,7 +1326,14 @@ static float synth_sample(CREngine *e,Voice *v) {
         }
     }
     if((v->age&31)==0)synth_modulation(e,v,s);
-    double f=v->frequency*v->performanceRate;float x=0;
+    // The sweep moves continuously in semitones and holds at key-up.
+    double f=v->frequency*v->performanceRate;
+    if(s.pitchRise!=0) {
+        f*=v->sweepRatio;
+        if(!v->releasing && v->age<v->sweepFrames)v->sweepRatio*=v->sweepStep;
+        f=fmin(f,.44*CR_RATE);
+    }
+    float x=0;
     if(s.mode==0 && s.waveA>0) {
         double rate=f/CR_RATE*v->driftRate;
         double rateB=f/CR_RATE*v->oscBRate;
@@ -1326,6 +1360,11 @@ static float synth_sample(CREngine *e,Voice *v) {
     } else if(s.mode==2) {
         double ratio=clampf(s.ratio,.25f,16);
         double index=fmin(clampf(s.index,0,12),fmax(0,(.44*CR_RATE/f-1)/ratio-1));
+        if(s.fmDecay>0){
+            index*=.025+.975*v->fmTail;
+            v->fmTail*=v->fmStep;
+            if(v->fmTail<1.e-7f)v->fmTail=0;
+        }
         x=osc_sine(e,v->oscPhase+index*osc_sine(e,v->modPhase)/6.283185307179586);
         v->modPhase+=f*ratio/CR_RATE;v->modPhase-=floor(v->modPhase);
     } else {
@@ -1343,6 +1382,7 @@ static float synth_sample(CREngine *e,Voice *v) {
         x*=v->oscNorm;
     }
     v->oscPhase+=f/CR_RATE*(s.mode==0 && s.waveA>0?v->driftRate:1);v->oscPhase-=floor(v->oscPhase);
+    if(s.hammer>0)x=struck_tone(e,v,x,f,s.hammer);
     float drive=clampf(s.characterDrive,0,1);
     if(drive>0) {
         float amount=1+drive*3;
@@ -1411,6 +1451,15 @@ static Voice *trigger_prepared(CREngine *e,int number,CRPad p,float velocity,CRP
         cr_discard_audio(v->preparedAudio);
         *v=(Voice){.pad=p,.number=number,.active=true,.left=voiceGain,.right=voiceGain};
         v->frequency=440*pow(2,(clampf(p.synth.note+p.semitones,0,127)-69)/12.);
+        v->sweepRatio=1;
+        if(p.synth.pitchRise!=0){
+            v->sweepFrames=(int)fmaxf(1,clampf(p.synth.filterAttack,.5f,5000)*CR_RATE/1000);
+            v->sweepStep=exp2(clampf(p.synth.pitchRise,-36,36)/(12.*v->sweepFrames));
+        }
+        v->strikeVelocity=clampf(velocity,0,1);
+        v->strikeNoise=v->strikeBody=1;
+        v->fmTail=1;
+        v->fmStep=fm_tail_step(p.synth.fmDecay);
         v->wavetable=p.synth.mode==3?find_wavetable(e,p.synth.wavetableKey):NULL;
         v->attackFrames=fmaxf(1,clampf(p.synth.attack,.5f,5000)*CR_RATE/1000);
         v->decayFrames=fmaxf(1,clampf(p.synth.decay,1,5000)*CR_RATE/1000);
@@ -1759,7 +1808,14 @@ static void consume(CREngine *e) {
                         old->oscMix=next.oscMix;old->pulseWidth=next.pulseWidth;old->subLevel=next.subLevel;old->noiseLevel=next.noiseLevel;
                         old->envAmount=next.envAmount;
                         if(old->mode==3 && next.mode==3 && old->wavetableKey==next.wavetableKey)old->morph=next.morph;
-                        if(old->mode==2 && next.mode==2){old->ratio=next.ratio;old->index=next.index;}
+                        if(old->mode==2 && next.mode==2){
+                            old->ratio=next.ratio;old->index=next.index;
+                            if(old->fmDecay!=next.fmDecay){
+                                old->fmDecay=next.fmDecay;
+                                v->fmStep=fm_tail_step(next.fmDecay);
+                                v->fmTail=powf(v->fmStep,(float)v->age);
+                            }
+                        }
                         if(old->mode==1 && next.mode==1){float sum=0;for(int k=0;k<8;k++){old->harmonics[k]=next.harmonics[k];sum+=fabsf(next.harmonics[k]);}v->oscNorm=1/fmaxf(1,sum);}
                         old->oscMixC=next.oscMixC;old->keyTrack=next.keyTrack;
                         old->lfoRate=next.lfoRate;old->lfoAmount=next.lfoAmount;old->lfoTarget=next.lfoTarget;old->lfoShape=next.lfoShape;

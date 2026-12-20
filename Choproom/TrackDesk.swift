@@ -871,6 +871,13 @@ struct TrackDesk:View {
             Button("Load"){loadLibrarySound(s,slice:index)}.buttonStyle(FXButtonStyle()).disabled(studio.playing || studio.busy)
         }
     }
+    // Keep previous renders accessible after a factory voice or its duration changes.
+    private var priorPacks:[Sample] {
+        studio.session.samples.filter { sample in
+            guard let pack=sample.factoryPack else{return false}
+            return sample.cuts != pack.cuts
+        }
+    }
     private var sampleLibrary:some View {
         NavigationStack{
             List{
@@ -899,6 +906,15 @@ struct TrackDesk:View {
                                     else{Label("Prepare",systemImage:"arrow.down.circle").font(.caption)}
                                 }
                             }.buttonStyle(.plain).disabled(studio.playing || studio.busy || studio.preparingStretch)
+                        }
+                    }
+                }
+                if !priorPacks.isEmpty {
+                    Section("Earlier sounds saved in this song") {
+                        ForEach(priorPacks) { asset in
+                            DisclosureGroup(asset.name) {
+                                ForEach(0..<asset.count,id:\.self){index in factorySoundRow(asset,index)}
+                            }
                         }
                     }
                 }
@@ -2331,6 +2347,101 @@ private struct SynthCompactChoice:View {
             .accessibilityLabel(title).accessibilityValue(value).disabled(options.isEmpty)
     }
 }
+// Keep auditioning on the same instrument with the transport and keys in reach.
+private struct SignatureBank: View {
+    let current: String?
+    let choose: (SynthSettings) -> Void
+    @State private var category = "Keys"
+    @State private var offset = 0
+
+    private var voices: [SignaturePatch] {
+        SignaturePatch.all.filter { $0.category == category }
+    }
+    private var picker: some View {
+        Menu {
+            ForEach(SignaturePatch.categories,id:\.self) { name in
+                Button {
+                    category = name
+                    offset = 0
+                } label: {
+                    if name == category { Label(name,systemImage:"checkmark") }
+                    else { Text(name) }
+                }
+            }
+        } label: {
+            HStack(spacing:3) {
+                Text(category).font(.system(size:12,weight:.bold))
+                Image(systemName:"chevron.down").font(.system(size:9))
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+                .background(Paint.raised,in:RoundedRectangle(cornerRadius:4))
+        }.accessibilityLabel("Sound category").accessibilityValue(category)
+    }
+    private func patchKey(_ patch:SignaturePatch,detail:Bool) -> some View {
+        let selected = current == patch.name
+        let colour = patch.engine.panelAccent
+        return Button { choose(patch.settings) } label: {
+            VStack(alignment:.leading,spacing:1) {
+                Text(patch.name).font(.system(size:12,weight:.semibold))
+                if detail {
+                    Text(patch.tags.prefix(2).joined(separator:" · "))
+                        .font(.system(size:10)).opacity(0.8)
+                }
+            }.lineLimit(1).minimumScaleFactor(0.72)
+                .padding(.horizontal,7)
+                .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading)
+                .foregroundStyle(selected ? Color.black : Color.white)
+                .background(selected ? colour : Paint.raised)
+                .overlay(alignment:.leading) { Rectangle().fill(colour).frame(width:3) }
+                .clipShape(RoundedRectangle(cornerRadius:4))
+        }.accessibilityLabel(patch.name+", "+patch.engine.title)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+    var body:some View {
+        GeometryReader { geo in
+            let rows = geo.size.height >= 68 ? 2 : 1
+            let columns = geo.size.width >= 550 ? 4 : 3
+            let count = rows * columns
+            let bank = voices
+            let start = (offset / count) * count
+            let pages = max(1,(bank.count + count - 1) / count)
+            HStack(spacing:4) {
+                VStack(spacing:3) {
+                    picker
+                    if rows == 2 {
+                        Text("\(start / count + 1) / \(pages)").font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary).frame(height:20)
+                    }
+                }.frame(width:76)
+                Button { offset = ((start / count + pages - 1) % pages) * count } label: {
+                    Image(systemName:"chevron.left").frame(width:28).frame(maxHeight:.infinity).contentShape(Rectangle())
+                }.disabled(pages == 1).accessibilityLabel("Previous sounds")
+                VStack(spacing:3) {
+                    ForEach(0..<rows,id:\.self) { row in
+                        HStack(spacing:3) {
+                            ForEach(0..<columns,id:\.self) { column in
+                                let i = start + row * columns + column
+                                if bank.indices.contains(i) {
+                                    patchKey(bank[i],detail:geo.size.height >= CGFloat(rows * 39))
+                                } else {
+                                    Color.clear.frame(maxWidth:.infinity,maxHeight:.infinity)
+                                }
+                            }
+                        }.frame(maxHeight:.infinity)
+                    }
+                }
+                Button { offset = ((start / count + 1) % pages) * count } label: {
+                    Image(systemName:"chevron.right").frame(width:28).frame(maxHeight:.infinity).contentShape(Rectangle())
+                }.disabled(pages == 1).accessibilityLabel("Next sounds")
+            }.buttonStyle(.plain).frame(width:geo.size.width,height:geo.size.height)
+        }.onAppear {
+            if let active=SignaturePatch.all.first(where:{$0.name==current}) {
+                category=active.category
+                offset=SignaturePatch.all.filter{$0.category==active.category}.firstIndex(where:{$0.name==current}) ?? 0
+            }
+        }
+    }
+}
+
 struct LightSynthDesk:View {
     let settings:SynthSettings
     let update:(SynthSettings)->Void
@@ -2441,6 +2552,7 @@ struct LightSynthDesk:View {
                     FXMenuOption(title:count==1 ? "Mono":count==0 ? "Poly shared":"\(count) voices",selected:settings.voiceCount==count){edit{$0.setVoices(count)}}
                 },width:64)
                 Menu {
+                    Button("Browse sounds",systemImage:"square.grid.2x2"){page=5}
                     Section("Factory · "+settings.mode.title){
                         ForEach(LightSynthPreset.allCases.filter{$0.engine==settings.mode},id:\.self){preset in
                             Button(preset.rawValue){recall(preset.settings)}
@@ -2467,7 +2579,7 @@ struct LightSynthDesk:View {
             }.frame(height:26)
             HStack(spacing:3) {
                 let first=settings.mode == .analogue ? "OSCILLATORS":settings.mode == .wavetable ? "TABLE":settings.mode == .fm ? "OPERATORS":"PARTIALS"
-                ForEach(Array([first,"MIXER","FILTER","ENVELOPES","MODULATION"].enumerated()),id:\.offset){item in
+                ForEach(Array([first,"MIXER","FILTER","ENVELOPES","MODULATION","BANK"].enumerated()),id:\.offset){item in
                     Button{page=item.offset}label:{
                         Text(item.element).font(.system(size:10,weight:.semibold)).lineLimit(1).minimumScaleFactor(0.7)
                             .frame(maxWidth:.infinity).frame(height:23)
@@ -2486,6 +2598,7 @@ struct LightSynthDesk:View {
                     case 1:mixerPanel(height:withoutHeader)
                     case 2:filterPanel(height:withHeader)
                     case 3:envelopePanel(height:withHeader)
+                    case 5:SignatureBank(current:settings.patchName,choose:update)
                     default:modulationPanel(height:withHeader)
                     }
                 }.padding(3).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
@@ -2585,6 +2698,7 @@ struct LightSynthDesk:View {
                         .background(Color(red:0.07,green:0.14,blue:0.12),in:RoundedRectangle(cornerRadius:4))
                     dial("Mod ratio",\.ratio,0.25...16,"%.2f",height:full,log:true)
                     dial("Mod index",\.index,0...12,"%.2f",height:full)
+                    dial("FM decay",\.indexDecay,0...5000,"%.0f ms",height:full)
                 }
             } else if settings.mode == .additive {
                 HStack(spacing:4) {
@@ -2636,6 +2750,7 @@ struct LightSynthDesk:View {
                 dial("Drift",\.instability,0...1,"%.2f",height:h)
             }
             dial("Drive",\.colour,0...1,"%.2f",height:h)
+            dial("Hammer",\.strike,0...1,"%.2f",height:h)
         }
     }
     private func filterPanel(height h:CGFloat)->some View {
@@ -2702,6 +2817,8 @@ struct LightSynthDesk:View {
                 }.frame(height:25)
                 HStack(spacing:3){
                     dial("Rocker amount",\.rockerAmount,0...1,"%.2f",height:h)
+                    dial("Sweep",\.sweep,-36...36,"%+.1f st",height:h)
+                    dial("Filter attack",\.envAttack,0.5...5000,"%.0f ms",height:h,log:true)
                 }
             }
         }

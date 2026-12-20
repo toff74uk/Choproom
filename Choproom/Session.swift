@@ -50,16 +50,17 @@ struct Sample: Codable, Identifiable {
 // Original synthesized factory sounds. Style references are descriptive;
  // no third-party ROM samples, recordings, logos or preset data are included.
 enum FactorySoundPack:String,Codable,CaseIterable,Identifiable {
-    case voltage="voltage-08",circuit="circuit-09",digital="digital-12",motion="motion-fx",house="house-hits"
+    case voltage="voltage-08",circuit="circuit-09",pulse="pulse-07",digital="digital-12",motion="motion-fx",house="house-hits"
     var id:String{rawValue}
     var title:String{
-        switch self{case .voltage:return "Voltage 08";case .circuit:return "Circuit 09";case .digital:return "Digital 12";case .motion:return "Motion FX";case .house:return "House Hits"}
+        switch self{case .voltage:return "Voltage 08";case .circuit:return "Circuit 09";case .pulse:return "Pulse 07";case .digital:return "Digital 12";case .motion:return "Motion FX";case .house:return "House Hits"}
     }
     var detail:String{
         switch self{
         case .voltage:return "808-style deep analogue drums"
         case .circuit:return "909-style punch and dance percussion"
-        case .digital:return "DMX-style crunchy digital drums"
+        case .pulse:return "707-style digital drums and cymbals"
+        case .digital:return "DMX-style punch and grain"
         case .motion:return "Transitions, impacts and synth FX"
         case .house:return "Pitched bass, chords and keyboard stabs · C"
         }
@@ -68,16 +69,28 @@ enum FactorySoundPack:String,Codable,CaseIterable,Identifiable {
         switch self{
         case .voltage:return ["Deep kick","Short kick","Snare","Clap","Closed hat","Open hat","Low tom","Mid tom","High tom","Rim","Cowbell","Maraca","Cymbal","Clave","Sub hit C","Hand percussion"]
         case .circuit:return ["Punch kick","Hard kick","Snare","Clap","Closed hat","Open hat","Low tom","Mid tom","High tom","Rim","Ride","Shaker","Crash","Tambourine","Low conga","High conga"]
+        case .pulse:return ["Kick 1","Kick 2","Snare 1","Clap","Closed hat","Open hat","Low tom","Mid tom","High tom","Rim","Cowbell","Ride","Crash","Tambourine","Snare 2","Shaker"]
         case .digital:return ["Digital kick","Short kick","Snare","Clap","Closed hat","Open hat","Low tom","Mid tom","High tom","Rim","Cowbell","Shaker","Crash","Tambourine","Low conga","High conga"]
         case .motion:return ["Noise riser","Noise fall","Sub impact","Reverse swell","Laser up","Laser down","Filter stab","Digital zap","Air burst","Tape stop","Metal hit","Space bell","Vinyl tick","Sweep hit","White noise","Transition"]
         case .house:return ["Sub bass C","Saw bass C","Acid bass C","FM bass C","Minor stab Cm","Major stab C","Minor 7 Cm7","Major 7 Cmaj7","Piano C","Electric keys C","Organ C","Brass C","Pluck C","Strings Cm","Bell C","Disco hit Cm"]
         }
     }
-    var isDrumKit:Bool {self == .voltage || self == .circuit || self == .digital}
+    var drumModel:Int32? {
+        switch self {
+        case .voltage:return 808
+        case .circuit:return 909
+        case .pulse:return 707
+        case .digital:return 12
+        case .motion,.house:return nil
+        }
+    }
+    var isDrumKit:Bool {drumModel != nil}
     func duration(_ index:Int)->Double {
         if self == .motion{return [2,2,1.6,1.8,0.7,0.7,0.5,0.35,0.4,1.1,0.9,1.5,0.16,0.8,0.8,2][index]}
         if self == .house{return [0.8,0.7,0.65,0.7,0.8,0.8,0.85,0.85,1.4,1.4,1.1,0.85,0.55,1.6,1.6,0.75][index]}
-        return [self == .voltage ? 1.25:0.7,0.38,0.44,0.42,0.14,0.8,0.55,0.45,0.37,0.17,0.55,0.22,1.45,0.23,0.7,0.42][index]
+        // New cut lengths distinguish revised packs from rendered audio in older songs.
+        return [self == .voltage ? 1.65:0.72,0.42,0.56,0.50,0.16,0.88,0.65,0.52,0.45,0.18,
+                self == .circuit ? 1.75:0.55, self == .pulse ? 1.75:0.25,2.0,0.30,0.80,0.42][index]
     }
     var cuts:[Int] {
         var result=[0];for i in 0..<names.count{result.append(result.last!+Int((duration(i)*Double(sampleRate)).rounded()))};return result
@@ -184,6 +197,10 @@ struct SynthSettings:Codable,Equatable {
     var harmonics:[Double]=[1,0.4,0.25,0.12,0.08,0.05,0.03,0.01]
     var mono=false
     // Optional stored properties keep old projects and the original oscillator sound intact.
+    var pitchRise:Double?,fmDecay:Double?,hammer:Double?
+    var sweep:Double {get{pitchRise ?? 0}set{pitchRise=newValue}}
+    var indexDecay:Double {get{fmDecay ?? 0}set{fmDecay=newValue}}
+    var strike:Double {get{hammer ?? 0}set{hammer=newValue}}
     var waveA:SynthWave?,waveB:SynthWave?
     var oscillatorMix:Double?,oscillatorDetune:Double?,oscillatorOctave:Int?
     var pulseWidth:Double?,subLevel:Double?,noiseLevel:Double?
@@ -230,6 +247,7 @@ struct SynthSettings:Codable,Equatable {
     }
     var valid:Bool {
         let engineOK=(0...1).contains(morph) && (0.25...16).contains(ratio) && (0...12).contains(index)
+        let motionOK=(-36...36).contains(sweep) && (0...5000).contains(indexDecay) && (0...1).contains(strike)
         let ampOK=(0.5...5000).contains(attack) && (1...5000).contains(decay) && (0...1).contains(sustain) && (1...5000).contains(release)
         let filterOK=(20...18000).contains(cutoff) && (0...1).contains(resonance) && (0...1).contains(colour)
         let oscillatorOK=(0...1).contains(mixB) && (-50...50).contains(detune) && (-2...2).contains(oscillatorOctave ?? 0)
@@ -237,13 +255,14 @@ struct SynthSettings:Codable,Equatable {
         let envOK=(-4...4).contains(envelopeAmount) && (0.5...5000).contains(envAttack) && (1...5000).contains(envDecay) && (0...1).contains(envSustain) && (1...5000).contains(envRelease)
         let extraOK=(0...1).contains(mixC) && (-24...24).contains(tuneC) && (0...1).contains(tracking)
         let modOK=(0.1...20).contains(lfoRate) && (0...1).contains(lfoAmount) && (0...1).contains(rockerAmount) && [2,5,7,12].contains(bendRange)
-        return engineOK && ampOK && filterOK && oscillatorOK && shapeOK && envOK && extraOK && modOK &&
+        return engineOK && motionOK && ampOK && filterOK && oscillatorOK && shapeOK && envOK && extraOK && modOK &&
             (wavetable?.valid ?? true) && (patchName?.count ?? 0)<=64 &&
             harmonics.count==8 && harmonics.allSatisfy{(-1...1).contains($0)} && [0,1,4,8,16].contains(voices ?? 0)
     }
     func native(note:Int)->CRSynth {
         var s=CRSynth();s.enabled=true;s.note=Int32(note);s.mode=Int32(mode.rawValue)
         s.morph=Float(morph);s.ratio=Float(ratio);s.index=Float(index);s.wavetableKey=wavetable?.key ?? 0
+        s.pitchRise=Float(sweep);s.fmDecay=Float(indexDecay);s.hammer=Float(strike)
         s.attack=Float(attack);s.decay=Float(decay);s.sustain=Float(sustain);s.release=Float(release)
         s.cutoff=Float(cutoff);s.resonance=Float(resonance)
         s.waveA=Int32(wave.rawValue);s.waveB=Int32(secondWave.rawValue)

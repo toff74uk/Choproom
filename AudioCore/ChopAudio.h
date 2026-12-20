@@ -23,8 +23,12 @@ typedef struct {
     float envAmount,filterAttack,filterDecay,filterSustain,filterRelease;
     int32_t waveC,lfoTarget,lfoShape,wheelTarget;
     float oscMixC,oscTuneC,keyTrack,lfoRate,lfoAmount,wheelAmount;
+    // Optional articulation. Zero preserves the original voice exactly.
+    float pitchRise, fmDecay, hammer; // semitones over filter attack, ms, strike blend
     uint64_t wavetableKey; // zero selects the built-in morph table
 } CRSynth;
+// Offline mono factory hits at CR_RATE. Models 808, 909, 707 and 12.
+bool cr_classic_drum(int kit, int voice, float *out, int frames);
 // Producer-only immutable assets: 1024 samples per cycle, 1–32 cycles.
 // Builds band-limited mipmaps off the audio callback; keys live until engine destruction.
 bool cr_load_wavetable(CREngine *e,uint64_t key,const float *samples,int cycles);
