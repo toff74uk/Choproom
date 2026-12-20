@@ -57,7 +57,7 @@ jobs:
           codesign -d --entitlements :- "$app" > "$RUNNER_TEMP/archive-entitlements.plist"
           test "$(plutil -extract inter-app-audio raw "$RUNNER_TEMP/archive-entitlements.plist")" = true
           echo "Verified device archive for $BUNDLE_ID, build $BUILD_NUMBER."
-      - name: Upload for internal TestFlight testing
+      - name: Upload for internal and external TestFlight testing
         shell: bash
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -79,7 +79,7 @@ jobs:
           pathlib.Path(os.environ["KEY_PATH"]).write_text(os.environ["ASC_KEY_P8"].strip() + "\n")
           path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "LightStudio-export.plist"
           path.write_bytes(plistlib.dumps(dict(method="app-store-connect", destination="upload",
-              signingStyle="automatic", teamID=os.environ["APPLE_TEAM_ID"], testFlightInternalTestingOnly=True,
+              signingStyle="automatic", teamID=os.environ["APPLE_TEAM_ID"], testFlightInternalTestingOnly=False,
               manageAppVersionAndBuildNumber=False, uploadSymbols=True)))
           PY
           unset ASC_KEY_P8

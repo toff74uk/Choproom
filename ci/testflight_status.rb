@@ -55,9 +55,17 @@ number = ENV.fetch('BUILD_NUMBER')
       detail = apple_get("builds/#{build.fetch('id')}/buildBetaDetail")
       internal = detail.fetch('attributes')['internalBuildState']
       puts "Internal testing: #{internal}"
-      exit if internal == 'IN_BETA_TESTING'
+      audience = build.dig('attributes', 'buildAudienceType')
+      external = detail.dig('attributes', 'externalBuildState')
+      puts "Audience: #{audience}, external testing: #{external}"
+      abort "Apple marked this build as internal only." if audience == 'INTERNAL_ONLY'
+      # A valid export can await beta review even when no internal group is attached.
+      if audience == 'APP_STORE_ELIGIBLE'
+        puts "External distribution enabled. Review and tester invitations are managed in App Store Connect."
+        exit
+      end
     end
   end
   sleep 30 unless attempt == 39
 end
-abort "Upload succeeded. Apple has not confirmed internal testing for build #{number} yet. Check this build in App Store Connect before uploading again."
+abort "Upload succeeded. Apple has not confirmed the external distribution audience for build #{number} yet. Check this build in App Store Connect before uploading again."
