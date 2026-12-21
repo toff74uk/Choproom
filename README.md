@@ -12,6 +12,19 @@ A native sampler and beat maker for iPhone and iPad. Open the song menu at the t
 
 Night Bus has six tracks over 32 bars. Fault Line has seven tracks over 40 bars. Each four-bar phrase has a matching Jam row. The first time you open either song, Light Studio generates the audio locally. It saves your edits in that song’s own folder and reopens them next time.
 
+## Edit a pattern
+
+Open a part from Song or Jam. Drum Rack parts open in **Sequencer**, instruments in **Piano Roll**. Use the tabs under **Edit** to switch views while the music plays. Both views share the part, selected hits and current lane. Tap **?** to see the guide.
+
+| View | Best for | How edits are kept |
+| --- | --- | --- |
+| **Piano Roll** | Draw, resize, box-select and fine-tune notes. | **DIRECT** updates the part immediately. If a draft exists, edits stay in that draft. |
+| **Sequencer** | Tap steps, build rhythms and try arpeggios. | Edits create a **DRAFT**. Preview it in either view, then **Commit** or **Discard**. |
+
+Commit before exporting, recording, switching projects or quitting. Switching tabs keeps playback running and clears each view’s local undo history.
+
+The rack starts at the bottom left. Both editors put pad 1 on the bottom row by default. To reverse the rows, open the song menu → **Settings → Drum lane order → Top to bottom**. You can also use **?** in Edit. This device preference changes only the vertical drum rows. Samples, MIDI assignments and patterns stay in place.
+
 ## Find a sound
 
 On a Light Synth instrument, choose **Edit → Sound → Bank**. Tap the category at the left, then use the arrows to see the rest of that category. Tap a sound to switch engines and parameters together. Play the keyboard or keep a part running to compare sounds. New notes use the selected patch. Use the save button to make your own copy.
@@ -146,7 +159,7 @@ Existing songs keep their rendered kit files. The sound library lists previous v
 
 ## Light Sequence and Light Arp
 
-Select a part in Edit, then **Steps**. Instrument, Drum Rack, One shot and Chops all use the same notes as Part, Jam, Song and export. The 16-column view pages through longer sequences (16/32/64/128 steps), at 1/16, 1/8, 1/4 or 1/2 resolution. Preview loops a temporary draft and Follow tracks playback. Edits including rhythm and arp generation stay in memory while the project is open. Commit saves the part to the project, and Discard reverts the draft. Moving away from Steps leaves playback running, including the active draft until you stop, discard, or commit. Save your draft with Commit before changing projects or quitting. Draw toggles events, Select enables editing multiple events, and Step in accepts MIDI note input or the on-screen keys, with automatic advance or chord entry. The inspector edits velocity, note duration, probability, ratchets, microtiming and gate; sample hits also have pitch, reverse and gate/tail controls. Tools includes swing, lane copy/paste, rotation, page duplication, Euclidean/random rhythm, lane cycle repetition and humanisation. Undo/redo is local to the open editor. Jam length changes can be auditioned live. Stop Song before changing arrangement length.
+Select a part in Edit, then **Sequencer**. Instrument, Drum Rack, One shot and Chops all use the same notes as Piano Roll. Jam, Song and export use the committed version unless a live draft is being auditioned during playback. The 16-column view pages through longer sequences (16/32/64/128 steps), at 1/16, 1/8, 1/4 or 1/2 resolution. Preview loops a temporary draft and Follow tracks playback. Edits including rhythm and arp generation stay in memory while the project is open. Commit saves the part to the project, and Discard reverts the draft. Moving away from Sequencer leaves playback running, including the active draft until you stop, discard, or commit. Save your draft with Commit before changing projects or quitting. Draw toggles events, Select enables editing multiple events, and Step in accepts MIDI note input or the on-screen keys, with automatic advance or chord entry. The inspector edits velocity, note duration, probability, ratchets, microtiming and gate; sample hits also have pitch, reverse and gate/tail controls. Tools includes swing, lane copy/paste, rotation, page duplication, Euclidean/random rhythm, lane cycle repetition and humanisation. Undo/redo is local to the open editor. Jam length changes can be auditioned live. Stop Song before changing arrangement length.
 
 **Arp** opens a pattern generator with chord presets, manually chosen pitches, eight directions including two random modes, octave spread, gate, ratchets, velocity/timing variation, chance, density, rest mask and repeatable random seed. Generate stages editable events to the current page or the full part, replacing notes in that range; Undo restores the previous phrase. This is a part-based arpeggiator, not a live held-key MIDI effect. Short lane cycles are written as editable repeats, rather than independently running hidden loops. Previous sessions need no migration because the new fields are optional.
 
@@ -162,7 +175,7 @@ Analyse suggests EQ, compressor, saturation and true-peak limiter settings witho
 - On the track transport, open the metronome menu for a monitor-only 4/4 click, level, optional one-bar count-in when starting a recording, record grid (1/16, 1/8 or 1/4), and timing offsets up to ±60 ms. Choose Cycle while stopped to loop all of Song, the selected part across tracks, or a bar range from the cursor. Cycles and click settings are session controls and do not trim or add sound to exports.
 - During Song or Jam playback, trigger notes from a MIDI keyboard or Play keys in a playing part. The most recent 512 unarmed hits are held in memory. Use Capture MIDI in the metronome menu to add notes to the original part. Existing notes at the same pitch and position win. Clear recent notes to forget them. Step entry, previews, and recordings are excluded.
 - Edit the piano roll, clip chops, rack swing, pitch, reverse, velocity, gate or tempo without stopping. Held sounds continue unless their notes are removed or their gates end. Source edits are audible at the next trigger. Large stretch operations may take longer. Arrangement changes, loading instruments and replacing sample assets still require stopped playback.
-- In Steps open Arp, Rhythm or Tools → Lane cycle. The power control switches between the original phrase and a generated draft. Turn the knobs, play the note bank, change the 16-step mask or randomise. Keep draft returns to Steps. Commit writes the part. Cancel restores the phrase from when the tool opened. Generation changes the selected page or whole part, not a permanent MIDI effect chain.
+- In Sequencer open Arp, Rhythm or Tools → Lane cycle. The power control switches between the original phrase and a generated draft. Turn the knobs, play the note bank, change the 16-step mask or randomise. Keep draft returns to Sequencer. Commit writes the part. Cancel restores the phrase from when the tool opened. Generation changes the selected page or whole part, not a permanent MIDI effect chain.
 - Master → Auto Master uses inline panels. During playback, analysis and track WAV export use an isolated render chain. If an AU cannot restore a separate instance, stop before rendering. Export uses the committed Song.
 
 

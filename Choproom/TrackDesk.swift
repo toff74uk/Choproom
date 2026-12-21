@@ -9,7 +9,149 @@ struct TrackProjectEntry:Codable,Identifiable {
     var name:String
 }
 private enum SongPage:String,CaseIterable {case arrange="Song",clips="Jam",edit="Edit",mix="Mix",master="Master",perform="Perform"}
-private enum SongEdit:String,CaseIterable {case source="Sound",notes="Part",steps="Steps",effects="FX"}
+enum SongEdit:String,CaseIterable {
+    case source="Sound",notes="Piano Roll",steps="Sequencer",effects="FX"
+    static func preferred(for kind:SongTrackKind)->Self {
+        switch kind {
+        case .drumRack:return .steps
+        case .audio:return .source
+        case .instrument,.oneShot,.chops:return .notes
+        }
+    }
+    var icon:String {
+        switch self {
+        case .source:return "waveform"
+        case .notes:return "pianokeys"
+        case .steps:return "square.grid.3x3.fill"
+        case .effects:return "slider.horizontal.3"
+        }
+    }
+    var hint:String? {
+        switch self {
+        case .notes:return "Draw & resize"
+        case .steps:return "Tap steps"
+        default:return nil
+        }
+    }
+}
+
+// These are row indices only. Pad strips, note keys and input banks always
+// keep their original ascending order, including in the rhythm generator.
+enum DrumLaneOrder:String,CaseIterable {
+    case bottomFirst,topFirst
+    static let preference="lightStudio.drumLaneOrder"
+    var keys:[Int]{self == .bottomFirst ? Array((0..<16).reversed()):Array(0..<16)}
+    var title:String{self == .bottomFirst ? "Bottom to top":"Top to bottom"}
+}
+struct DrumLanePicker:View {
+    @AppStorage(DrumLaneOrder.preference) private var order:DrumLaneOrder = .bottomFirst
+    var body:some View {
+        Picker("Drum lane order",selection:$order) {
+            ForEach(DrumLaneOrder.allCases,id:\.self){value in
+                Label(value.title,systemImage:value == .bottomFirst ? "arrow.up":"arrow.down").tag(value)
+            }
+        }
+    }
+}
+
+// Owned by the selected part, independently of which editor is on screen.
+// No navigation action writes to the song, starts a preview or moves the transport.
+final class PatternFocus:ObservableObject {
+    let clipID:UUID?
+    @Published var selected=Set<UUID>()
+    @Published var tick=0
+    @Published var lane:Int
+    @Published var octave=4
+    @Published var follow=true
+    init(clipID:UUID?=nil,kind:SongTrackKind = .instrument) {
+        self.clipID=clipID
+        lane=kind == .instrument ? 60:0
+    }
+    func reconcile(_ part:SongClip) {
+        selected.formIntersection(part.notes.map(\.id))
+        tick=min(max(0,part.length-1),max(0,tick))
+    }
+    func revealSelection(in part:SongClip) {
+        guard let note=part.notes.filter({selected.contains($0.id)}).min(by:{$0.tick<$1.tick}) else{return}
+        lane=note.key;tick=note.tick;follow=false
+    }
+    func visibleTick(length:Int,playhead:Double?)->Int {
+        let target=follow ? (playhead.map{Int($0)} ?? tick):tick
+        return min(max(0,length-1),max(0,target))
+    }
+}
+
+private struct EditorGuide:View {
+    @Environment(\.dismiss) private var dismiss
+    var body:some View {
+        NavigationStack {
+            List {
+                Section("Two views of the same part") {
+                    Label("Piano Roll",systemImage:SongEdit.notes.icon).font(.headline)
+                    Text("Tap an empty space to draw a note. Drag its end to resize it, or box-select several notes to adjust their timing together. Direct edits update the part immediately.")
+                    Label("Sequencer",systemImage:SongEdit.steps.icon).font(.headline)
+                    Text("Tap steps to add or remove hits. Try a rhythm, arpeggio or lane cycle. Your first change creates a draft.")
+                }
+                Section("When Draft is shown") {
+                    Text("Both views edit the draft. Preview it, then tap Commit to keep it or Discard to restore the saved part. Commit before recording, exporting, changing songs or quitting.")
+                }
+                Section("Drum lane order") {
+                    DrumLanePicker().pickerStyle(.inline).labelsHidden()
+                    Text("Pad 1 starts at the bottom by default. Reversing the rows changes both editors and leaves the kit and MIDI notes in place.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            }.navigationTitle("Editing a part").navigationBarTitleDisplayMode(.inline)
+                .toolbar{Button("Done"){dismiss()}}
+        }
+    }
+}
+
+// Keep the same single control row on smaller phones and iPad.
+struct PatternToolbar<Content:View>:View {
+    @ViewBuilder let content:()->Content
+    var body:some View {
+        GeometryReader{geo in
+            ScrollView(.horizontal,showsIndicators:false){
+                HStack(spacing:4){content()}.frame(minWidth:geo.size.width,minHeight:34)
+            }.scrollBounceBehavior(.basedOnSize,axes:.horizontal)
+        }.frame(height:34)
+    }
+}
+
+struct DraftPreviewButton:View {
+    @ObservedObject var studio:Studio
+    let clipID:UUID
+    var body:some View {
+        if studio.isInPlayback(clipID) && (studio.stepPreviewID==clipID || studio.stepDraft(clipID)==nil){
+            Button("Stop",systemImage:"stop.fill"){studio.stopTrackSong()}
+                .buttonStyle(FXButtonStyle(active:true)).accessibilityLabel("Stop playback")
+        }else{
+            Button("Preview",systemImage:"play.fill"){studio.previewSteps(clipID)}
+                .buttonStyle(FXButtonStyle()).disabled(!studio.canEditSteps)
+        }
+    }
+}
+
+struct PatternDraftControls:View {
+    @ObservedObject var studio:Studio
+    let clipID:UUID
+    let resolved:()->Void
+    @State private var confirmDiscard=false
+    var body:some View {
+        HStack(spacing:4) {
+            Text("DRAFT").font(.system(size:10,weight:.bold)).foregroundStyle(Paint.wave)
+                .accessibilityLabel("Uncommitted draft shared by both editors")
+            Button("Commit",systemImage:"checkmark"){
+                if studio.commitSteps(clipID){resolved()}
+            }.buttonStyle(FXButtonStyle(active:true))
+            Button("Discard"){confirmDiscard=true}.buttonStyle(FXButtonStyle())
+                .confirmationDialog("Discard edits from both views of this part?",isPresented:$confirmDiscard,titleVisibility:.visible){
+                    Button("Discard draft",role:.destructive){studio.discardSteps(clipID);resolved()}
+                    Button("Cancel",role:.cancel){}
+                }
+        }.fixedSize(horizontal:true,vertical:false).disabled(!studio.canEditSteps)
+    }
+}
 private struct BusChoice:Identifiable{let id:UUID}
 private struct RackPadChoice:Identifiable{let id:Int}
 
@@ -31,7 +173,15 @@ struct TrackDesk:View {
     @State private var rackFX:RackPadChoice?
     @State private var importPad=0
     @State private var selectedTrack:UUID?
-    @State private var selectedClip:UUID?
+    @State private var focus=PatternFocus()
+    @State private var showEditorGuide=false
+    private var selectedClip:UUID? {
+        get{focus.clipID}
+        nonmutating set{
+            guard newValue != focus.clipID else{return}
+            focus=PatternFocus(clipID:newValue,kind:track?.kind ?? .instrument)
+        }
+    }
     @State private var cursor=0
     @State private var barWidth=88.0
     @State private var launcher:[UUID:UUID]=[:]
@@ -80,7 +230,10 @@ struct TrackDesk:View {
             Divider()
             HStack(spacing:1){
                 ForEach(SongPage.allCases,id:\.self){p in
-                    Button{page=p}label:{
+                    Button{
+                        if p == .edit && page != .edit,let tr=track {openEditor(tr)}
+                        else{page=p}
+                    }label:{
                         Text(p.rawValue.uppercased()).font(.system(size:11,weight:.semibold))
                             .frame(maxWidth:.infinity,maxHeight:.infinity)
                             .background(page==p ? Paint.raised:Paint.panel)
@@ -150,6 +303,7 @@ struct TrackDesk:View {
             if let url=studio.exportURL{try? FileManager.default.removeItem(at:url.deletingLastPathComponent())};studio.exportURL=nil
         }){if let url=studio.exportURL{ShareFile(url:url)}}
         .sheet(isPresented:$midi){MIDISettings(studio:studio)}
+        .sheet(isPresented:$showEditorGuide){EditorGuide()}
         .sheet(isPresented:$liveKeys){liveKeyboardSheet}
         .sheet(isPresented:$addTrack){trackPicker}
         .sheet(isPresented:$library){sampleLibrary}
@@ -254,9 +408,19 @@ struct TrackDesk:View {
             .accessibilityLabel("Delete selected part")
     }
     private func open(_ c:SongClip){
+        guard let tr=song.track(c.track) else{return}
         select(c.track,clip:c.id)
-        let kind=song.track(c.track)?.kind
-        editor=kind == .audio ? .source:.notes;page = .edit
+        editor=SongEdit.preferred(for:tr.kind)
+        page = .edit
+    }
+    private func openEditor(_ tr:SongTrack) {
+        let parts=song.clips(for:tr.id)
+        if let c=clip,c.track==tr.id {open(c);return}
+        if let playing=parts.first(where:{studio.stepPlayhead($0.id) != nil}){open(playing);return}
+        if let only=parts.first,parts.count==1 {open(only);return}
+        select(tr.id)
+        editor=parts.isEmpty ? .source:SongEdit.preferred(for:tr.kind)
+        page = .edit
     }
     private func openChops(_ c:SongClip) {
         select(c.track,clip:c.id);editor = .source;page = .edit
@@ -264,7 +428,7 @@ struct TrackDesk:View {
     private func makeClip(_ id:UUID,length:Int=16,at:Int?=nil,library:Bool=false,jamSlot:Int?=nil){
         if let result=studio.createSongClip(track:id,length:length,position:at,library:library,jamSlot:jamSlot){
             select(id,clip:result)
-            if let t=song.track(id),t.kind != .audio{editor = .notes;page = .edit}
+            if let t=song.track(id),t.kind != .audio{editor=SongEdit.preferred(for:t.kind);page = .edit}
         }
     }
     private var cycleLabel:String {
@@ -327,6 +491,10 @@ struct TrackDesk:View {
                     Button{studio.suspend();switchProject(p.id)}label:{Label(p.name,systemImage:p.id==currentProject ? "checkmark":"folder")}.disabled(studio.playing)
                 }
                 Divider()
+                Menu("Settings",systemImage:"gearshape"){
+                    DrumLanePicker().pickerStyle(.menu)
+                    Button("Editor guide",systemImage:"questionmark.circle"){showEditorGuide=true}
+                }
                 Button("MIDI settings",systemImage:"pianokeys"){midi=true}
                 Button("Export song WAV",systemImage:"square.and.arrow.up"){Task{await studio.exportTrackSong()}}.disabled(song.endTick==0)
             }label:{HStack(spacing:5){Image(systemName:"line.3.horizontal");Text(projectName).font(.system(size:12,weight:.semibold)).lineLimit(1)}.frame(minHeight:36)}
@@ -342,6 +510,7 @@ struct TrackDesk:View {
             Button{
                 if !studio.playing {
                     if page == .clips {if !launchIDs.isEmpty {studio.playTrackSong(launch:launchIDs)}}
+                    else if page == .edit,let c=clip,studio.stepDraft(c.id) != nil {studio.previewSteps(c.id)}
                     else if studio.cycleRange != nil {studio.playTrackSong()}
                     else if page == .edit,let c=clip {
                         if editor == .steps{studio.previewSteps(c.id)}else{studio.playTrackSong(launch:[c.id])}
@@ -362,7 +531,7 @@ struct TrackDesk:View {
                     .buttonStyle(.plain).accessibilityLabel("Play keys")
             }
             transportOptions
-            Text(studio.preparingStretch ? "HQ…" : studio.stepPreviewID != nil ? "DRAFT" : studio.playing ? (studio.jamPlayback ? "JAM":"SONG") : page == .clips ? "JAM" : page == .edit && clip != nil ? "PART" : "SONG")
+            Text(studio.preparingStretch ? "HQ…" : studio.previewingDraft ? "DRAFT" : studio.playing ? (studio.jamPlayback ? "JAM":"SONG") : page == .clips ? "JAM" : page == .edit && clip != nil ? "PART" : "SONG")
                 .font(.system(size:9,weight:.semibold)).foregroundStyle(.secondary)
             TimelineView(.periodic(from:.now,by:0.08)){_ in
                 let tick=Int(studio.trackPlayhead)
@@ -504,7 +673,7 @@ struct TrackDesk:View {
                         Button("\(bars) bar"+(bars==1 ? "":"s")){if let id=selectedTrack{makeClip(id,length:bars*16,at:cursor)}}
                     }
                 }.disabled(track==nil || studio.playing)
-                Button("Edit",systemImage:"pencil"){if let c=clip{open(c)}else{editor = .source;page = .edit}}.disabled(track==nil)
+                Button("Edit",systemImage:"pencil"){if let tr=track{openEditor(tr)}}.disabled(track==nil)
                 Button("Copy",systemImage:"document.on.document"){copied=selectedClip}.disabled(clip==nil || studio.playing)
                 Button("Paste",systemImage:"clipboard"){
                     if let id=copied,let c=song.clip(id){
@@ -629,23 +798,50 @@ struct TrackDesk:View {
                                if studio.playing || studio.preparingStretch{studio.launchJam(launchIDs)}
                            },select:{select(tr.id,clip:c.id)},move:{moveJam(c,to:$0)},open:{open(c)})
     }
+    private func editorTab(_ item:SongEdit)->some View {
+        let active=editor==item
+        return Button{editor=item}label:{
+            HStack(spacing:5) {
+                Image(systemName:item.icon).font(.system(size:13))
+                VStack(alignment:.leading,spacing:0) {
+                    Text(item.rawValue).font(.system(size:12,weight:.semibold))
+                    if let hint=item.hint {
+                        Text(hint).font(.system(size:10)).foregroundStyle(active ? Paint.wave:Color.secondary)
+                    }
+                }
+            }.lineLimit(1).padding(.horizontal,7).frame(height:33)
+                .background(active ? Paint.raised:Paint.panel)
+                .overlay(alignment:.bottom){if active{Rectangle().fill(Paint.wave).frame(height:2)}}
+        }.buttonStyle(.plain).fixedSize().accessibilityLabel(item.rawValue)
+            .accessibilityHint(item.hint ?? "").accessibilityAddTraits(active ? .isSelected:[])
+    }
+    private func editorHeader(_ tr:SongTrack)->some View {
+        HStack(spacing:4) {
+            Button {page=editOrigin} label:{Image(systemName:"chevron.left").frame(width:19)}
+                .buttonStyle(FXButtonStyle()).accessibilityLabel("Back to "+editOrigin.rawValue)
+            Menu {
+                ForEach(song.tracks){t in Button(t.name){openEditor(t)}}
+            }label:{
+                HStack(spacing:4) {
+                    Image(systemName:tr.kind.icon)
+                    Text(tr.name).font(.caption.bold()).lineLimit(1)
+                    Image(systemName:"chevron.down").font(.caption2)
+                }.frame(maxWidth:.infinity,minHeight:32,alignment:.leading)
+            }.buttonStyle(.plain).accessibilityLabel("Track, "+tr.name)
+            ForEach(SongEdit.allCases.filter{tr.kind != .audio || $0 == .source || $0 == .effects},id:\.self){item in
+                editorTab(item)
+            }
+            if tr.kind != .audio {
+                Button{showEditorGuide=true}label:{Image(systemName:"questionmark.circle").frame(width:21)}
+                    .buttonStyle(FXButtonStyle()).accessibilityLabel("Editor guide and drum lane order")
+            }
+            if let c=clip,c.track==tr.id {clipDeleteButton(c)}
+        }.font(.caption).frame(height:33)
+    }
     private var editPage:some View {
         VStack(spacing:4){
             if let tr=track {
-                HStack(spacing:5){
-                    Button {page=editOrigin} label:{Label("Back to "+editOrigin.rawValue,systemImage:"chevron.left")}
-                        .buttonStyle(FXButtonStyle())
-                    Image(systemName:tr.kind.icon);Text(tr.name).font(.caption.bold()).lineLimit(1)
-                    Spacer(minLength:4)
-                    Menu{
-                        ForEach(song.tracks){t in Button(t.name){select(t.id);editor = .source}}
-                    }label:{Label("Track",systemImage:"chevron.down")}
-                    ForEach(SongEdit.allCases.filter{tr.kind != .audio || $0 != .steps},id:\.self){e in
-                        Button(e.rawValue){editor=e}.buttonStyle(.plain).padding(7)
-                            .background(editor==e ? Paint.raised:Paint.panel)
-                    }
-                    if let c=clip,c.track==tr.id {clipDeleteButton(c)}
-                }.font(.caption).frame(height:33)
+                editorHeader(tr)
                 switch editor{
                 case .effects:
                     if tr.kind == .drumRack,let bus=tr.rackBus {
@@ -663,11 +859,10 @@ struct TrackDesk:View {
                     if tr.kind == .audio {
                         SongSampleDesk(studio:studio,track:tr,clip:clip,importFile:{importTrack=tr.id;importPad=0;importer=true},library:{importTrack=tr.id;importPad=0;library=true}).id(tr.id)
                     }else if let c=clip,c.track==tr.id{
-                        if editor == .steps {LightSequenceDesk(studio:studio,track:tr,clip:c).id(c.id)}
-                        else{SongNoteDesk(studio:studio,track:tr,clip:c).id(c.id)}
+                        PatternEditor(studio:studio,track:tr,clip:c,focus:focus,editor:editor).id(c.id)
                     }else{
                         VStack{Text("Create or choose a part on this track").font(.caption)
-                            Button(editOrigin == .clips ? "New Jam part":"New Song part",systemImage:"plus"){let previous=editor;makeClip(tr.id,library:editOrigin == .clips);if previous == .steps{editor = .steps}}.buttonStyle(.bordered)
+                            Button(editOrigin == .clips ? "New Jam part":"New Song part",systemImage:"plus"){let previous=editor;makeClip(tr.id,library:editOrigin == .clips);editor=previous}.buttonStyle(.bordered).disabled(studio.playing || studio.preparingStretch)
                             ForEach(song.clips(for:tr.id)){c in
                                 HStack(spacing:6){
                                     Button(c.name){select(tr.id,clip:c.id)}
@@ -705,10 +900,10 @@ struct TrackDesk:View {
                     Button("Clear solos"){studio.clearMixerSolos()}.buttonStyle(FXButtonStyle(active:true))
                 }
                 Button("Rack FX"){if let id=tr.rackBus{busFX=BusChoice(id:id)}}.buttonStyle(FXButtonStyle())
-                Button("Sequence") {
+                Button("Sequencer") {
                     if let c=preview {select(tr.id,clip:c.id);editor = .steps}
                     else {makeClip(tr.id,library:editOrigin == .clips);editor = .steps}
-                }.buttonStyle(FXButtonStyle())
+                }.buttonStyle(FXButtonStyle()).disabled(preview==nil && (studio.playing || studio.preparingStretch))
                 Button(studio.playing ? "Stop":"Play rack",systemImage:studio.playing ? "stop.fill":"play.fill") {
                     if studio.playing{studio.stopTrackSong()}
                     else if let c=preview{studio.previewRack(track:tr.id,clip:c.id)}
@@ -1302,33 +1497,50 @@ struct SongEventControls: View {
     }
 }
 
+struct PatternEditor:View {
+    @ObservedObject var studio:Studio
+    let track:SongTrack,clip:SongClip
+    let focus:PatternFocus
+    let editor:SongEdit
+    var body:some View {
+        if editor == .steps {
+            LightSequenceDesk(studio:studio,track:track,clip:clip,focus:focus)
+        }else{
+            SongNoteDesk(studio:studio,track:track,clip:clip,focus:focus)
+        }
+    }
+}
+
 struct SongNoteDesk:View {
     @ObservedObject var studio:Studio
     let track:SongTrack,clip:SongClip
-    @State private var octave=4
+    @ObservedObject var focus:PatternFocus
+    @AppStorage(DrumLaneOrder.preference) private var drumOrder:DrumLaneOrder = .bottomFirst
+    private var octave:Int{get{focus.octave} nonmutating set{focus.octave=newValue}}
     @State private var noteLength=2
     @State private var velocity=0.8
     @State private var probability=100
     @State private var sampleLength=1
     @State private var gateNewSamples=false
-    @State private var selectedNotes:Set<UUID>=[]
+    private var selectedNotes:Set<UUID>{get{focus.selected} nonmutating set{focus.selected=newValue}}
     @State private var selecting=false
     @State private var relative=true
     @State private var boxRect:CGRect?
-    @State private var anchorTick=0
-    @State private var anchorKey=60
+    private var anchorTick:Int{get{focus.tick} nonmutating set{focus.tick=newValue}}
+    private var anchorKey:Int{get{focus.lane} nonmutating set{focus.lane=newValue}}
     @State private var clipboard:[SongNote]=[]
     @State private var undoStack:[[SongNote]]=[]
     @State private var redoStack:[[SongNote]]=[]
     @State private var knobEditing=false
     @State private var preciseParameter:String?
     @State private var preciseText=""
-    private var current:SongClip{studio.song.clip(clip.id) ?? clip}
+    private var current:SongClip{studio.editorPart(clip.id) ?? clip}
+    private var hasDraft:Bool{studio.stepDraft(clip.id) != nil}
     private var selected:[SongNote]{current.notes.filter{selectedNotes.contains($0.id)}}
     private var selection:SongNote?{selected.count == 1 ? selected.first:nil}
     private var isSample:Bool{track.kind == .oneShot || track.kind == .chops || track.kind == .drumRack}
     private var keys:[Int]{
-        if track.kind == .drumRack{return Array((0..<16).reversed())}
+        if track.kind == .drumRack{return drumOrder.keys}
         if track.kind == .instrument{return Array((octave*12+12)...min(127,octave*12+35)).reversed()}
         if track.kind == .chops{
             let source=studio.session.samples.first{$0.id==studio.session.pads[track.strip].sample}
@@ -1351,7 +1563,8 @@ struct SongNoteDesk:View {
             }
             grid
             keyboard
-        }.onChange(of:current.notes.map(\.id)){_,ids in
+        }.onAppear{focus.reconcile(current)}
+        .onChange(of:current.notes.map(\.id)){_,ids in
             selectedNotes.formIntersection(ids)
         }.alert("Set "+(preciseParameter ?? "value"),isPresented:Binding(get:{preciseParameter != nil},set:{if !$0{preciseParameter=nil}})) {
             TextField("Value",text:$preciseText).keyboardType(.numbersAndPunctuation)
@@ -1360,9 +1573,17 @@ struct SongNoteDesk:View {
         }message:{Text(relative ? "Relative: enter a change to apply to each selected hit.":"Absolute: enter the exact value for every selected hit.")}
     }
     private var toolbar:some View {
-        HStack(spacing:5){
-            Text(current.name).font(.caption.bold()).lineLimit(1)
-            Text("\(current.length) steps").font(.caption2).foregroundStyle(.secondary)
+        PatternToolbar {
+            if hasDraft {
+                PatternDraftControls(studio:studio,clipID:clip.id){
+                    undoStack=[];redoStack=[];focus.reconcile(current)
+                }
+            }else{
+                Text("DIRECT").font(.system(size:10,weight:.bold)).foregroundStyle(Paint.wave)
+                    .accessibilityLabel("Direct edits update this part immediately")
+                Text(current.name).font(.caption.bold()).lineLimit(1).frame(maxWidth:110)
+                Text("\(current.length) steps").font(.caption2).foregroundStyle(.secondary)
+            }
             Spacer(minLength:0)
             Button(selecting ? "Select ON":"Box select",systemImage:"selection.pin.in.out") {
                 selecting.toggle();boxRect=nil
@@ -1379,17 +1600,21 @@ struct SongNoteDesk:View {
                 Button("Oct −"){octave=max(0,octave-1)}
                 Button("Oct +"){octave=min(8,octave+1)}
             }
-            Button(studio.playing ? "Stop":"Loop",systemImage:studio.playing ? "stop.fill":"play.fill"){
-                if studio.playing{studio.stopTrackSong()}
-                else if track.kind == .drumRack {studio.previewRack(track:track.id,clip:clip.id)}
-                else {studio.playTrackSong(launch:[clip.id])}
+            if hasDraft {
+                DraftPreviewButton(studio:studio,clipID:clip.id)
+            }else{
+                Button(studio.playing ? "Stop":"Loop",systemImage:studio.playing ? "stop.fill":"play.fill"){
+                    if studio.playing{studio.stopTrackSong()}
+                    else if track.kind == .drumRack {studio.previewRack(track:track.id,clip:clip.id)}
+                    else {studio.playTrackSong(launch:[clip.id])}
+                }
+                Button(studio.trackRecording==clip.id ? "Keep take":"Record",systemImage:"record.circle"){
+                    if studio.trackRecording==clip.id{studio.finishLiveRecording()}
+                    else if studio.playing{studio.armLiveRecording(clip.id)}
+                    else{studio.playTrackSong(launch:[clip.id],record:clip.id)}
+                }.disabled(studio.trackRecording != nil && studio.trackRecording != clip.id)
             }
-            Button(studio.trackRecording==clip.id ? "Keep take":"Record",systemImage:"record.circle"){
-                if studio.trackRecording==clip.id{studio.finishLiveRecording()}
-                else if studio.playing{studio.armLiveRecording(clip.id)}
-                else{studio.playTrackSong(launch:[clip.id],record:clip.id)}
-            }.disabled(studio.trackRecording != nil && studio.trackRecording != clip.id)
-        }.font(.caption).buttonStyle(.bordered)
+        }.font(.caption).buttonStyle(FXButtonStyle())
     }
     private var inspector:some View {
         HStack(spacing:4) {
@@ -1575,6 +1800,7 @@ struct SongNoteDesk:View {
             let stepWidth=max(24,(geo.size.width-labelWidth)/CGFloat(max(16,min(current.length,32))))
             let height=CGFloat(keys.count)*rowHeight+24
             let width=CGFloat(current.length)*stepWidth+labelWidth
+            ScrollViewReader{scroll in
             ScrollView([.horizontal,.vertical]){
                 ZStack(alignment:.topLeading){
                     noteCanvas(labelWidth:labelWidth,rowHeight:rowHeight,stepWidth:stepWidth,width:width,height:height)
@@ -1594,7 +1820,9 @@ struct SongNoteDesk:View {
                                     return rect.intersects(box)
                                 }.map(\.id))
                             }
-                        }.onEnded{_ in boxRect=nil},including:selecting ? .all:.none)
+                        }.onEnded{_ in
+                            boxRect=nil;focus.revealSelection(in:current)
+                        },including:selecting ? .all:.none)
                     if let box=boxRect {
                         Rectangle().fill(Color.white.opacity(0.09)).overlay{Rectangle().strokeBorder(.white,style:StrokeStyle(lineWidth:1,dash:[4,3]))}
                             .frame(width:box.width,height:box.height).position(x:box.midX,y:box.midY).allowsHitTesting(false)
@@ -1607,15 +1835,27 @@ struct SongNoteDesk:View {
                         .frame(width:18,height:max(20,rowHeight-3))
                         .position(x:labelWidth+CGFloat(n.tick+n.length)*stepWidth-9,y:24+CGFloat(row)*rowHeight+rowHeight/2)
                     }
+                    // A single scroll target is enough even on very long parts.
+                    let tick=focus.visibleTick(length:current.length,playhead:studio.stepPlayhead(clip.id))
+                    let row=keys.firstIndex(of:anchorKey) ?? 0
+                    Color.clear.frame(width:stepWidth,height:rowHeight).id("note-focus")
+                        .position(x:labelWidth+(CGFloat(tick)+0.5)*stepWidth,y:24+(CGFloat(row)+0.5)*rowHeight)
+                        .allowsHitTesting(false).accessibilityHidden(true)
                 }.frame(width:width,height:height,alignment:.topLeading)
             }.scrollDisabled(selecting)
+            .defaultScrollAnchor(track.kind == .drumRack && drumOrder == .bottomFirst && height>geo.size.height ? .bottomLeading:.topLeading)
+            .onAppear{scroll.scrollTo("note-focus",anchor:.center)}
+            .onChange(of:drumOrder){_,_ in
+                if track.kind == .drumRack {scroll.scrollTo("note-focus",anchor:.center)}
+            }
+            }
         }
     }
     private func selectAt(_ point:CGPoint,labelWidth:CGFloat,rowHeight:CGFloat,stepWidth:CGFloat){
         guard studio.canEditSteps,point.y>=24,point.x>=labelWidth else{return}
         let row=Int((point.y-24)/rowHeight),tick=Int((point.x-labelWidth)/stepWidth)
         guard keys.indices.contains(row),(0..<current.length).contains(tick) else{return}
-        let key=keys[row];anchorTick=tick;anchorKey=key
+        let key=keys[row];anchorTick=tick;anchorKey=key;focus.follow=false
         if let n=current.notes.filter({$0.key==key && tick >= $0.tick && tick<$0.tick+$0.length}).max(by:{$0.tick<$1.tick}){
             if selecting {
                 if selectedNotes.contains(n.id){selectedNotes.remove(n.id)}else{selectedNotes.insert(n.id)}
@@ -1695,7 +1935,7 @@ struct SongNoteDesk:View {
     private var keyboard:some View {
         ScrollView(.horizontal,showsIndicators:false){
             HStack(spacing:3){
-                ForEach(Array(keys.reversed()),id:\.self){key in
+                ForEach(track.kind == .drumRack ? Array(0..<16):Array(keys.reversed()),id:\.self){key in
                     SongPerformanceKey(studio:studio,track:track,key:key,label:name(key),clipID:clip.id).frame(width:44,height:38)
                 }
             }

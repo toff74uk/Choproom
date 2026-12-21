@@ -839,7 +839,7 @@ import CoreMIDI
         XCTAssertEqual(clip.notes.first?.length,6)
         XCTAssertEqual(clip.notes.first?.chancePercent,25)
         let window=UIWindow(frame:CGRect(x:0,y:0,width:820,height:315))
-        let host=UIHostingController(rootView:SongNoteDesk(studio:studio,track:track,clip:clip).preferredColorScheme(.dark))
+        let host=UIHostingController(rootView:SongNoteDesk(studio:studio,track:track,clip:clip,focus:PatternFocus(clipID:clipID,kind:track.kind)).preferredColorScheme(.dark))
         window.rootViewController=host;window.isHidden=false
         defer{window.isHidden=true}
         for size in [CGSize(width:580,height:260),CGSize(width:820,height:315),CGSize(width:1194,height:680)] {
@@ -1906,6 +1906,153 @@ import CoreMIDI
         XCTAssertEqual(studio.song.clip(id)?.notes,draft.notes)
     }
 
+    func testPatternEditorsKeepDrumKeysAndFocusIndependentOfRowOrder() {
+        XCTAssertEqual(SongEdit.preferred(for:.drumRack),.steps)
+        XCTAssertEqual(SongEdit.preferred(for:.instrument),.notes)
+        XCTAssertEqual(SongEdit.preferred(for:.audio),.source)
+        XCTAssertEqual(DrumLaneOrder.bottomFirst.keys.last,0)
+        XCTAssertEqual(DrumLaneOrder.topFirst.keys.first,0)
+        let rack=SongTrack(name:"Kit",kind:.drumRack,strip:10,rackStrips:Array(10..<26))
+        for order in DrumLaneOrder.allCases {
+            XCTAssertEqual(order.keys.sorted(),Array(0..<16))
+            for key in order.keys {XCTAssertEqual(rack.renderStrip(key),10+key)}
+        }
+        let hit=SongNote(tick:43,length:1,key:9)
+        let part=SongClip(track:rack.id,name:"Fill",position:0,length:64,notes:[hit])
+        let focus=PatternFocus(clipID:part.id,kind:.drumRack)
+        XCTAssertEqual(focus.lane,0)
+        XCTAssertEqual(focus.visibleTick(length:64,playhead:18.5),18)
+        focus.selected=[hit.id,UUID()]
+        focus.reconcile(part)
+        focus.revealSelection(in:part)
+        XCTAssertEqual(focus.selected,[hit.id])
+        XCTAssertEqual(focus.lane,9)
+        XCTAssertEqual(focus.visibleTick(length:64,playhead:2),43)
+        XCTAssertEqual(focus.visibleTick(length:16,playhead:2),15)
+        XCTAssertTrue(PatternFocus(clipID:UUID(),kind:.instrument).selected.isEmpty)
+    }
+
+    func testSwitchingPatternViewsKeepsPlayingDraftAndSelection() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root,trackFirst:true);await studio.open()
+        defer{studio.suspend()}
+        let rack=try XCTUnwrap(studio.addSongTrack(.drumRack))
+        let kit=try XCTUnwrap(FactorySoundPack.allCases.first(where:{$0.isDrumKit}))
+        await studio.loadFactoryRack(kit,track:rack)
+        let id=try XCTUnwrap(studio.createSongClip(track:rack,length:128))
+        let track=try XCTUnwrap(studio.song.track(rack))
+        let saved=try XCTUnwrap(studio.song.clip(id))
+        var draft=saved
+        for t in stride(from:0,to:128,by:4){draft.notes.append(SongNote(tick:t,length:1,key:0))}
+        XCTAssertTrue(studio.stageSteps(draft))
+        let hit=try XCTUnwrap(draft.notes.first)
+        let focus=PatternFocus(clipID:id,kind:.drumRack)
+        focus.selected=[hit.id]
+        func editor(_ choice:SongEdit)->some View {
+            PatternEditor(studio:studio,track:track,clip:saved,focus:focus,editor:choice).preferredColorScheme(.dark)
+        }
+        let window=UIWindow(frame:CGRect(x:0,y:0,width:780,height:245))
+        let host=UIHostingController(rootView:editor(.steps))
+        window.rootViewController=host;window.isHidden=false
+        defer{window.isHidden=true}
+        studio.previewRack(track:rack,clip:id)
+        try await Task.sleep(for:.milliseconds(250))
+        var tick=try XCTUnwrap(studio.stepPlayhead(id))
+        for choice in [SongEdit.notes,.steps,.notes] {
+            host.rootView=editor(choice)
+            host.view.frame=window.bounds;window.layoutIfNeeded()
+            try await Task.sleep(for:.milliseconds(150))
+            XCTAssertTrue(studio.playing && studio.jamPlayback && studio.previewingDraft)
+            XCTAssertEqual(studio.stepPreviewID,id)
+            XCTAssertEqual(focus.selected,[hit.id])
+            XCTAssertEqual(studio.editorPart(id)?.notes,draft.notes)
+            XCTAssertTrue(studio.song.clip(id)?.notes.isEmpty == true)
+            let now=try XCTUnwrap(studio.stepPlayhead(id))
+            XCTAssertGreaterThanOrEqual(now,tick)
+            tick=now
+        }
+        XCTAssertGreaterThan(tick,0)
+        XCTAssertNil(studio.message)
+    }
+
+    func testPianoRollEditsPreviewAndCommitTheSequencerDraft() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root,trackFirst:true);await studio.open()
+        defer{studio.suspend()}
+        let track=try XCTUnwrap(studio.addSongTrack(.instrument))
+        let id=try XCTUnwrap(studio.createSongClip(track:track,length:16))
+        let other=try XCTUnwrap(studio.createSongClip(track:track,library:true))
+        let original=try XCTUnwrap(studio.toggleSongNote(clip:id,key:60,tick:0))
+        let saved=try XCTUnwrap(studio.song.clip(id))
+        var draft=saved
+        draft.length=32
+        draft.stepSettings=StepSequencerSettings(rate:.eighth,swing:61)
+        XCTAssertTrue(studio.stageSteps(draft))
+
+        // Position 29 exists only in the longer draft. All Piano Roll operations
+        // must use that length and the same note IDs as the Sequencer.
+        let added=try XCTUnwrap(studio.toggleSongNote(clip:id,key:67,tick:29))
+        studio.editSongNote(clip:id,note:added,length:8,velocity:0.5)
+        studio.deleteSongNote(clip:id,note:original)
+        let edited=try XCTUnwrap(studio.editorPart(id))
+        XCTAssertEqual(edited.notes.map(\.id),[added])
+        XCTAssertEqual(edited.notes.first?.length,3)
+        XCTAssertEqual(edited.notes.first?.velocity,0.5)
+        XCTAssertEqual(edited.stepSettings,draft.stepSettings)
+        let preview=try studio.stepPreviewPlan(id)
+        XCTAssertEqual(preview.ticks,32)
+        XCTAssertEqual(preview.events.filter{!$0.release}.map(\.note),[67])
+
+        // The draft belongs to this clip only, even when both share a track.
+        let direct=try XCTUnwrap(studio.toggleSongNote(clip:other,key:50,tick:0))
+        XCTAssertEqual(studio.song.clip(other)?.notes.first?.id,direct)
+        XCTAssertNil(studio.stepDraft(other))
+        XCTAssertEqual(studio.song.clip(id)?.notes,saved.notes)
+        XCTAssertEqual(studio.song.clip(id)?.length,16)
+        XCTAssertTrue(studio.commitSteps(id))
+        XCTAssertNil(studio.stepDraft(id))
+        XCTAssertEqual(studio.song.clip(id)?.notes,edited.notes)
+        XCTAssertEqual(studio.song.clip(id)?.length,32)
+        XCTAssertEqual(studio.song.clip(id)?.stepSettings,draft.stepSettings)
+        studio.deleteSongNote(clip:id,note:added)
+        XCTAssertEqual(studio.song.clip(id)?.notes.count,0)
+    }
+
+    func testDrumRollChangesStayInDraftUntilDiscarded() async throws {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let studio=Studio(folder:root,trackFirst:true);await studio.open()
+        defer{studio.suspend()}
+        let rack=try XCTUnwrap(studio.addSongTrack(.drumRack))
+        let id=try XCTUnwrap(studio.createSongClip(track:rack))
+        let first=try XCTUnwrap(studio.toggleSongNote(clip:id,key:0,tick:0))
+        let saved=try XCTUnwrap(studio.song.clip(id))
+        var draft=saved
+        draft.notes.append(SongNote(tick:8,length:1,key:15))
+        XCTAssertTrue(studio.stageSteps(draft))
+        // Crossing the saved state should leave the rest of this edit in the draft.
+        studio.deleteSongNote(clip:id,note:draft.notes[1].id)
+        XCTAssertNotNil(studio.stepDraft(id))
+        XCTAssertNotNil(studio.toggleSongNote(clip:id,key:15,tick:8))
+        XCTAssertEqual(studio.song.clip(id)?.notes,saved.notes)
+        XCTAssertNil(studio.toggleSongNote(clip:id,key:0,tick:0))
+        XCTAssertTrue(studio.changeNotesLive(id){notes in
+            for i in notes.indices {notes[i].velocity=0.4}
+        })
+        let hits=try XCTUnwrap(studio.stepDraft(id)?.notes)
+        XCTAssertEqual(hits.map(\.key),[15])
+        XCTAssertEqual(hits.first?.velocity,0.4)
+        XCTAssertFalse(studio.changeNotesLive(id){$0.append(SongNote(tick:4,length:1,key:16))})
+        XCTAssertEqual(studio.editorPart(id)?.notes,hits)
+        XCTAssertEqual(studio.song.clip(id)?.notes,saved.notes)
+        studio.discardSteps(id)
+        XCTAssertNil(studio.stepDraft(id))
+        XCTAssertEqual(studio.editorPart(id)?.notes.map(\.id),[first])
+        XCTAssertEqual(studio.song.clip(id)?.notes,saved.notes)
+    }
+
     func testRecordGridKeepsOptionalPerformanceTimingWithinPart() {
         let a=Studio.recordPosition(3.8,length:16,tempo:120,grid:.quarter,preserve:true)
         XCTAssertEqual(a.tick,4)
@@ -1990,6 +2137,11 @@ import CoreMIDI
         draft.notes.append(SongNote(tick:8,length:2,key:72))
         XCTAssertTrue(studio.stageSteps(draft))
         XCTAssertEqual(studio.stepPreviewID,id)
+        studio.editSongNote(clip:id,note:note,velocity:0.75)
+        XCTAssertTrue(studio.previewingDraft)
+        XCTAssertTrue(studio.playing && studio.trackPlayback && !studio.jamPlayback)
+        XCTAssertEqual(studio.editorPart(id)?.notes.first?.velocity,0.75)
+        XCTAssertEqual(studio.song.clip(id)?.notes.first?.velocity,0.42)
         XCTAssertEqual(studio.song.clip(id)?.notes.count,1)
         studio.discardSteps(id)
         XCTAssertTrue(studio.playing);XCTAssertNil(studio.stepPreviewID)
@@ -1999,6 +2151,7 @@ import CoreMIDI
         XCTAssertEqual(studio.song.clip(id)?.notes.count,2)
         studio.stopTrackSong();studio.previewSteps(id)
         XCTAssertTrue(studio.jamPlayback)
+        XCTAssertFalse(studio.previewingDraft)
         draft.notes.removeLast()
         XCTAssertTrue(studio.stageSteps(draft));XCTAssertTrue(studio.commitSteps(id))
         studio.clock(tempo:125)

@@ -1468,10 +1468,17 @@ import SwiftUI
         return cycleRange?.overlaps(start..<(start+c.length)) ?? true
     }
     @discardableResult private func changeLivePart(_ id:UUID,_ change:(inout TrackSong)throws->Void)->Bool{
-        guard canEditSteps,song.clip(id) != nil else{return false}
-        guard stepDraft(id)==nil else{message="Commit or discard the draft in Steps first.";return false}
+        guard canEditSteps,let index=song.clips.firstIndex(where:{$0.id==id}) else{return false}
         do {
-            var candidate=song;try change(&candidate)
+            // Piano Roll joins an existing Sequencer draft. Route every change
+            // through the same validation and live refresh as the step grid.
+            let pending=stepDraft(id)
+            var candidate=song
+            if let pending{candidate.clips[index]=pending}
+            try change(&candidate)
+            // Crossing the saved value mid-drag must not silently turn the
+            // remainder of a Piano Roll edit into a direct write.
+            if pending != nil{return stageSteps(candidate.clips[index],keepDraft:true)}
             guard candidate.valid(in:session) else{throw StudioError("This edit would create invalid part data.")}
             session.trackSong=candidate;changed()
             if isInPlayback(id){refreshLiveTimeline()}
@@ -1510,6 +1517,15 @@ import SwiftUI
     @Published private var stepDrafts:[UUID:StepDraft]=[:]
     @Published private(set) var stepPreviewID:UUID?
     func stepDraft(_ id:UUID)->SongClip? {stepDrafts[id]?.edit}
+    func editorPart(_ id:UUID)->SongClip? {
+        guard let saved=song.clip(id) else{return nil}
+        return stepDraft(id) ?? saved
+    }
+    // A preview can also play the saved part without any pending changes.
+    var previewingDraft:Bool {
+        guard playing,let id=stepPreviewID else{return false}
+        return stepDraft(id) != nil
+    }
     private func sequenceSong(_ part:SongClip)throws->TrackSong {
         var candidate=song
         guard let i=candidate.clips.firstIndex(where:{$0.id==part.id}),
@@ -1518,7 +1534,7 @@ import SwiftUI
         let original=candidate.clips[i]
         if let base=stepDrafts[part.id]?.base,
            original.notes != base.notes || original.length != base.length || original.stepSettings != base.stepSettings || original.chopOverrides != base.chopOverrides {
-            throw StudioError("This part changed outside Steps. Discard the draft to load the newer part.")
+            throw StudioError("The saved part changed while you were editing. Discard the draft to load the newer part.")
         }
         candidate.clips[i].notes=part.notes
         candidate.clips[i].length=part.length
@@ -1526,7 +1542,7 @@ import SwiftUI
         guard candidate.valid(in:session) else{throw StudioError("Check the part length, event limit and overlap with the next part.")}
         return candidate
     }
-    @discardableResult func stageSteps(_ part:SongClip)->Bool {
+    @discardableResult func stageSteps(_ part:SongClip,keepDraft:Bool=false)->Bool {
         guard canEditSteps,let saved=song.clip(part.id) else{return false}
         do{
             _=try sequenceSong(part)
@@ -1535,7 +1551,7 @@ import SwiftUI
                 guard jamPlayback else{throw StudioError("Stop Song before changing the arrangement length.")}
                 _=try sequenceSong(part).schedule(project:session,launch:playingClipIDs)
             }
-            if part.notes==base.notes && part.length==base.length && part.stepSettings==base.stepSettings{
+            if !keepDraft && part.notes==base.notes && part.length==base.length && part.stepSettings==base.stepSettings{
                 stepDrafts[part.id]=nil
             }else{stepDrafts[part.id]=StepDraft(base:base,edit:part)}
             if isInPlayback(part.id){
@@ -1546,11 +1562,11 @@ import SwiftUI
         }catch{message=error.localizedDescription;return false}
     }
     func stepPreviewPlan(_ id:UUID)throws->TrackSchedule {
-        guard let part=stepDraft(id) ?? song.clip(id) else{throw StudioError("Choose a part to preview.")}
+        guard let part=editorPart(id) else{throw StudioError("Choose a part to preview.")}
         return try sequenceSong(part).schedule(project:session,launch:[id])
     }
     func previewSteps(_ id:UUID){
-        guard canEditSteps,let part=stepDraft(id) ?? song.clip(id) else{return}
+        guard canEditSteps,let part=editorPart(id) else{return}
         do{
             let candidate=try sequenceSong(part)
             if playing {
@@ -1596,13 +1612,16 @@ import SwiftUI
         ready && !busy && !preparingStretch && trackRecording==nil && (!playing || trackPlayback)
     }
     func stepPlayhead(_ id:UUID)->Double? {
-        guard trackPlayback,let c=(stepPreviewID==id ? stepDraft(id):nil) ?? song.clip(id) else{return nil}
+        // A part can be repositioned in Song while its draft is still open.
+        // The arrangement owns the start tick, the audible version owns length.
+        guard trackPlayback,let c=song.clip(id) else{return nil}
+        let length=(stepPreviewID==id ? stepDraft(id)?.length:nil) ?? c.length
         let tick=trackPlayhead
         if jamPlayback {
             guard playingClipIDs.contains(id) else{return nil}
-            return tick.truncatingRemainder(dividingBy:Double(c.length))
+            return tick.truncatingRemainder(dividingBy:Double(length))
         }
-        guard let start=c.position,tick>=Double(start),tick<Double(start+c.length) else{return nil}
+        guard let start=c.position,tick>=Double(start),tick<Double(start+length) else{return nil}
         return tick-Double(start)
     }
     // Commit only the current part's sequence and editor settings. The normal
@@ -1630,6 +1649,8 @@ import SwiftUI
     // A narrowly scoped live edit, not permission to mutate the running arrangement.
     func editClipChop(_ id:UUID,key:Int,region:SongSampleRegion,addAtStart:Bool=false) {
         guard canEditClipChops,region.valid(in:session) else{return}
+        // Source overrides are outside the note/length/settings draft.
+        guard stepDraft(id)==nil else{message="Commit or discard the draft before editing chop regions.";return}
         changeLivePart(id){try $0.setChop(clip:id,key:key,region:region,addAtStart:addAtStart)}
     }
     @discardableResult func addSongTrack(_ kind:SongTrackKind,name:String?=nil)->UUID? {
@@ -1888,9 +1909,9 @@ import SwiftUI
         return note
     }
     @discardableResult func toggleSongNote(clip id:UUID,key:Int,tick:Int,length:Int=1,velocity:Double=0.8,probability:Int=100,gateSample:Bool=false)->UUID?{
-        guard canEditSteps,let c=song.clip(id),let tr=song.track(c.track),tr.kind != .audio,(0..<c.length).contains(tick) else{return nil}
+        guard canEditSteps,let c=editorPart(id),let tr=song.track(c.track),tr.kind != .audio,(0..<c.length).contains(tick) else{return nil}
         var inserted:UUID?
-        changeLivePart(id){draft in
+        let applied=changeLivePart(id){draft in
             guard let i=draft.clips.firstIndex(where:{$0.id==id}) else{return}
             if let n=draft.clips[i].notes.firstIndex(where:{$0.tick==tick && $0.key==key}){
                 draft.clips[i].notes.remove(at:n);return
@@ -1901,8 +1922,7 @@ import SwiftUI
             TrackSong.applyTiming(&n,clipLength:c.length)
             draft.clips[i].notes.append(n);inserted=n.id
         }
-        guard let inserted,song.clip(id)?.notes.contains(where:{$0.id==inserted}) == true else{return nil}
-        return inserted
+        return applied ? inserted:nil
     }
     func editSongNote(clip:UUID,note:UUID,length:Int?=nil,velocity:Double?=nil,probability:Int?=nil,gateSample:Bool?=nil){
         changeLivePart(clip){try $0.editNote(clip:clip,note:note,length:length,velocity:velocity,probability:probability,gateSample:gateSample)}
@@ -1927,13 +1947,13 @@ import SwiftUI
         return nil
     }
     func previewRack(track id:UUID,clip clipID:UUID) {
-        guard let tr=song.track(id),tr.kind == .drumRack,let c=song.clip(clipID),c.track==id else{return}
-        if playing {stopTrackSong();return}
+        guard !playing,let tr=song.track(id),tr.kind == .drumRack,let c=editorPart(clipID),c.track==id else{return}
         guard !c.notes.isEmpty else{message="Add hits to the rack sequence first.";return}
         guard c.notes.contains(where:{$0.chancePercent>0 && rackPadIssue(track:id,key:$0.key)==nil}) else{
             message="No audible hits. Check loaded samples, probability, mute/solo and faders.";return
         }
-        playTrackSong(launch:[clipID])
+        if stepDraft(clipID) != nil{previewSteps(clipID)}
+        else{playTrackSong(launch:[clipID])}
     }
     // Arm while the immutable render timeline keeps playing. The editor saves
     // the take on disarm; Jam queues the revised loop at its normal boundary.
@@ -1947,7 +1967,8 @@ import SwiftUI
         return song.clips(for:id).filter{$0.position != nil}.min{($0.position ?? 0)<($1.position ?? 0)}?.id
     }
     func armLiveRecording(_ id:UUID) {
-        guard trackPlayback,playing,trackRecording==nil,!preparingStretch,stepDraft(id)==nil,
+        guard stepDraft(id)==nil else{message="Commit or discard the draft before recording.";return}
+        guard trackPlayback,playing,trackRecording==nil,!preparingStretch,
               !preparingOneShot,!cr_sound_edit_pending(sound.core),!cr_timeline_pending(sound.core),let part=song.clip(id),
               recordablePart(track:part.track,preferred:id)==id else{
             message="Select a playable part and wait for any queued Jam change first.";return
@@ -2008,7 +2029,7 @@ import SwiftUI
         guard ready,!busy,trackRecording==nil,!preparingStretch,let part=song.clip(id) else{
             message="Choose an existing part and finish recording first.";return false
         }
-        guard stepDraft(id)==nil else{message="Commit or discard the Steps draft for this part first.";return false}
+        guard stepDraft(id)==nil else{message="Commit or discard the draft before capturing MIDI.";return false}
         let now=ProcessInfo.processInfo.systemUptime
         var occupied=Set(part.notes.map{$0.tick*128+$0.key}),added=[SongNote]()
         // Keep the latest performance at a repeated position. Existing notes win.
@@ -2129,7 +2150,7 @@ import SwiftUI
     }
     func playTrackSong(launch:[UUID]?=nil,record clip:UUID?=nil,previewPlan:TrackSchedule?=nil){
         guard session.trackSong != nil,!playing,ready,!busy else{return}
-        if let clip,stepDraft(clip) != nil {message="Commit or discard the Steps draft before recording.";return}
+        if let clip,stepDraft(clip) != nil {message="Commit or discard the draft before recording.";return}
         if let cycleRange,cycleRange.upperBound>song.endTick{self.cycleRange=nil}
         cancelTimelinePreparation()
         do{

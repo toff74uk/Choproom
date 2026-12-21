@@ -127,12 +127,14 @@ struct LightSequenceDesk:View {
     let track:SongTrack,clip:SongClip
     @Environment(\.scenePhase) private var phase
     @State private var page=0
-    @State private var octave=4
-    @State private var lane=0
-    @State private var cursor=0
-    @State private var selected=Set<UUID>()
+    @ObservedObject var focus:PatternFocus
+    @AppStorage(DrumLaneOrder.preference) private var drumOrder:DrumLaneOrder = .bottomFirst
+    private var octave:Int{get{focus.octave} nonmutating set{focus.octave=newValue}}
+    private var lane:Int{get{focus.lane} nonmutating set{focus.lane=newValue}}
+    private var cursor:Int{get{focus.tick} nonmutating set{focus.tick=newValue}}
+    private var selected:Set<UUID>{get{focus.selected} nonmutating set{focus.selected=newValue}}
     @State private var mode=StepGestureMode.draw
-    @State private var follow=true
+    private var follow:Bool{get{focus.follow} nonmutating set{focus.follow=newValue}}
     @State private var recordSteps=false
     @State private var autoAdvance=true
     @State private var showKeys=false
@@ -151,9 +153,8 @@ struct LightSequenceDesk:View {
     @State private var moreControls=false
     @State private var confirmClear=false
     @State private var editingControl=false
-    @State private var showDiscard=false
     private var hasDraft:Bool{studio.stepDraft(clip.id) != nil}
-    private var current:SongClip{studio.stepDraft(clip.id) ?? studio.song.clip(clip.id) ?? clip}
+    private var current:SongClip{studio.editorPart(clip.id) ?? clip}
     private var config:StepSequencerSettings{current.stepSettings ?? StepSequencerSettings()}
     private var rate:Int{config.rate.rawValue}
     private var pageSize:Int{rate*16}
@@ -176,6 +177,8 @@ struct LightSequenceDesk:View {
         default:return [0]
         }
     }
+    // Only the vertical grid follows the display preference.
+    private var gridKeys:[Int]{track.kind == .drumRack ? drumOrder.keys:keys}
     private var selectedNotes:[SongNote]{current.notes.filter{selected.contains($0.id)}}
     private var scopedNotes:[SongNote]{current.notes.filter{$0.key==lane && (pageStart..<pageEnd).contains($0.tick)}}
     var body:some View {
@@ -187,7 +190,12 @@ struct LightSequenceDesk:View {
                     close:{accept in finishGenerator(accept,base:base)})
             }else{editorBody}
         }
-        .onAppear{lane=melodic ? 60:0;installInput()}
+        .onAppear{
+            focus.reconcile(current)
+            if !selected.isEmpty {mode = .select}
+            page=focus.visibleTick(length:current.length,playhead:studio.stepPlayhead(clip.id))/pageSize
+            installInput()
+        }
         .onDisappear{studio.stepInput=nil}
         .onChange(of:recordSteps){_,_ in installInput()}
         .onChange(of:phase){_,next in if next == .active{installInput()}}
@@ -226,24 +234,14 @@ struct LightSequenceDesk:View {
             }
     }
     private var previewControls:some View {
-        HStack(spacing:4){
-            if studio.isInPlayback(clip.id) && (studio.stepPreviewID==clip.id || !hasDraft){
-                Button("Stop",systemImage:"stop.fill"){studio.stopTrackSong()}
-                    .buttonStyle(FXButtonStyle(active:true)).accessibilityLabel("Stop playback")
+        HStack(spacing:4) {
+            DraftPreviewButton(studio:studio,clipID:clip.id)
+            if hasDraft {
+                PatternDraftControls(studio:studio,clipID:clip.id){
+                    undo=[];redo=[];focus.reconcile(current);clampPage()
+                }
             }else{
-                Button("Preview",systemImage:"play.fill"){studio.previewSteps(clip.id)}
-                    .buttonStyle(FXButtonStyle()).disabled(!writable)
-            }
-            if hasDraft{
-                Button("Commit",systemImage:"checkmark"){
-                    if studio.commitSteps(clip.id){undo=[];redo=[];selected=[]}
-                }.buttonStyle(FXButtonStyle(active:true)).disabled(!writable)
-                Button("Discard"){showDiscard=true}.buttonStyle(FXButtonStyle())
-                    .confirmationDialog("Discard your uncommitted changes?",isPresented:$showDiscard,titleVisibility:.visible){
-                        Button("Discard draft",role:.destructive){
-                            studio.discardSteps(clip.id);undo=[];redo=[];selected=[];clampPage()
-                        }
-                    }
+                Text(mode == .draw ? "Tap to draft":"Select hits").font(.system(size:11,weight:.medium)).foregroundStyle(.secondary)
             }
         }.fixedSize(horizontal:true,vertical:false)
     }
@@ -258,8 +256,12 @@ struct LightSequenceDesk:View {
         generator=nil;generatorBase=nil;installInput()
     }
     private var toolbar:some View {
-        HStack(spacing:4){
+        PatternToolbar {
             previewControls
+            Button(mode.rawValue,systemImage:mode == .draw ? "pencil":"selection.pin.in.out"){
+                mode=mode == .draw ? .select:.draw;selected=[]
+            }.buttonStyle(FXButtonStyle(active:mode == .select))
+                .accessibilityHint(mode == .draw ? "Switch to selecting hits":"Switch to drawing hits")
             Button{page=max(0,page-1);follow=false;cursor=pageStart}label:{Image(systemName:"chevron.left")}.buttonStyle(FXButtonStyle()).disabled(page==0)
             Text("\(page+1)/\(pageCount)").font(.system(size:11,design:.monospaced))
             Button{page=min(pageCount-1,page+1);follow=false;cursor=pageStart}label:{Image(systemName:"chevron.right")}.buttonStyle(FXButtonStyle()).disabled(page+1>=pageCount)
@@ -280,12 +282,11 @@ struct LightSequenceDesk:View {
                 ForEach(StepRate.allCases){r in
                     Button(r.title){commit{c in var s=c.stepSettings ?? StepSequencerSettings();s.rate=r;c.stepSettings=s};clampPage()}
                 }
-                Toggle("Follow playhead",isOn:$follow)
+                Toggle("Follow playhead",isOn:$focus.follow)
                 if melodic{
                     Menu("Octave"){ForEach(0...8,id:\.self){v in Button("C\(v)"){octave=v}}}
                 }
             }.buttonStyle(FXButtonStyle()).disabled(!writable)
-            Button(mode.rawValue){mode=mode == .draw ? .select:.draw;selected=[]}.buttonStyle(FXButtonStyle(active:mode == .select))
             Button("Step in",systemImage:"record.circle"){
                 recordSteps.toggle();if recordSteps{showKeys=true;follow=false}
             }.buttonStyle(FXButtonStyle(active:recordSteps)).disabled(!writable)
@@ -361,10 +362,11 @@ struct LightSequenceDesk:View {
             let labelWidth:CGFloat=track.kind == .drumRack ? 101:76
             let step=max(15,(geo.size.width-labelWidth-35)/16)
             let height:CGFloat=track.kind == .oneShot ? max(36,min(78,geo.size.height-24)):32
+            ScrollViewReader{scroll in
             ScrollView(.vertical){
                 LazyVStack(alignment:.leading,spacing:2,pinnedViews:[.sectionHeaders]){
                     Section{
-                        ForEach(keys,id:\.self){key in
+                        ForEach(gridKeys,id:\.self){key in
                             HStack(spacing:2){
                                 Button{
                                     lane=key;preview(key)
@@ -389,7 +391,7 @@ struct LightSequenceDesk:View {
                                             Button("Preview"){preview(key)}
                                         }
                                 }
-                            }
+                            }.id(key)
                         }
                     }header:{
                         HStack(spacing:2){
@@ -405,6 +407,12 @@ struct LightSequenceDesk:View {
                         }.background(Paint.ground)
                     }
                 }
+            }
+            .defaultScrollAnchor(track.kind == .drumRack && drumOrder == .bottomFirst && geo.size.height < 16*(height+2)+18 ? .bottom:.top)
+            .onAppear{scroll.scrollTo(lane,anchor:.center)}
+            .onChange(of:drumOrder){_,_ in
+                if track.kind == .drumRack{scroll.scrollTo(lane,anchor:.center)}
+            }
             }
         }
     }
