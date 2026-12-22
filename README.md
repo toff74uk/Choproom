@@ -108,7 +108,7 @@ c++ "$out/test.o" "$out/engine.o" "$out/stretch.o" -lm -o "$out/light-studio-tes
 "$out/light-studio-test"
 ```
 
-GitHub Actions runs the engine checks and the app integration tests on both simulator families. The workspace-screenshots artifacts contain native landscape captures for reviewing the compact phone and wide tablet layouts.
+GitHub Actions checks the audio engine on Linux before running the app integration tests on iPhone and iPad in parallel. New pushes cancel superseded checks on the same branch. The two simulators share an Xcode compilation cache, with a separate cache for device archives. Xcode checks the build inputs before reusing compiler outputs. The workspace-screenshots artifacts contain native landscape captures for reviewing the compact phone and wide tablet layouts.
 
 ## Feature direction
 
@@ -181,6 +181,6 @@ Analyse suggests EQ, compressor, saturation and true-peak limiter settings witho
 
 ## TestFlight distribution
 
-A push to `release/testflight` uploads an App Store Connect build. The workflow checks that Apple reports `APP_STORE_ELIGIBLE` and logs the internal and external beta states. This step does not submit to the App Store or send external invitations.
+A push with app changes to `release/testflight` uploads an App Store Connect build. Edits confined to documentation, CI or tests skip the upload. Once Apple accepts the upload, a Linux job tracks processing. If only that job fails, use **Re-run failed jobs** to check the same build again without uploading it twice. The workflow checks that Apple reports `APP_STORE_ELIGIBLE` and logs the internal and external beta states. This step does not submit to the App Store or send external invitations.
 
 In App Store Connect, open **Light Studio → TestFlight → Light Studio Beta Test → Builds**. Add the new build, enter the test notes and submit for Beta App Review if prompted. Earlier uploads marked Internal remain limited to internal groups.

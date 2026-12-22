@@ -2,6 +2,13 @@ name: Light Studio TestFlight
 on:
   push:
     branches: [release/testflight]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+      - '.github/**'
+      - 'ci/**'
+      - 'Tests/**'
+      - 'ChoproomTests/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,11 +21,13 @@ jobs:
     if: github.ref == 'refs/heads/release/testflight'
     runs-on: xcode-27
     timeout-minutes: 60
+    outputs:
+      number: ${{ steps.upload.outputs.number }}
     env:
       BUNDLE_ID: uk.toff74.lightstudio
       BUILD_NUMBER: ${{ github.run_number }}.${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Select the newest installed stable Xcode
@@ -35,6 +44,17 @@ jobs:
               with open(os.environ["GITHUB_ENV"], "a") as f:
                   print(f"DEVELOPER_DIR={max(choices)[1]}/Contents/Developer", file=f)
           PY
+      - name: Identify the Xcode toolchain
+        id: compiler
+        run: echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
+      - name: Restore Xcode compilation cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cas
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/StudioCache
+          key: studio-v1-device-${{ runner.arch }}-${{ steps.compiler.outputs.build }}-${{ hashFiles('AudioCore/**', 'Choproom/**/*.swift', 'ChoproomTests/**/*.swift', 'LightStudio.xcodeproj/**') }}
+          restore-keys: studio-v1-device-${{ runner.arch }}-${{ steps.compiler.outputs.build }}-
       - name: Archive and verify the iPhone app
         shell: bash
         run: |
@@ -46,6 +66,8 @@ jobs:
           xcodebuild archive -project LightStudio.xcodeproj -scheme LightStudio -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "$archive" \
             CURRENT_PROJECT_VERSION="$BUILD_NUMBER" CODE_SIGN_STYLE=Automatic \
+            COMPILER_INDEX_STORE_ENABLE=NO COMPILATION_CACHE_ENABLE_CACHING=YES \
+            COMPILATION_CACHE_CAS_PATH="$RUNNER_TEMP/StudioCache" \
             CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES
           app="$archive/Products/Applications/LightStudio.app"
           [[ "$(plutil -extract DTSDKName raw "$app/Info.plist")" == iphoneos27.* ]]
@@ -57,7 +79,15 @@ jobs:
           codesign -d --entitlements :- "$app" > "$RUNNER_TEMP/archive-entitlements.plist"
           test "$(plutil -extract inter-app-audio raw "$RUNNER_TEMP/archive-entitlements.plist")" = true
           echo "Verified device archive for $BUNDLE_ID, build $BUILD_NUMBER."
+      - name: Save only Xcode compiler outputs
+        if: steps.cas.outputs.cache-primary-key && steps.cas.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.cas.outputs.cache-primary-key }}
+          path: ${{ runner.temp }}/StudioCache
       - name: Upload for internal and external TestFlight testing
+        id: upload
         shell: bash
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -89,4 +119,31 @@ jobs:
             -allowProvisioningUpdates -authenticationKeyPath "$KEY_PATH" \
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
           echo "Apple accepted the upload of build $BUILD_NUMBER."
+          echo "number=$BUILD_NUMBER" >> "$GITHUB_OUTPUT"
+
+  status:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify processing and both TestFlight audiences
+        shell: bash
+        env:
+          BUNDLE_ID: uk.toff74.lightstudio
+          # Re-running only this job must check the original upload.
+          BUILD_NUMBER: ${{ needs.release.outputs.number }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keydir="$(mktemp -d "$RUNNER_TEMP/lightstudio-asc.XXXXXX")"
+          trap 'rm -rf "$keydir"' EXIT
+          export KEY_PATH="$keydir/key.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$KEY_PATH"
+          unset ASC_KEY_P8
           ruby ci/testflight_status.rb build
