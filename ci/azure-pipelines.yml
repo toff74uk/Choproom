@@ -1,0 +1,61 @@
+# Manual compatibility check for a private Azure DevOps project.
+# Keep the Xcode 27 release and simulator tests in GitHub Actions.
+# The Microsoft-hosted macOS 26 image is for unsigned verification only.
+trigger: none
+pr: none
+
+pool:
+  name: Azure Pipelines
+  vmImage: macOS-26
+
+jobs:
+- job: StudioCompatibility
+  displayName: Light Studio audio tests and unsigned iOS build
+  condition: and(succeeded(), eq(variables['Build.Reason'], 'Manual'))
+  timeoutInMinutes: 55
+  steps:
+  - checkout: self
+    persistCredentials: false
+    fetchDepth: 1
+
+  - bash: |
+      set -euo pipefail
+      export DEVELOPER_DIR="$(python3 - <<'PY'
+      import pathlib, re
+      builds = []
+      for app in pathlib.Path('/Applications').glob('Xcode_26*.app'):
+          match = re.fullmatch(r'Xcode_(26(?:\.\d+)*)\.app', app.name)
+          if match:
+              builds.append((tuple(map(int, match[1].split('.'))), app))
+      if not builds:
+          raise SystemExit("A stable Xcode 26 install is required")
+      print(max(builds)[1] / "Contents/Developer")
+      PY
+      )"
+      test -d "$DEVELOPER_DIR"
+      xcodebuild -version
+      sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+      test "${sdk%%.*}" = 26
+      echo "##vso[task.setvariable variable=DEVELOPER_DIR]$DEVELOPER_DIR"
+    displayName: Select stable Xcode 26
+
+  - bash: |
+      set -euo pipefail
+      out="$AGENT_TEMPDIRECTORY"
+      cc -std=c11 -Wall -Wextra -Werror -O2 -c Tests/audio_test.c -o "$out/audio-test.o"
+      cc -std=c11 -Wall -Wextra -Werror -O2 -c AudioCore/ChopAudio.c -o "$out/chop-audio.o"
+      c++ -std=c++17 -O3 -c AudioCore/StretchBridge.cpp -o "$out/stretch.o"
+      c++ "$out/audio-test.o" "$out/chop-audio.o" "$out/stretch.o" -lm -o "$out/audio-test"
+      "$out/audio-test"
+    displayName: Run audio engine regression tests
+
+  - bash: |
+      set -euo pipefail
+      data="$AGENT_TEMPDIRECTORY/Studio"
+      xcodebuild -quiet build -project LightStudio.xcodeproj -scheme LightStudio \
+        -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$data" \
+        COMPILER_INDEX_STORE_ENABLE=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+      app="$data/Build/Products/Release-iphoneos/LightStudio.app"
+      test -x "$app/LightStudio"
+      test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = uk.toff74.lightstudio
+    displayName: Verify unsigned iPhone and iPad app
